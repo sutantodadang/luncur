@@ -154,12 +154,12 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		first := ing.Spec.Rules[0]
 		for _, rule := range ing.Spec.Rules[1:] {
 			if first.Host == "" || rule.Host == "" || !sameIngressPaths(first.HTTP, rule.HTTP) {
-				return nil, fmt.Errorf("Ingress %s/%s has host rules that cannot share one HTTPRoute", ing.Namespace, ing.Name)
+			return nil, fmt.Errorf("ingress %s/%s has host rules that cannot share one HTTPRoute", ing.Namespace, ing.Name)
 			}
 		}
 	}
 	if ing.Spec.DefaultBackend != nil && len(ing.Spec.Rules) != 0 {
-		return nil, fmt.Errorf("Ingress %s/%s mixes default backend with host rules", ing.Namespace, ing.Name)
+		return nil, fmt.Errorf("ingress %s/%s mixes default backend with host rules", ing.Namespace, ing.Name)
 	}
 	type listener struct {
 		name, protocol, hostname, secret string
@@ -182,7 +182,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 	}
 	for _, tls := range ing.Spec.TLS {
 		if tls.SecretName == "" {
-			return nil, fmt.Errorf("Ingress %s/%s has TLS hosts without a Secret", ing.Namespace, ing.Name)
+			return nil, fmt.Errorf("ingress %s/%s has TLS hosts without a Secret", ing.Namespace, ing.Name)
 		}
 		if len(tls.Hosts) == 0 {
 			addListener("HTTPS", "", tls.SecretName)
@@ -235,7 +235,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		}
 		for _, path := range rule.HTTP.Paths {
 			if path.Backend.Service == nil {
-				return nil, fmt.Errorf("Ingress %s/%s uses unsupported resource backend", ing.Namespace, ing.Name)
+				return nil, fmt.Errorf("ingress %s/%s uses unsupported resource backend", ing.Namespace, ing.Name)
 			}
 			matchType := "PathPrefix"
 			if path.PathType != nil {
@@ -244,7 +244,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 				case netv1.PathTypeExact:
 					matchType = "Exact"
 				default:
-					return nil, fmt.Errorf("Ingress %s/%s uses unsupported path type %q", ing.Namespace, ing.Name, *path.PathType)
+					return nil, fmt.Errorf("ingress %s/%s uses unsupported path type %q", ing.Namespace, ing.Name, *path.PathType)
 				}
 			}
 			pathValue := path.Path
@@ -257,7 +257,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 			} else if path.Backend.Service.Port.Name != "" {
 				backend["port"] = path.Backend.Service.Port.Name
 			} else {
-				return nil, fmt.Errorf("Ingress %s/%s has backend without port", ing.Namespace, ing.Name)
+			return nil, fmt.Errorf("ingress %s/%s has backend without port", ing.Namespace, ing.Name)
 			}
 			rules = append(rules, map[string]any{
 				"matches":     []any{map[string]any{"path": map[string]any{"type": matchType, "value": pathValue}}},
@@ -267,7 +267,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 	}
 	if ing.Spec.DefaultBackend != nil {
 		if ing.Spec.DefaultBackend.Service == nil {
-			return nil, fmt.Errorf("Ingress %s/%s uses unsupported default resource backend", ing.Namespace, ing.Name)
+			return nil, fmt.Errorf("ingress %s/%s uses unsupported default resource backend", ing.Namespace, ing.Name)
 		}
 		service := ing.Spec.DefaultBackend.Service
 		backend := map[string]any{"name": service.Name, "weight": 1}
@@ -276,12 +276,12 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		} else if service.Port.Name != "" {
 			backend["port"] = service.Port.Name
 		} else {
-			return nil, fmt.Errorf("Ingress %s/%s has default backend without port", ing.Namespace, ing.Name)
+			return nil, fmt.Errorf("ingress %s/%s has default backend without port", ing.Namespace, ing.Name)
 		}
 		rules = append(rules, map[string]any{"backendRefs": []any{backend}})
 	}
 	if len(rules) == 0 {
-		return nil, fmt.Errorf("Ingress %s/%s has no supported HTTP paths", ing.Namespace, ing.Name)
+		return nil, fmt.Errorf("ingress %s/%s has no supported HTTP paths", ing.Namespace, ing.Name)
 	}
 
 	routeSpec := map[string]any{"parentRefs": parentRefs, "rules": rules}
