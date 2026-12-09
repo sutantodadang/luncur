@@ -44,18 +44,21 @@ func TraefikACMEConfig(email string) (render.Object, error) {
 	return render.Object{Kind: "HelmChartConfig", JSON: b}, nil
 }
 
-// ClusterIssuer returns the cert-manager ClusterIssuer luncur relies on when
-// the cert-manager provider is selected: Let's Encrypt production, HTTP-01
-// via the traefik Ingress class.
-func ClusterIssuer(email string) (render.Object, error) {
+// ClusterIssuer returns the cert-manager ClusterIssuer with the solver for
+// the selected Gateway API provider.
+func ClusterIssuer(email, gatewayProvider string) (render.Object, error) {
+	solver := map[string]any{"ingress": map[string]any{"class": "traefik"}}
+	if gatewayProvider == "seimbang" {
+		solver = map[string]any{"gatewayHTTPRoute": map[string]any{"parentRefs": []map[string]any{{
+			"name": "public", "namespace": "seimbang-system", "kind": "Gateway",
+		}}}}
+	}
 	spec := map[string]any{
 		"acme": map[string]any{
 			"email":               email,
 			"server":              "https://acme-v02.api.letsencrypt.org/directory",
 			"privateKeySecretRef": map[string]any{"name": "luncur-le-account"},
-			"solvers": []map[string]any{{
-				"http01": map[string]any{"ingress": map[string]any{"class": "traefik"}},
-			}},
+			"solvers":             []map[string]any{{"http01": solver}},
 		},
 	}
 	obj := map[string]any{

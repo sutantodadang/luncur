@@ -2,7 +2,7 @@ module github.com/sutantodadang/luncur
 
 go 1.26.0
 
-toolchain go1.26.9
+toolchain go1.26.11
 
 require (
 	github.com/anthropics/anthropic-sdk-go v1.78.0

@@ -55,7 +55,11 @@ func (s *server) applyPanelIngress(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.kube.Apply(ctx, s.systemNamespace, []render.Object{obj})
+	objects, err := s.gatewayObjects([]render.Object{obj})
+	if err != nil {
+		return err
+	}
+	return s.applyGatewayObjects(ctx, s.systemNamespace, objects)
 }
 
 // panelDomainChanged runs after panel_domain is written via setSetting —

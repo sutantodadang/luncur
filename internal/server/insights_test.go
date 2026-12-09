@@ -17,7 +17,7 @@ func TestUsageAccumulatesAndFlushesHourly(t *testing.T) {
 	_, env := seedDefaultEnv(t, s.st, p)
 	a, _ := s.st.CreateAppInEnv(env.ID, "web", 8080, "web", "")
 	key := env.Namespace + "/web"
-	h0 := time.Date(2026, 10, 7, 10, 5, 0, 0, time.UTC)
+	h0 := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour).Add(5 * time.Minute)
 	for i, cpu := range []int64{100, 200, 300, 400} { // 2 pods: per-pod 50..200
 		s.accumulateUsage(h0.Add(time.Duration(i)*time.Minute), map[string]kube.AppMetrics{key: {CPUMilli: cpu, MemoryMiB: 256 + int64(i)*64, Pods: 2}})
 	}

@@ -13,6 +13,12 @@ Deployments, Jobs, Ingresses, and the specific CRDs luncur touches
 deploy, rollback, login) carries a CSRF token: a `luncur_csrf` cookie
 mirrored in a hidden `_csrf` field, checked on every POST before it runs.
 
+On Seimbang installs, Luncur also creates a namespace-scoped `Role` and
+`RoleBinding` so the Seimbang controller can `get`, `list`, and `watch` TLS
+Secrets in each Luncur-managed app namespace. Seimbang receives no cluster-wide
+Secret permission; Kubernetes RBAC escalation checks constrain these Role and
+RoleBinding writes to permissions Luncur already holds.
+
 ## Self-healing ClusterRole and the `escalate` tradeoff
 
 The server self-heals this ClusterRole at every boot (`luncur update` only

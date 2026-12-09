@@ -2,6 +2,7 @@ package up
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,6 +65,9 @@ func TestLuncurObjects(t *testing.T) {
 	if !strings.Contains(all, `"resources":["pods","nodes"]`) {
 		t.Fatal(`manifests: metrics.k8s.io rule missing resources ["pods","nodes"]`)
 	}
+	if !strings.Contains(all, `"resources":["roles","rolebindings"]`) {
+		t.Fatal(`manifests: missing namespace-scoped Seimbang Secret RBAC management`)
+	}
 	// The self-heal escalate grant must be scoped to the "luncur" ClusterRole
 	// by name, never a bare escalate on all clusterroles — that would let the
 	// server's ServiceAccount grant itself arbitrary cluster-admin rules.
@@ -83,6 +87,52 @@ func TestLuncurObjects(t *testing.T) {
 	}
 	if PanelHost("1.2.3.4") != "panel.1.2.3.4.sslip.io" {
 		t.Fatal("PanelHost")
+	}
+}
+
+func TestLuncurClusterRoleCanManageSeimbangRoutes(t *testing.T) {
+	role := LuncurClusterRole()
+	for _, resource := range []string{"gateways", "httproutes"} {
+		allowed := false
+		for _, rule := range role.Rules {
+			if !slices.Contains(rule.APIGroups, "gateway.networking.k8s.io") || !slices.Contains(rule.Resources, resource) {
+				continue
+			}
+			allowed = true
+			for _, verb := range []string{"get", "list", "watch", "create", "update", "patch", "delete"} {
+				if !slices.Contains(rule.Verbs, verb) {
+					allowed = false
+					break
+				}
+			}
+			if allowed {
+				break
+			}
+		}
+		if !allowed {
+			t.Errorf("ClusterRole luncur cannot manage gateway.networking.k8s.io/%s", resource)
+		}
+	}
+}
+
+func TestLuncurObjectsSelectsSeimbangForFreshInstall(t *testing.T) {
+	objs, err := LuncurObjects(Params{Image: "img", ExternalIP: "1.2.3.4", BuilderImage: "builder", GatewayProvider: "seimbang"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	var deploymentJSON string
+	for _, object := range objs {
+		kinds[object.Kind] = true
+		if object.Kind == "Deployment" {
+			deploymentJSON = string(object.JSON)
+		}
+	}
+	if kinds["Ingress"] || !kinds["Gateway"] || !kinds["HTTPRoute"] {
+		t.Fatalf("Seimbang manifests contain wrong route kinds: %v", kinds)
+	}
+	if !strings.Contains(deploymentJSON, `"--gateway-provider","seimbang"`) {
+		t.Fatalf("Deployment args missing gateway provider: %s", deploymentJSON)
 	}
 }
 

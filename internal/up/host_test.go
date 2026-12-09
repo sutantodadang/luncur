@@ -33,6 +33,17 @@ func TestEnsureK3sInstallsWhenMissing(t *testing.T) {
 	}
 }
 
+func TestEnsureK3sDisablesTraefikForFreshSeimbangInstall(t *testing.T) {
+	f := &fakeRunner{}
+	installed, err := EnsureK3sWithGateway(f, "seimbang")
+	if err != nil || !installed {
+		t.Fatalf("installed=%v err=%v", installed, err)
+	}
+	if !strings.Contains(fmt.Sprint(f.cmds), "--disable=traefik") {
+		t.Fatalf("fresh Seimbang K3s command does not disable Traefik: %v", f.cmds)
+	}
+}
+
 type presentRunner struct{ cmds [][]string }
 
 func (p *presentRunner) Run(name string, args ...string) ([]byte, error) {

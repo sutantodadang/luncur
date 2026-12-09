@@ -447,6 +447,9 @@ func (m *certManager) setChallengeHost(ctx context.Context, host string, present
 	}
 	m.mu.Unlock()
 	sort.Strings(hosts)
+	if m.s.usesSeimbangGateway() && len(hosts) == 0 {
+		return m.s.kube.DeleteGatewayObjects(ctx, m.s.systemNamespace, challengeIngress)
+	}
 
 	rules := make([]map[string]any, 0, len(hosts))
 	for _, h := range hosts {
@@ -474,7 +477,11 @@ func (m *certManager) setChallengeHost(ctx context.Context, host string, present
 	if err != nil {
 		return err
 	}
-	return m.s.kube.Apply(ctx, m.s.systemNamespace, []render.Object{{Kind: "Ingress", JSON: b}})
+	objects, err := m.s.gatewayObjects([]render.Object{{Kind: "Ingress", JSON: b}})
+	if err != nil {
+		return err
+	}
+	return m.s.applyGatewayObjects(ctx, m.s.systemNamespace, objects)
 }
 
 // projectAppForDomain resolves the project + environment + app a domain row

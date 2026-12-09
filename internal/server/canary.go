@@ -40,6 +40,7 @@ import (
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/render"
 	"github.com/sutantodadang/luncur/internal/store"
+	"github.com/sutantodadang/luncur/internal/up"
 )
 
 const (
@@ -98,7 +99,7 @@ func (s *server) applyAndGate(ctx context.Context, p store.Project, env store.En
 	if err := s.ensureEnvNamespace(ctx, env); err != nil {
 		return err
 	}
-	if err := s.kube.Apply(ctx, env.Namespace, rendered.Objects); err != nil {
+	if err := s.applyGatewayObjects(ctx, env.Namespace, rendered.Objects); err != nil {
 		return err
 	}
 	s.afterApply(ctx, p, env, a, d)
@@ -145,6 +146,9 @@ func (s *server) startCanary(ctx context.Context, p store.Project, env store.Env
 
 // canaryWeighted reports whether Traefik's weighted routing CRDs exist.
 func (s *server) canaryWeighted(ctx context.Context) bool {
+	if s.usesSeimbangGateway() {
+		return true
+	}
 	ok, err := s.kube.HasCRD(ctx, traefikCRD)
 	return err == nil && ok
 }
@@ -240,6 +244,25 @@ func (s *server) trafficObjects(p store.Project, env store.Environment, a store.
 	if err != nil {
 		return nil, err
 	}
+	if s.usesSeimbangGateway() {
+		out := make([]render.Object, 0, 2)
+		for _, object := range rendered.Objects {
+			switch object.Kind {
+			case "Gateway":
+				out = append(out, object)
+			case "HTTPRoute":
+				weighted, err := up.WeightedHTTPRoute(object, a.Name, canaryName(a.Name), weight)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, weighted)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("app %s has no Gateway API route to split", a.Name)
+		}
+		return out, nil
+	}
 	var hosts []string
 	tls := false
 	resolver := ""
@@ -312,7 +335,7 @@ func (s *server) setCanaryWeight(ctx context.Context, p store.Project, env store
 		if err != nil {
 			return err
 		}
-		return s.kube.Apply(ctx, env.Namespace, objs)
+		return s.applyGatewayObjects(ctx, env.Namespace, objs)
 	}
 	objs, err := s.canaryObjects(p, env, a, d, s.canaryReplicas(ctx, env, a, strategy, weight, false), false)
 	if err != nil {
@@ -488,7 +511,7 @@ func (s *server) promoteCanary(ctx context.Context, p store.Project, env store.E
 	if err != nil {
 		return err
 	}
-	if err := s.kube.Apply(ctx, env.Namespace, rendered.Objects); err != nil {
+	if err := s.applyGatewayObjects(ctx, env.Namespace, rendered.Objects); err != nil {
 		return err
 	}
 	s.buildLogf(d, "canary healthy — promoting: rolling the stable track to the new image")
@@ -497,8 +520,8 @@ func (s *server) promoteCanary(ctx context.Context, p store.Project, env store.E
 }
 
 // finishCanary removes the canary track after a successful promotion.
-func (s *server) finishCanary(ctx context.Context, env store.Environment, a store.App, d store.Deployment) {
-	s.cleanupCanary(ctx, env, a)
+func (s *server) finishCanary(ctx context.Context, p store.Project, env store.Environment, a store.App, d store.Deployment) {
+	s.cleanupCanary(ctx, p, env, a, d.ImageRef)
 	if err := s.st.SetRolloutPhase(d.ID, "done", ""); err != nil {
 		log.Printf("canary %s: mark done: %v", d.ID, err)
 	}
@@ -509,7 +532,7 @@ func (s *server) finishCanary(ctx context.Context, env store.Environment, a stor
 // already owns the canary objects, which are then left alone.
 func (s *server) abortCanary(ctx context.Context, p store.Project, env store.Environment, a store.App, d store.Deployment, reason string) {
 	if ro, err := s.st.ActiveRollout(a.ID); err != nil || ro.DeployID == d.ID {
-		s.cleanupCanary(ctx, env, a)
+		s.cleanupCanary(ctx, p, env, a, s.previousLiveImage(a.ID, d.ID))
 	}
 	if err := s.st.SetRolloutPhase(d.ID, "aborted", reason); err != nil {
 		log.Printf("canary %s: mark aborted: %v", d.ID, err)
@@ -520,16 +543,48 @@ func (s *server) abortCanary(ctx context.Context, p store.Project, env store.Env
 	}
 }
 
+func (s *server) previousLiveImage(appID int64, deploymentID string) string {
+	history, err := s.st.ListDeployments(appID)
+	if err != nil {
+		return ""
+	}
+	for _, deployment := range history {
+		if deployment.ID != deploymentID && deployment.Status == "live" {
+			return deployment.ImageRef
+		}
+	}
+	return ""
+}
+
 // cleanupCanary deletes the split routing first (traffic returns to the
 // app's Ingress → stable), then the canary track.
-func (s *server) cleanupCanary(ctx context.Context, env store.Environment, a store.App) {
-	for _, o := range []struct{ kind, name string }{
-		{"IngressRoute", splitName(a.Name) + "-web"},
-		{"IngressRoute", splitName(a.Name) + "-websecure"},
-		{"TraefikService", splitName(a.Name)},
+func (s *server) cleanupCanary(ctx context.Context, p store.Project, env store.Environment, a store.App, stableImage string) {
+	if s.usesSeimbangGateway() {
+		if stableImage == "" {
+			log.Printf("canary cleanup %s: stable deployment image is unavailable; retaining route and canary Service", a.Name)
+			return
+		}
+		objects, err := s.gatewayRouteObjects(p, env, a, stableImage)
+		if err == nil {
+			err = s.applyGatewayObjects(ctx, env.Namespace, objects)
+		}
+		if err != nil {
+			log.Printf("canary cleanup %s: restore stable route: %v; retaining canary Service", a.Name, err)
+			return
+		}
+	}
+	targets := []struct{ kind, name string }{
 		{"Deployment", canaryName(a.Name)},
 		{"Service", canaryName(a.Name)},
-	} {
+	}
+	if !s.usesSeimbangGateway() {
+		targets = append([]struct{ kind, name string }{
+			{"IngressRoute", splitName(a.Name) + "-web"},
+			{"IngressRoute", splitName(a.Name) + "-websecure"},
+			{"TraefikService", splitName(a.Name)},
+		}, targets...)
+	}
+	for _, o := range targets {
 		if err := s.kube.DeleteObject(ctx, env.Namespace, o.kind, o.name); err != nil && !kube.IsNotFound(err) {
 			log.Printf("canary cleanup %s/%s %s: %v", env.Namespace, o.name, o.kind, err)
 		}

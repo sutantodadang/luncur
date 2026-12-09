@@ -158,7 +158,11 @@ func (s *server) handleUIAppOpen(w http.ResponseWriter, r *http.Request, u store
 		}
 		obj, err := up.ForwardIngress(host, a.Name, ns)
 		if err == nil {
-			err = s.kube.Apply(r.Context(), s.systemNamespace, []render.Object{obj})
+			var objects []render.Object
+			objects, err = s.gatewayObjects([]render.Object{obj})
+			if err == nil {
+				err = s.applyGatewayObjects(r.Context(), s.systemNamespace, objects)
+			}
 		}
 		if err != nil {
 			log.Printf("forward ingress apply: %v", err)

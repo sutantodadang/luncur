@@ -316,6 +316,11 @@ func (s *server) handleGetApp(w http.ResponseWriter, r *http.Request, u store.Us
 // caller must have already confirmed kube is configured.
 func (s *server) destroyApp(ctx context.Context, p store.Project, env store.Environment, a store.App) error {
 	if !a.Ejected {
+		if s.usesSeimbangGateway() {
+			if err := s.kube.DeleteGatewayObjects(ctx, env.Namespace, a.Name); err != nil && !kube.IsNotFound(err) {
+				return err
+			}
+		}
 		if err := s.kube.DeleteAppObjects(ctx, env.Namespace, a.Name); err != nil {
 			return err
 		}
@@ -324,8 +329,14 @@ func (s *server) destroyApp(ctx context.Context, p store.Project, env store.Envi
 		// kube at all — same rule as DeleteAppObjects above. NotFound is
 		// already swallowed by DeleteObject; the extra IsNotFound check
 		// just keeps this a non-fatal best-effort.
-		if err := s.kube.DeleteObject(ctx, s.systemNamespace, "Ingress", up.ForwardIngressName(a.Name, env.Namespace)); err != nil && !kube.IsNotFound(err) {
-			log.Printf("delete forward ingress: %v", err)
+		var deleteErr error
+		if s.usesSeimbangGateway() {
+			deleteErr = s.kube.DeleteGatewayObjects(ctx, s.systemNamespace, up.ForwardIngressName(a.Name, env.Namespace))
+		} else {
+			deleteErr = s.kube.DeleteObject(ctx, s.systemNamespace, "Ingress", up.ForwardIngressName(a.Name, env.Namespace))
+		}
+		if deleteErr != nil && !kube.IsNotFound(deleteErr) {
+			log.Printf("delete forward route: %v", deleteErr)
 		}
 	}
 	return s.st.DeleteApp(a.ID)

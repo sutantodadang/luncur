@@ -29,11 +29,15 @@ func defaultImage() string {
 
 func upCmd() *cobra.Command {
 	var ip, image, builderImage, kubeconfig, certProvider, acmeEmail string
+	var gatewayProvider, seimbangChart, seimbangImage, seimbangControllerImage string
 	var replicaURL, replicaEndpoint, replicaAccessKey, replicaSecretKey string
 	cmd := &cobra.Command{
 		Use:   "up",
 		Short: "Install (or repair) luncur on this machine's K3s",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := up.ValidateGatewayProviderOptions(gatewayProvider, seimbangChart, seimbangImage, seimbangControllerImage); err != nil {
+				return err
+			}
 			if replicaURL != "" {
 				if replicaAccessKey == "" || replicaSecretKey == "" {
 					return fmt.Errorf("--replica-url requires --replica-access-key and --replica-secret-key")
@@ -45,6 +49,11 @@ func upCmd() *cobra.Command {
 			ctx := cmd.Context()
 			runner := up.ExecRunner{}
 			kubeconfigPath := kubeconfig
+			if gatewayProvider == "seimbang" {
+				if out, err := runner.Run("helm", "version", "--short"); err != nil {
+					return fmt.Errorf("--gateway-provider seimbang requires Helm: %v\n%s", err, out)
+				}
+			}
 
 			if kubeconfig == "" {
 				if runtime.GOOS != "linux" {
@@ -62,7 +71,7 @@ func upCmd() *cobra.Command {
 					return err
 				}
 				cmd.Println("==> ensuring K3s")
-				installed, err := up.EnsureK3s(runner)
+				installed, err := up.EnsureK3sWithGateway(runner, gatewayProvider)
 				if err != nil {
 					return err
 				}
@@ -81,6 +90,36 @@ func upCmd() *cobra.Command {
 				return err
 			}
 
+			existingGatewayProvider, existingInstall, err := kc.DeploymentGatewayProvider(ctx)
+			if err != nil {
+				return fmt.Errorf("read existing gateway provider: %w", err)
+			}
+			if existingInstall {
+				if gatewayProvider != "" && gatewayProvider != existingGatewayProvider {
+					return fmt.Errorf("installed gateway provider is %s; up preserves it (gateway migration requires a separate cutover)", existingGatewayProvider)
+				}
+				gatewayProvider = existingGatewayProvider
+			} else if gatewayProvider == "" {
+				gatewayProvider = "traefik"
+			}
+			if existingInstall && certProvider == "" {
+				certProvider, _, err = kc.DeploymentCertProvider(ctx)
+				if err != nil {
+					return fmt.Errorf("read existing certificate provider: %w", err)
+				}
+			} else if certProvider == "" {
+				certProvider = "builtin"
+			}
+			if gatewayProvider == "seimbang" && certProvider == "traefik" {
+				return fmt.Errorf("--cert-provider traefik requires the Traefik gateway; choose builtin or cert-manager with --gateway-provider seimbang")
+			}
+			if gatewayProvider == "seimbang" {
+				cmd.Println("==> ensuring Gateway API v1.6.0 standard CRDs")
+				if err := up.EnsureGatewayAPICRDs(runner, kubeconfigPath); err != nil {
+					return err
+				}
+			}
+
 			if ip == "" {
 				if ip, err = kc.NodeIP(ctx); err != nil {
 					return fmt.Errorf("detect IP (use --ip): %w", err)
@@ -91,6 +130,36 @@ func upCmd() *cobra.Command {
 			cmd.Println("==> applying system infrastructure")
 			if err := build.EnsureSystem(ctx, kc, "luncur-system", "luncur-data", "luncur-registry", "registry:2"); err != nil {
 				return err
+			}
+			if gatewayProvider == "seimbang" && !existingInstall {
+				busy, err := kc.HasLoadBalancerHTTPService(ctx, "kube-system", "traefik")
+				if err != nil {
+					return fmt.Errorf("check Traefik ServiceLB ports: %w", err)
+				}
+				if busy {
+					return fmt.Errorf("kube-system/traefik owns LoadBalancer port 80 or 443; remove it on this fresh cluster before installing Seimbang")
+				}
+				namespace := render.Object{Kind: "Namespace", JSON: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"seimbang-system"}}`)}
+				if err := kc.Apply(ctx, "", []render.Object{namespace}); err != nil {
+					return fmt.Errorf("create Seimbang namespace: %w", err)
+				}
+				fallback, err := kc.GetSecretData(ctx, "seimbang-system", up.SeimbangFallbackTLSSecret)
+				if err != nil {
+					return err
+				}
+				if fallback == nil {
+					obj, err := up.SeimbangFallbackTLSObject()
+					if err != nil {
+						return err
+					}
+					if err := kc.Apply(ctx, "seimbang-system", []render.Object{obj}); err != nil {
+						return fmt.Errorf("create Seimbang fallback TLS Secret: %w", err)
+					}
+				}
+				cmd.Println("==> installing Seimbang Gateway API provider")
+				if err := up.InstallSeimbangGateway(runner, seimbangChart, kubeconfigPath, ip, seimbangImage, seimbangControllerImage); err != nil {
+					return err
+				}
 			}
 
 			email, password, fresh, err := ensureBootstrapSecret(ctx, kc)
@@ -120,7 +189,7 @@ func upCmd() *cobra.Command {
 			cmd.Println("==> deploying luncur")
 			objs, err := up.LuncurObjects(up.Params{
 				Image: image, ExternalIP: ip, BuilderImage: builderImage,
-				CertProvider: certProvider, ACMEEmail: acmeEmail,
+				CertProvider: certProvider, GatewayProvider: gatewayProvider, ACMEEmail: acmeEmail,
 				ReplicaURL: replicaURL, ReplicaEndpoint: replicaEndpoint,
 			})
 			if err != nil {
@@ -156,7 +225,7 @@ func upCmd() *cobra.Command {
 					return fmt.Errorf("--cert-provider cert-manager requires cert-manager to be installed on the cluster first (cert-manager.io/v1 not found)")
 				}
 				cmd.Println("==> configuring cert-manager ClusterIssuer")
-				obj, err := up.ClusterIssuer(acmeEmail)
+				obj, err := up.ClusterIssuer(acmeEmail, gatewayProvider)
 				if err != nil {
 					return err
 				}
@@ -189,7 +258,11 @@ func upCmd() *cobra.Command {
 	cmd.Flags().StringVar(&image, "image", defaultImage(), "luncur server image")
 	cmd.Flags().StringVar(&builderImage, "builder-image", build.DefaultBuilderImage, "builder image")
 	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", "target an existing cluster (skips K3s install)")
-	cmd.Flags().StringVar(&certProvider, "cert-provider", "builtin", "TLS cert provider: builtin, traefik, or cert-manager")
+	cmd.Flags().StringVar(&certProvider, "cert-provider", "", "TLS cert provider: builtin, traefik, or cert-manager (empty preserves existing; fresh installs use builtin)")
+	cmd.Flags().StringVar(&gatewayProvider, "gateway-provider", "", "fresh-install gateway: traefik or seimbang (empty preserves existing provider)")
+	cmd.Flags().StringVar(&seimbangChart, "seimbang-chart", "", "local Seimbang Helm chart path (required for --gateway-provider seimbang)")
+	cmd.Flags().StringVar(&seimbangImage, "seimbang-image", "", "Seimbang proxy image repository@sha256 digest")
+	cmd.Flags().StringVar(&seimbangControllerImage, "seimbang-controller-image", "", "Seimbang controller image repository@sha256 digest")
 	cmd.Flags().StringVar(&acmeEmail, "acme-email", "", "email for Let's Encrypt account registration")
 	cmd.Flags().StringVar(&replicaURL, "replica-url", "", "continuously replicate the control-plane DB with a Litestream sidecar to this destination (e.g. s3://bucket/luncur)")
 	cmd.Flags().StringVar(&replicaEndpoint, "replica-endpoint", "", "S3 endpoint for --replica-url (non-AWS providers)")

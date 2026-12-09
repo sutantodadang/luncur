@@ -10,8 +10,12 @@ import (
 // S13: the luncur-system peer admits only the luncur server pod, not every
 // pod there (user BuildKit builds run in luncur-system too).
 func TestIsolationPolicyNarrowsLuncurSystemPeer(t *testing.T) {
+	policy, err := isolationPolicy(false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var np netv1.NetworkPolicy
-	if err := json.Unmarshal([]byte(luncurIsolationPolicy), &np); err != nil {
+	if err := json.Unmarshal(policy, &np); err != nil {
 		t.Fatal(err)
 	}
 	found := false

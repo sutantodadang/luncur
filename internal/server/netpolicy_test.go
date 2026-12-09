@@ -193,3 +193,20 @@ func TestNetworkIsolationChangedFansOutToProjects(t *testing.T) {
 		t.Fatalf("no isolation policy apply recorded: %+v", *log)
 	}
 }
+
+func TestEnsureNamespaceGrantsSeimbangReadOnlySecretAccess(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.SetSetting("gateway_provider", "seimbang"); err != nil {
+		t.Fatal(err)
+	}
+	kc, actions := recordingActionsKube(t)
+	srv := &server{st: st, kube: kc}
+	if err := srv.ensureNamespace(context.Background(), "luncur-apps"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ resource, name string }{{"roles", "seimbang-secret-reader"}, {"rolebindings", "seimbang-secret-reader"}} {
+		if !hasAction(*actions, "patch", want.resource, "luncur-apps", want.name) {
+			t.Fatalf("missing namespace-scoped %s apply: %+v", want.resource, *actions)
+		}
+	}
+}
