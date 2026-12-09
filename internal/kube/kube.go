@@ -38,6 +38,8 @@ var gvrByKind = map[string]schema.GroupVersionResource{
 	"Deployment":            {Group: "apps", Version: "v1", Resource: "deployments"},
 	"Service":               {Group: "", Version: "v1", Resource: "services"},
 	"Ingress":               {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	"Gateway":               {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"},
+	"HTTPRoute":             {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
 	"Secret":                {Group: "", Version: "v1", Resource: "secrets"},
 	"Namespace":             {Group: "", Version: "v1", Resource: "namespaces"},
 	"Job":                   {Group: "batch", Version: "v1", Resource: "jobs"},
@@ -165,6 +167,42 @@ func (c *Client) EnsureNamespace(ctx context.Context, name string) error {
 	return c.EnsureNamespaceWithPolicy(ctx, name, "baseline")
 }
 
+// EnsureSeimbangSecretAccess grants the Seimbang controller read-only Secret
+// access inside one Luncur-managed namespace.
+func (c *Client) EnsureSeimbangSecretAccess(ctx context.Context, namespace string) error {
+	objects, err := SeimbangSecretAccessObjects(namespace)
+	if err != nil {
+		return err
+	}
+	return c.Apply(ctx, namespace, objects)
+}
+
+func SeimbangSecretAccessObjects(namespace string) ([]render.Object, error) {
+	role := map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
+		"metadata": map[string]any{"name": "seimbang-secret-reader", "namespace": namespace},
+		"rules":    []any{map[string]any{"apiGroups": []string{""}, "resources": []string{"secrets"}, "verbs": []string{"get", "list", "watch"}}},
+	}
+	binding := map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+		"metadata": map[string]any{"name": "seimbang-secret-reader", "namespace": namespace},
+		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "seimbang-secret-reader"},
+		"subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "seimbang-seimbang", "namespace": "seimbang-system"}},
+	}
+	objects := make([]render.Object, 0, 2)
+	for _, object := range []struct {
+		kind  string
+		value any
+	}{{"Role", role}, {"RoleBinding", binding}} {
+		b, err := json.Marshal(object.value)
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, render.Object{Kind: object.kind, JSON: b})
+	}
+	return objects, nil
+}
+
 // EnsureNamespaceWithPolicy server-side-applies a namespace stamped with
 // app.kubernetes.io/managed-by:luncur and pod-security.kubernetes.io/enforce
 // set to policy. Callers that need a laxer profile than "restricted" (e.g.
@@ -181,32 +219,51 @@ func (c *Client) EnsureNamespaceWithPolicy(ctx context.Context, name, policy str
 	return err
 }
 
-// luncurIsolationPolicy is the project-isolation NetworkPolicy applied to
-// every project namespace when the network_isolation setting is on: ingress
-// only from pods in the same namespace, the ingress controller (kube-system
-// on k3s), and the luncur server pod itself (the panel proxies addon UIs,
-// e.g. mlflow, and one-click forwards). The luncur-system peer is narrowed
-// to the server pod (namespaceSelector AND podSelector in one element):
-// user BuildKit builds also run in luncur-system, and a build's RUN step
-// must not reach isolated tenants. Egress is deliberately untouched.
-const luncurIsolationPolicy = `{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy",
- "metadata":{"name":"luncur-isolation","labels":{"app.kubernetes.io/managed-by":"luncur"}},
- "spec":{"podSelector":{},"policyTypes":["Ingress"],
-   "ingress":[{"from":[
-     {"podSelector":{}},
-     {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}}},
-     {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"luncur-system"}},
-      "podSelector":{"matchLabels":{"app.kubernetes.io/name":"luncur"}}}
-   ]}]}}`
-
 // ApplyIsolation server-side-applies the project-isolation NetworkPolicy
-// named "luncur-isolation" into namespace. See luncurIsolationPolicy for the
-// policy shape.
-func (c *Client) ApplyIsolation(ctx context.Context, namespace string) error {
-	_, err := c.dyn.Resource(gvrByKind["NetworkPolicy"]).Namespace(namespace).Patch(
-		ctx, "luncur-isolation", types.ApplyPatchType, []byte(luncurIsolationPolicy), applyOpts(),
+// named "luncur-isolation" into namespace. Seimbang access is enabled only
+// for its selected gateway provider and matches its controller pod labels.
+func (c *Client) ApplyIsolation(ctx context.Context, namespace string, allowSeimbang bool) error {
+	policy, err := isolationPolicy(allowSeimbang)
+	if err != nil {
+		return err
+	}
+	_, err = c.dyn.Resource(gvrByKind["NetworkPolicy"]).Namespace(namespace).Patch(
+		ctx, "luncur-isolation", types.ApplyPatchType, policy, applyOpts(),
 	)
 	return err
+}
+
+func isolationPolicy(allowSeimbang bool) ([]byte, error) {
+	from := []any{
+		map[string]any{"podSelector": map[string]any{}},
+		map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "kube-system"}}},
+		map[string]any{
+			"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "luncur-system"}},
+			"podSelector":       map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "luncur"}},
+		},
+	}
+	if allowSeimbang {
+		from = append(from, map[string]any{
+			"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "seimbang-system"}},
+			"podSelector": map[string]any{"matchLabels": map[string]string{
+				"app.kubernetes.io/name":     "seimbang",
+				"app.kubernetes.io/instance": "seimbang",
+			}},
+		})
+	}
+	return json.Marshal(map[string]any{
+		"apiVersion": "networking.k8s.io/v1",
+		"kind":       "NetworkPolicy",
+		"metadata": map[string]any{
+			"name":   "luncur-isolation",
+			"labels": map[string]string{"app.kubernetes.io/managed-by": "luncur"},
+		},
+		"spec": map[string]any{
+			"podSelector": map[string]any{},
+			"policyTypes": []string{"Ingress"},
+			"ingress":    []any{map[string]any{"from": from}},
+		},
+	})
 }
 
 // RemoveIsolation deletes the project-isolation NetworkPolicy. NotFound is
@@ -488,6 +545,90 @@ func (c *Client) DeleteObject(ctx context.Context, namespace, kind, name string)
 		return fmt.Errorf("delete %s/%s: %w", kind, name, err)
 	}
 	return nil
+}
+
+// DeleteGatewayObjects removes Luncur-owned Gateway API resources for one
+// ingress-shaped route. HTTPRoute is removed first so Gateway listener
+// attachment drains before its bind is withdrawn.
+func (c *Client) DeleteGatewayObjects(ctx context.Context, namespace, name string) error {
+	for _, kind := range []string{"HTTPRoute", "Gateway"} {
+		if err := c.DeleteObject(ctx, namespace, kind, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WaitHTTPRoute waits until every attached parent reports Accepted,
+// ResolvedRefs, and Programmed. This is the route readiness gate used before
+// Luncur reports a Seimbang deployment ready.
+func (c *Client) WaitHTTPRoute(ctx context.Context, namespace, name string, poll time.Duration) error {
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	for {
+		route, err := c.dyn.Resource(gvrByKind["HTTPRoute"]).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("get HTTPRoute %s/%s: %w", namespace, name, err)
+		}
+		parents, _, err := unstructured.NestedSlice(route.Object, "status", "parents")
+		if err != nil {
+			return fmt.Errorf("read HTTPRoute %s/%s status: %w", namespace, name, err)
+		}
+		if len(parents) != 0 {
+			allReady := true
+			for _, rawParent := range parents {
+				parent, ok := rawParent.(map[string]any)
+				if !ok {
+					allReady = false
+					break
+				}
+				conditions, _, err := unstructured.NestedSlice(parent, "conditions")
+				if err != nil {
+					return fmt.Errorf("read HTTPRoute %s/%s conditions: %w", namespace, name, err)
+				}
+				for _, rawCondition := range conditions {
+					condition, ok := rawCondition.(map[string]any)
+					if !ok {
+						continue
+					}
+					kind, _ := condition["type"].(string)
+					status, _ := condition["status"].(string)
+					if status == "False" && (kind == "Accepted" || kind == "ResolvedRefs" || kind == "Programmed") {
+						reason, _ := condition["reason"].(string)
+						message, _ := condition["message"].(string)
+						return fmt.Errorf("HTTPRoute %s/%s %s=False (%s): %s", namespace, name, kind, reason, message)
+					}
+					if (kind == "Accepted" || kind == "ResolvedRefs" || kind == "Programmed") && status != "True" {
+						allReady = false
+					}
+				}
+				for _, required := range []string{"Accepted", "ResolvedRefs", "Programmed"} {
+					found := false
+					for _, rawCondition := range conditions {
+						condition, ok := rawCondition.(map[string]any)
+						if ok && condition["type"] == required && condition["status"] == "True" {
+							found = true
+							break
+						}
+					}
+					if !found {
+						allReady = false
+					}
+				}
+			}
+			if allReady {
+				return nil
+			}
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("wait for HTTPRoute %s/%s readiness: %w", namespace, name, ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
 
 // ListNamespacesByLabel returns the names of namespaces matching a label
@@ -1298,6 +1439,81 @@ func (c *Client) DeploymentStatus(ctx context.Context, namespace, name string) (
 	ready, _, _ = unstructured.NestedInt64(u.Object, "status", "readyReplicas")
 	desired, _, _ = unstructured.NestedInt64(u.Object, "spec", "replicas")
 	return ready, desired, nil
+}
+
+// DeploymentGatewayProvider returns configured Luncur gateway identity.
+// Existing deployments without the flag use bundled Traefik.
+func (c *Client) DeploymentGatewayProvider(ctx context.Context) (provider string, exists bool, err error) {
+	u, err := c.dyn.Resource(gvrByKind["Deployment"]).Namespace("luncur-system").Get(ctx, "luncur", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+	for _, raw := range containers {
+		container, ok := raw.(map[string]any)
+		if !ok || container["name"] != "luncur" {
+			continue
+		}
+		args, _, _ := unstructured.NestedStringSlice(container, "args")
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--gateway-provider" {
+				return args[i+1], true, nil
+			}
+		}
+		return "traefik", true, nil
+	}
+	return "traefik", true, nil
+}
+
+// DeploymentCertProvider returns configured certificate provider; old
+// installs without the flag use builtin.
+func (c *Client) DeploymentCertProvider(ctx context.Context) (provider string, exists bool, err error) {
+	u, err := c.dyn.Resource(gvrByKind["Deployment"]).Namespace("luncur-system").Get(ctx, "luncur", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+	for _, raw := range containers {
+		container, ok := raw.(map[string]any)
+		if !ok || container["name"] != "luncur" {
+			continue
+		}
+		args, _, _ := unstructured.NestedStringSlice(container, "args")
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--cert-provider" {
+				return args[i+1], true, nil
+			}
+		}
+		return "builtin", true, nil
+	}
+	return "builtin", true, nil
+}
+
+// HasLoadBalancerHTTPService reports whether named Service owns HTTP(S)
+// LoadBalancer ports, used to avoid colliding K3s ServiceLB gateways.
+func (c *Client) HasLoadBalancerHTTPService(ctx context.Context, namespace, name string) (bool, error) {
+	svc, err := c.cs.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
+		return false, nil
+	}
+	for _, port := range svc.Spec.Ports {
+		if port.Port == 80 || port.Port == 443 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // podRequestsGPU reports whether any container in pod requests or limits

@@ -313,7 +313,16 @@ func (s *server) renderAppWithRun(p store.Project, env store.Environment, a stor
 		AutoCPU:            int32(a.AutoCPU),
 	}
 	s.hardenInput(&in, a)
-	return render.Render(in, envVars)
+	rendered, err := render.Render(in, envVars)
+	if err != nil {
+		return rendered, err
+	}
+	objects, err := s.gatewayObjects(rendered.Objects)
+	if err != nil {
+		return render.Rendered{}, err
+	}
+	rendered.Objects = objects
+	return rendered, nil
 }
 
 // syncApp re-applies an app's current state to the cluster, using the image
@@ -342,7 +351,7 @@ func (s *server) syncApp(ctx context.Context, p store.Project, env store.Environ
 	if err := s.ensureEnvNamespace(ctx, env); err != nil {
 		return err
 	}
-	return s.kube.Apply(ctx, env.Namespace, rendered.Objects)
+	return s.applyGatewayObjects(ctx, env.Namespace, rendered.Objects)
 }
 
 // syncIfLive re-applies an app's manifests if kube is configured and the

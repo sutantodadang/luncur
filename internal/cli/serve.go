@@ -47,7 +47,7 @@ func serveCmd() *cobra.Command {
 	var dbPath, listen, bootstrap, kubeconfig, secretKeyFile, externalIP string
 	var dataDir, builderImage, registryHost string
 	var sshListen, sshHostKeyFile string
-	var certProvider, acmeEmail string
+	var certProvider, gatewayProvider, acmeEmail string
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the luncur API server",
@@ -74,6 +74,14 @@ func serveCmd() *cobra.Command {
 
 			if certProvider != "" {
 				if err := st.SetSetting("cert_provider", certProvider); err != nil {
+					return err
+				}
+			}
+			if gatewayProvider != "" {
+				if gatewayProvider != "traefik" && gatewayProvider != "seimbang" {
+					return fmt.Errorf("--gateway-provider must be traefik or seimbang")
+				}
+				if err := st.SetSetting("gateway_provider", gatewayProvider); err != nil {
 					return err
 				}
 			}
@@ -221,6 +229,7 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&sshListen, "ssh-listen", ":2222", "git-push SSH listen address (empty disables)")
 	cmd.Flags().StringVar(&sshHostKeyFile, "ssh-hostkey-file", "", "SSH host key path (default luncur_host_key beside --db)")
 	cmd.Flags().StringVar(&certProvider, "cert-provider", "", "TLS cert provider to persist: builtin, traefik, or cert-manager (empty keeps the existing setting)")
+	cmd.Flags().StringVar(&gatewayProvider, "gateway-provider", "", "gateway provider to persist: traefik or seimbang (empty keeps existing setting)")
 	cmd.Flags().StringVar(&acmeEmail, "acme-email", "", "email for Let's Encrypt account registration (empty keeps the existing setting)")
 	return cmd
 }

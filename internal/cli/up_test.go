@@ -16,8 +16,8 @@ func TestUpDefaults(t *testing.T) {
 		t.Fatalf("image default = %q", img)
 	}
 	certProvider, _ := cmd.Flags().GetString("cert-provider")
-	if certProvider != "builtin" {
-		t.Fatalf("cert-provider default = %q, want builtin", certProvider)
+	if certProvider != "" {
+		t.Fatalf("cert-provider default = %q, want empty to preserve existing", certProvider)
 	}
 }
 
@@ -27,6 +27,24 @@ func TestUpReplicaFlags(t *testing.T) {
 		if cmd.Flags().Lookup(name) == nil {
 			t.Fatalf("missing flag --%s", name)
 		}
+	}
+}
+
+func TestUpSeimbangProviderFlags(t *testing.T) {
+	cmd := upCmd()
+	for _, name := range []string{"gateway-provider", "seimbang-chart", "seimbang-image", "seimbang-controller-image"} {
+		if cmd.Flags().Lookup(name) == nil {
+			t.Fatalf("missing flag --%s", name)
+		}
+	}
+}
+
+func TestUpSeimbangRequiresChartAndPinnedImagesBeforeClusterAccess(t *testing.T) {
+	cmd := upCmd()
+	cmd.SetArgs([]string{"--gateway-provider", "seimbang"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--seimbang-chart") {
+		t.Fatalf("want chart preflight error, got %v", err)
 	}
 }
 

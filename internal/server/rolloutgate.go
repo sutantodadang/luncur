@@ -75,7 +75,7 @@ func (s *server) gateFailed(ctx context.Context, p store.Project, env store.Envi
 			s.abortCanary(ctx, p, env, a, d, reason)
 			return
 		case "promoting":
-			s.cleanupCanary(ctx, env, a)
+			s.cleanupCanary(ctx, p, env, a, s.previousLiveImage(a.ID, d.ID))
 			if err := s.st.SetRolloutPhase(d.ID, "aborted", reason); err != nil {
 				log.Printf("rollout %s: mark aborted: %v", d.ID, err)
 			}
@@ -93,7 +93,7 @@ func (s *server) gateDone(ctx context.Context, p store.Project, env store.Enviro
 			s.startCanarySteps(p, env, a, d)
 			return
 		case "promoting":
-			s.finishCanary(ctx, env, a, d)
+			s.finishCanary(ctx, p, env, a, d)
 		}
 	}
 	s.markDeployLive(ctx, p, env, a, d)

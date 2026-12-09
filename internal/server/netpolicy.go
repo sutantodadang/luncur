@@ -29,8 +29,13 @@ func (s *server) ensureNamespace(ctx context.Context, namespace string) error {
 	if err := s.kube.EnsureNamespace(ctx, namespace); err != nil {
 		return err
 	}
+	if s.usesSeimbangGateway() {
+		if err := s.kube.EnsureSeimbangSecretAccess(ctx, namespace); err != nil {
+			return err
+		}
+	}
 	if s.isolationOn() {
-		return s.kube.ApplyIsolation(ctx, namespace)
+		return s.kube.ApplyIsolation(ctx, namespace, s.usesSeimbangGateway())
 	}
 	return nil
 }
@@ -112,7 +117,7 @@ func (s *server) networkIsolationChanged(ctx context.Context) error {
 		for _, ns := range nss {
 			var applyErr error
 			if on {
-				applyErr = s.kube.ApplyIsolation(ctx, ns)
+				applyErr = s.kube.ApplyIsolation(ctx, ns, s.usesSeimbangGateway())
 			} else {
 				applyErr = s.kube.RemoveIsolation(ctx, ns)
 			}

@@ -43,6 +43,23 @@ is identical. See [Raspberry Pi & ARM](operations/raspberry-pi.md).
   `ghcr.io/sutantodadang/luncur:<version>`)
 - `--kubeconfig` — point at an existing cluster instead of installing K3s
   (skips the K3s/registries host steps)
+- `--gateway-provider seimbang` — opt into Seimbang on a fresh install. Also
+  pass a local chart path and immutable image digests:
+
+  ```sh
+  sudo ./luncur up \
+    --gateway-provider seimbang \
+    --seimbang-chart ../seimbang/charts/seimbang \
+    --seimbang-image ghcr.io/sutantodadang/seimbang@sha256:<proxy-digest> \
+    --seimbang-controller-image ghcr.io/sutantodadang/seimbang-controller@sha256:<controller-digest>
+  ```
+
+  Helm must be installed on the host. `luncur up` installs Gateway API v1.6.0
+  Standard CRDs before Seimbang. Fresh K3s installs disable bundled
+  Traefik to avoid ServiceLB port conflicts; existing gateway identity stays
+  unchanged on repairs. `luncur up` does not migrate existing Traefik installs.
+  The Seimbang controller gets Secret read access only in `seimbang-system`,
+  `luncur-system`, and each Luncur-managed app namespace.
 
 ## Step 2: Log in from your laptop
 
@@ -141,6 +158,16 @@ luncur node ls
 !!! note "Volumes pin a pod to its node"
     Apps with volumes use K3s local-path storage, which pins a pod to the node
     where its volume was first created.
+
+!!! warning "Seimbang ingress is single-replica"
+    The Seimbang installer currently deploys one proxy/controller pod and
+    advertises one `--ip`. Adding K3s workers adds app capacity, but does not
+    make public ingress highly available if that pod or its node fails. K3s
+    ServiceLB can expose a LoadBalancer Service on eligible nodes by default,
+    but Seimbang still has one gateway replica and one advertised address. Use
+    the Traefik compatibility path when multi-node ingress HA is required;
+    Seimbang multi-node ingress failover has not been verified. See
+    [K3s ServiceLB node selection](https://docs.k3s.io/networking/networking-services#controlling-servicelb-node-selection).
 
 ## Related
 

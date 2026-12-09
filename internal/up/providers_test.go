@@ -24,7 +24,7 @@ func TestTraefikACMEConfig(t *testing.T) {
 }
 
 func TestClusterIssuer(t *testing.T) {
-	o, err := ClusterIssuer("ops@example.com")
+	o, err := ClusterIssuer("ops@example.com", "traefik")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,5 +38,21 @@ func TestClusterIssuer(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("missing %q:\n%s", want, s)
 		}
+	}
+}
+
+func TestClusterIssuerUsesGatewayHTTPRouteForSeimbang(t *testing.T) {
+	o, err := ClusterIssuer("ops@example.com", "seimbang")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(o.JSON)
+	for _, want := range []string{"gatewayHTTPRoute", "public", "seimbang-system", "Gateway"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %q: %s", want, s)
+		}
+	}
+	if strings.Contains(s, `"ingress"`) {
+		t.Fatalf("Seimbang ClusterIssuer unexpectedly uses Ingress: %s", s)
 	}
 }
