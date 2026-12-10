@@ -79,7 +79,7 @@ func TestSeimbangReleaseDefaultsUsePublishedDigests(t *testing.T) {
 }
 
 func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
-	r := &fakeRunner{}
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
 	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
 	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
 	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err != nil {
@@ -90,6 +90,44 @@ func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("install command missing %q: %v", want, r.cmds)
 		}
+	}
+}
+
+type readyNodeRunner struct {
+	cmds  [][]string
+	nodes []byte
+}
+
+func (r *readyNodeRunner) Run(name string, args ...string) ([]byte, error) {
+	r.cmds = append(r.cmds, append([]string{name}, args...))
+	if name == "kubectl" && strings.Contains(strings.Join(args, " "), "get nodes") {
+		return r.nodes, nil
+	}
+	return nil, nil
+}
+
+func TestInstallSeimbangGatewayUsesTwoReplicasOnTwoReadyNodes(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err != nil {
+		t.Fatal(err)
+	}
+	joined := fmt.Sprint(r.cmds)
+	if !strings.Contains(joined, "replicaCount=2") {
+		t.Fatalf("multi-node install did not request two replicas: %v", r.cmds)
+	}
+	if !strings.Contains(joined, `topologyKey":"kubernetes.io/hostname`) {
+		t.Fatalf("multi-node install did not require pod separation: %v", r.cmds)
+	}
+}
+
+func TestInstallSeimbangGatewayRejectsClusterWithoutReadyNodes(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{"unschedulable":true},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err == nil {
+		t.Fatal("install accepted cluster without a ready schedulable node")
 	}
 }
 
