@@ -139,9 +139,9 @@ stay a CLI-only, deliberate action):
   (`luncur restore <file>`), called out on the page.
 - **Settings** (`/ui/settings`, admin) — every install-level setting
   (certs, DNS-01, SMTP, notifications, backup schedule/S3, registry
-  keep/build cache, audit retention), plus a **registry GC** button. Every
-  write-only secret (S3 key, SMTP password, DNS provider tokens, notify URL)
-  shows `(set)` instead of its value — the plaintext is never echoed back.
+  keep/build cache, audit retention), plus a **registry GC** button. Saved
+  secrets start masked as `(set)`. Use **show** to view a secret or **copy**
+  to put its value on the clipboard.
 - **Doctor** (`/ui/doctor`, admin) — the same 9 health checks as
   `luncur doctor`, one page, "run again" link.
 

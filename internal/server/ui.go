@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sutantodadang/luncur/internal/kube"
+	settingsrouters "github.com/sutantodadang/luncur/internal/settings/routers"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -50,6 +51,7 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/backups/prune", s.uiPage(s.handleUIBackupPrune))
 	mux.HandleFunc("GET /ui/settings", s.uiPage(s.handleUISettings))
 	mux.HandleFunc("POST /ui/settings", s.uiPage(s.handleUISettingsSet))
+	settingsrouters.RegisterSettingSecretRoute(mux, s.settingSecrets, isUISealedSetting, s.uiAdminPage)
 	mux.HandleFunc("POST /ui/settings/update", s.uiPage(s.handleUISettingsUpdate))
 	mux.HandleFunc("POST /ui/registry-gc", s.uiPage(s.handleUIRegistryGC))
 	mux.HandleFunc("GET /ui/doctor", s.uiPage(s.handleUIDoctor))
@@ -321,6 +323,14 @@ func (s *server) uiAdmin(w http.ResponseWriter, u store.User) bool {
 		return false
 	}
 	return true
+}
+
+func (s *server) uiAdminPage(next http.HandlerFunc) http.HandlerFunc {
+	return s.uiPage(func(w http.ResponseWriter, r *http.Request, u store.User) {
+		if s.uiAdmin(w, u) {
+			next(w, r)
+		}
+	})
 }
 
 // uiApp is requireApp's UI twin: 404s with plain text instead of a JSON

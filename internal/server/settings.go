@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"regexp"
@@ -169,7 +168,7 @@ var settableKeys = map[string]func(string) bool{
 	},
 }
 
-// sealedKeys are write-only secrets: sealed at rest with the install
+// sealedKeys are secrets sealed at rest with the install
 // sealer, and GET returns "(set)" instead of the value.
 var sealedKeys = map[string]bool{
 	"backup_s3_secret_key":    true,
@@ -277,29 +276,10 @@ func (s *server) handleSetSetting(w http.ResponseWriter, r *http.Request, _ stor
 
 // sealedSetting unseals a write-only sealed setting (see sealedKeys).
 func (s *server) sealedSetting(key string) (string, error) {
-	v, err := s.st.GetSetting(key)
-	if err != nil {
-		return "", err
-	}
-	raw, ok := strings.CutPrefix(v, "sealed:")
-	if !ok {
-		return "", fmt.Errorf("%s is not sealed", key)
-	}
-	b, err := hex.DecodeString(raw)
-	if err != nil {
-		return "", err
-	}
-	if s.sealer == nil {
-		return "", errSealerUnavailable
-	}
-	plain, err := s.sealer.Open(b)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
+	return s.settingSecrets.ReadSecret(key)
 }
 
-// s3SecretKey unseals the write-only backup_s3_secret_key setting.
+// s3SecretKey unseals the backup_s3_secret_key setting.
 func (s *server) s3SecretKey() (string, error) {
 	return s.sealedSetting("backup_s3_secret_key")
 }

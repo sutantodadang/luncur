@@ -22,6 +22,8 @@ import (
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/secret"
+	"github.com/sutantodadang/luncur/internal/settings/repositories"
+	"github.com/sutantodadang/luncur/internal/settings/services"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -51,10 +53,11 @@ type Deps struct {
 }
 
 type server struct {
-	st         *store.Store
-	sealer     *secret.Sealer
-	kube       *kube.Client
-	externalIP string
+	st             *store.Store
+	sealer         *secret.Sealer
+	kube           *kube.Client
+	externalIP     string
+	settingSecrets services.SettingSecretReader
 
 	src             *build.Source
 	builderImage    string
@@ -195,6 +198,7 @@ func newServer(d Deps) *server {
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
+		settingSecrets:  services.NewSettingSecretService(repositories.NewSettingSecretRepository(d.Store), d.Sealer),
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,

@@ -11,8 +11,8 @@ import (
 )
 
 // settingField describes one settings.html input: Options non-nil renders a
-// <select> with those choices; Sealed renders a password input that never
-// echoes the stored value, only whether one is set.
+// <select> with those choices. Sealed fields use a separate password input
+// to save a new value.
 type settingField struct {
 	Key     string
 	Options []string
@@ -104,15 +104,28 @@ var settingGroups = []settingGroup{
 	}},
 }
 
-// settingRow is one field's rendered view: Value carries the current
-// non-sealed value (sealed fields never echo their plaintext — Placeholder
-// says "(set)"/"not set" instead).
+// settingRow carries the initial value for regular fields and the saved
+// state for sealed fields, whose values are fetched on demand.
 type settingRow struct {
-	Key         string
-	Options     []string
-	Sealed      bool
-	Value       string
-	Placeholder string
+	Key      string
+	Options  []string
+	Sealed   bool
+	Value    string
+	HasValue bool
+}
+
+func isUISealedSetting(key string) bool {
+	if !sealedKeys[key] {
+		return false
+	}
+	for _, group := range settingGroups {
+		for _, field := range group.Fields {
+			if field.Key == key {
+				return field.Sealed
+			}
+		}
+	}
+	return false
 }
 
 // settingGroupView is settingGroup with its fields resolved to settingRow.
@@ -136,14 +149,8 @@ func (s *server) handleUISettings(w http.ResponseWriter, r *http.Request, u stor
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
 			}
-			has := err == nil && v != ""
-			if f.Sealed {
-				if has {
-					row.Placeholder = "(set)"
-				} else {
-					row.Placeholder = "not set"
-				}
-			} else {
+			row.HasValue = err == nil && v != ""
+			if !f.Sealed {
 				row.Value = v
 			}
 			rows = append(rows, row)
