@@ -64,8 +64,8 @@ func TestSeimbangReleaseDefaultsUsePublishedDigests(t *testing.T) {
 		t.Fatalf("chart default = %q", SeimbangDefaultChart)
 	}
 	wantImages := []string{
-		"ghcr.io/sutantodadang/seimbang@sha256:a5b372ee32ac3e8ce870873025f01ee8e1bdd822362c585cc6120caa5366969e",
-		"ghcr.io/sutantodadang/seimbang-controller@sha256:dda5ff106e4a6ca5e1bdf4ba39ea8898c1260e24652e688fc0062b69cdfeebca",
+		"ghcr.io/sutantodadang/seimbang@sha256:8a8204bbe04bd3dfa9ad32eacdc600aea45f80758677721ecb99c59bfc967e3f",
+		"ghcr.io/sutantodadang/seimbang-controller@sha256:61d68bedc10d88d9a8753502ebae6f914fc7652c9c7545eae1ec0194505550ec",
 	}
 	gotImages := []string{SeimbangDefaultProxyImage, SeimbangDefaultControllerImage}
 	for i, ref := range gotImages {
