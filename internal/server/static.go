@@ -24,16 +24,15 @@ var (
 	staticHashVal  string
 )
 
-// staticHash returns the first 12 hex chars of sha256(app.css || htmx.min.js)
-// from the embedded static assets, used as the "?v=" cache-buster so a
-// rebuilt stylesheet or vendored htmx busts client caches automatically
-// instead of relying on the server's release version string.
+// staticHash returns a cache-buster for the embedded CSS and JavaScript.
 func staticHash() string {
 	staticHashOnce.Do(func() {
-		css, _ := fs.ReadFile(staticFS, "static/app.css")
-		js, _ := fs.ReadFile(staticFS, "static/htmx.min.js")
-		sum := sha256.Sum256(append(css, js...))
-		staticHashVal = hex.EncodeToString(sum[:])[:12]
+		hash := sha256.New()
+		for _, name := range []string{"app.css", "htmx.min.js", "settings-secrets.js"} {
+			data, _ := fs.ReadFile(staticFS, "static/"+name)
+			hash.Write(data)
+		}
+		staticHashVal = hex.EncodeToString(hash.Sum(nil))[:12]
 	})
 	return staticHashVal
 }

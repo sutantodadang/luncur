@@ -1,6 +1,8 @@
 package server
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -90,10 +92,7 @@ func TestUISettingsSetValid(t *testing.T) {
 	}
 }
 
-// TestUISettingsSealedKeyShowsSet POSTs a sealed key's value and asserts the
-// stored value is sealed (never plaintext) and the page shows "(set)"
-// instead of echoing it.
-func TestUISettingsSealedKeyShowsSet(t *testing.T) {
+func TestUISettingsSealedKeyReveal(t *testing.T) {
 	t.Parallel()
 	srv, st := settingsTestServer(t)
 	admin, err := st.CreateUser("root@b.co", "password123", "admin")
@@ -103,9 +102,11 @@ func TestUISettingsSealedKeyShowsSet(t *testing.T) {
 	client := noRedirectClient()
 	adminCk := uiSessionCookie(t, st, admin.ID)
 	csrfCk := uiCSRF(t, client, srv.URL)
+	const plaintext = "  synthetic <&> setting\nsecond line  "
+	revealURL := srv.URL + "/ui/settings/smtp_pass/reveal"
 
 	resp := uiPost(t, client, srv.URL+"/ui/settings", csrfCk, adminCk,
-		url.Values{"key": {"smtp_pass"}, "value": {"supersecret"}})
+		url.Values{"key": {"smtp_pass"}, "value": {plaintext}})
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("post sealed setting: want 303, got %d", resp.StatusCode)
@@ -115,7 +116,7 @@ func TestUISettingsSealedKeyShowsSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(stored, "sealed:") || strings.Contains(stored, "supersecret") {
+	if !strings.HasPrefix(stored, "sealed:") || strings.Contains(stored, "synthetic") {
 		t.Fatalf("stored smtp_pass = %q, want sealed and never plaintext", stored)
 	}
 
@@ -126,8 +127,73 @@ func TestUISettingsSealedKeyShowsSet(t *testing.T) {
 	if !strings.Contains(body, "(set)") {
 		t.Fatalf("settings page should show (set) for smtp_pass, got: %s", body)
 	}
-	if strings.Contains(body, "supersecret") {
-		t.Fatalf("settings page leaked sealed plaintext: %s", body)
+	if strings.Contains(body, "synthetic") {
+		t.Fatal("settings page leaked sealed plaintext")
+	}
+	for _, want := range []string{`aria-label="Show smtp_pass"`, `aria-label="Copy smtp_pass"`, `hx-history="false"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("settings page missing %s", want)
+		}
+	}
+	if strings.Contains(body, `aria-label="Copy ai_api_key"`) {
+		t.Fatal("unset secret has a copy button")
+	}
+
+	resp = uiPost(t, client, revealURL, csrfCk, adminCk, url.Values{})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal got status %d and cache-control %q", resp.StatusCode, resp.Header.Get("Cache-Control"))
+	}
+	var result struct{ Value string }
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Value != plaintext {
+		t.Fatal("revealed value differs from the saved value")
+	}
+
+	member, err := st.CreateUser("member@b.co", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting("metrics_token", stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSetting("dns_cloudflare_token", "sealed:invalid"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key     string
+		session *http.Cookie
+		want    int
+	}{
+		{"smtp_pass", nil, http.StatusSeeOther},
+		{"smtp_pass", uiSessionCookie(t, st, member.ID), http.StatusNotFound},
+		{"metrics_token", adminCk, http.StatusNotFound},
+		{"ai_api_key", adminCk, http.StatusNotFound},
+		{"dns_cloudflare_token", adminCk, http.StatusInternalServerError},
+	} {
+		response := uiPost(t, client, srv.URL+"/ui/settings/"+tc.key+"/reveal", csrfCk, tc.session, url.Values{})
+		data, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != tc.want || strings.Contains(string(data), "synthetic") {
+			t.Errorf("reveal %s got status %d, want %d, read error %v", tc.key, response.StatusCode, tc.want, err)
+		}
+	}
+
+	request, err := http.NewRequest(http.MethodPost, revealURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.AddCookie(adminCk)
+	request.AddCookie(csrfCk)
+	resp, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("reveal without CSRF token got %d, want 403", resp.StatusCode)
 	}
 }
 
