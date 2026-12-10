@@ -1,3 +1,4 @@
+// Package services decrypts saved install settings for callers.
 package services
 
 import (

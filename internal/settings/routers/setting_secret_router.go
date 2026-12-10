@@ -1,3 +1,4 @@
+// Package routers registers HTTP routes for install settings.
 package routers
 
 import (

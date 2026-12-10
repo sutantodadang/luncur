@@ -1,3 +1,4 @@
+// Package repositories reads encrypted install settings from storage.
 package repositories
 
 import (
