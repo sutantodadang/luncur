@@ -24,6 +24,25 @@ import (
 const seimbangGatewayClass = "seimbang"
 const SeimbangFallbackTLSSecret = "seimbang-fallback-tls"
 const GatewayAPIStandardInstallURL = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml"
+const DefaultGatewayProvider = "seimbang"
+const SeimbangDefaultChart = "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:2a16365da0ba48d80f65d1f1129e5c1745bfb724ec5f332cb1bc2e1c3a539711"
+const SeimbangDefaultProxyImage = "ghcr.io/sutantodadang/seimbang@sha256:a5b372ee32ac3e8ce870873025f01ee8e1bdd822362c585cc6120caa5366969e"
+const SeimbangDefaultControllerImage = "ghcr.io/sutantodadang/seimbang-controller@sha256:dda5ff106e4a6ca5e1bdf4ba39ea8898c1260e24652e688fc0062b69cdfeebca"
+
+// ResolveGatewayProvider chooses Seimbang for new installs and keeps any
+// installed provider unless the operator requests an unsupported migration.
+func ResolveGatewayProvider(requested, installed string, existingInstall bool) (string, error) {
+	if existingInstall {
+		if requested != "" && requested != installed {
+			return "", fmt.Errorf("installed gateway provider is %s; up preserves it (gateway migration requires a separate cutover)", installed)
+		}
+		return installed, nil
+	}
+	if requested == "" {
+		return DefaultGatewayProvider, nil
+	}
+	return requested, nil
+}
 
 // EnsureGatewayAPICRDs installs the pinned standard API used by Seimbang.
 func EnsureGatewayAPICRDs(r Runner, kubeconfig string) error {
@@ -56,7 +75,7 @@ func ValidateGatewayProviderOptions(provider, chart, proxyImage, controllerImage
 	return nil
 }
 
-// InstallSeimbangGateway installs local chart with immutable image digests.
+// InstallSeimbangGateway installs chart with immutable image digests.
 func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, controllerImage string) error {
 	proxyRepo, proxyDigest, err := splitImageDigest(proxyImage)
 	if err != nil {
@@ -154,7 +173,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		first := ing.Spec.Rules[0]
 		for _, rule := range ing.Spec.Rules[1:] {
 			if first.Host == "" || rule.Host == "" || !sameIngressPaths(first.HTTP, rule.HTTP) {
-			return nil, fmt.Errorf("ingress %s/%s has host rules that cannot share one HTTPRoute", ing.Namespace, ing.Name)
+				return nil, fmt.Errorf("ingress %s/%s has host rules that cannot share one HTTPRoute", ing.Namespace, ing.Name)
 			}
 		}
 	}
@@ -257,7 +276,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 			} else if path.Backend.Service.Port.Name != "" {
 				backend["port"] = path.Backend.Service.Port.Name
 			} else {
-			return nil, fmt.Errorf("ingress %s/%s has backend without port", ing.Namespace, ing.Name)
+				return nil, fmt.Errorf("ingress %s/%s has backend without port", ing.Namespace, ing.Name)
 			}
 			rules = append(rules, map[string]any{
 				"matches":     []any{map[string]any{"path": map[string]any{"type": matchType, "value": pathValue}}},

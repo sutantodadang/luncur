@@ -34,6 +34,50 @@ func TestValidateGatewayProviderOptionsRequiresImmutableImages(t *testing.T) {
 	}
 }
 
+func TestResolveGatewayProviderDefaultsFreshAndPreservesInstalled(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, installed string
+		existing                   bool
+		want                       string
+		wantErr                    bool
+	}{
+		{name: "fresh default", want: "seimbang"},
+		{name: "explicit Traefik", requested: "traefik", want: "traefik"},
+		{name: "preserve existing Traefik", installed: "traefik", existing: true, want: "traefik"},
+		{name: "preserve existing Seimbang", installed: "seimbang", existing: true, want: "seimbang"},
+		{name: "reject migration", requested: "seimbang", installed: "traefik", existing: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveGatewayProvider(tc.requested, tc.installed, tc.existing)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ResolveGatewayProvider() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && got != tc.want {
+				t.Fatalf("ResolveGatewayProvider() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSeimbangReleaseDefaultsUsePublishedDigests(t *testing.T) {
+	if SeimbangDefaultChart != "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:2a16365da0ba48d80f65d1f1129e5c1745bfb724ec5f332cb1bc2e1c3a539711" {
+		t.Fatalf("chart default = %q", SeimbangDefaultChart)
+	}
+	wantImages := []string{
+		"ghcr.io/sutantodadang/seimbang@sha256:a5b372ee32ac3e8ce870873025f01ee8e1bdd822362c585cc6120caa5366969e",
+		"ghcr.io/sutantodadang/seimbang-controller@sha256:dda5ff106e4a6ca5e1bdf4ba39ea8898c1260e24652e688fc0062b69cdfeebca",
+	}
+	gotImages := []string{SeimbangDefaultProxyImage, SeimbangDefaultControllerImage}
+	for i, ref := range gotImages {
+		if ref != wantImages[i] {
+			t.Fatalf("release image default = %q, want %q", ref, wantImages[i])
+		}
+		if _, _, err := splitImageDigest(ref); err != nil {
+			t.Fatalf("release image default %q is not digest-pinned: %v", ref, err)
+		}
+	}
+}
+
 func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
 	r := &fakeRunner{}
 	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
