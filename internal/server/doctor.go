@@ -103,19 +103,23 @@ func (s *server) checkIngress(ctx context.Context) doctorCheck {
 	}
 	cctx, cancel := context.WithTimeout(ctx, doctorTimeout)
 	defer cancel()
-	ready, total, err := s.kube.ReadyPods(cctx, "kube-system", "app.kubernetes.io/name=traefik")
+	namespace, selector, provider := "kube-system", "app.kubernetes.io/name=traefik", "Traefik"
+	if s.usesSeimbangGateway() {
+		namespace, selector, provider = "seimbang-system", "app.kubernetes.io/name=seimbang", "Seimbang"
+	}
+	ready, total, err := s.kube.ReadyPods(cctx, namespace, selector)
 	if err != nil {
 		return doctorCheck{Name: "ingress", Status: "fail", Detail: err.Error()}
 	}
 	if ready == 0 {
 		if total == 0 {
-			return doctorCheck{Name: "ingress", Status: "fail", Detail: "no traefik pods found"}
+			return doctorCheck{Name: "ingress", Status: "fail", Detail: "no " + strings.ToLower(provider) + " pods found"}
 		}
 		return doctorCheck{Name: "ingress", Status: "fail",
-			Detail: fmt.Sprintf("%d/%d traefik pod(s) ready", ready, total)}
+			Detail: fmt.Sprintf("%d/%d %s pod(s) ready", ready, total, provider)}
 	}
 	return doctorCheck{Name: "ingress", Status: "ok",
-		Detail: fmt.Sprintf("%d/%d traefik pod(s) ready", ready, total)}
+		Detail: fmt.Sprintf("%d/%d %s pod(s) ready", ready, total, provider)}
 }
 
 func (s *server) checkCertificates(ctx context.Context) doctorCheck {
