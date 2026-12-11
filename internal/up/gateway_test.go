@@ -93,6 +93,26 @@ func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
 	}
 }
 
+func TestInstallSeimbangGatewaySkipsPreinstalledCRDs(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range r.cmds {
+		if len(command) == 0 || command[0] != "helm" {
+			continue
+		}
+		for _, arg := range command {
+			if arg == "--skip-crds" {
+				return
+			}
+		}
+	}
+	t.Fatalf("Helm install must skip CRDs already applied by Luncur: %v", r.cmds)
+}
+
 type readyNodeRunner struct {
 	cmds  [][]string
 	nodes []byte

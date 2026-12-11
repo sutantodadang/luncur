@@ -97,7 +97,7 @@ func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, co
 		return fmt.Errorf("determine Seimbang topology: %w", err)
 	}
 	args := []string{
-		"upgrade", "--install", "seimbang", chart,
+		"upgrade", "--install", "--skip-crds", "seimbang", chart,
 		"--namespace", "seimbang-system", "--create-namespace", "--wait", "--timeout", "5m", "--kubeconfig", kubeconfig,
 		"--set", fmt.Sprintf("replicaCount=%d", replicas),
 		"--set-string", "image.repository=" + proxyRepo,
