@@ -60,12 +60,12 @@ func TestResolveGatewayProviderDefaultsFreshAndPreservesInstalled(t *testing.T) 
 }
 
 func TestSeimbangReleaseDefaultsUsePublishedDigests(t *testing.T) {
-	if SeimbangDefaultChart != "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:7fadc14d57511bd7cc1af2d68fdd31bb422cc30bea11ffca975e8a54d89204ff" {
+	if SeimbangDefaultChart != "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:62633811dcb47c3cb44547cffd104e64b0ca31fb8b6d4dd263d154bbefd2dfc3" {
 		t.Fatalf("chart default = %q", SeimbangDefaultChart)
 	}
 	wantImages := []string{
-		"ghcr.io/sutantodadang/seimbang@sha256:272ae7dc233b1166146ee97e910c17e0ae7e449d6b83269c765aaeb937ee687a",
-		"ghcr.io/sutantodadang/seimbang-controller@sha256:31af832cd1e92a44ff8e429706274985333b75a56db38853d7dcbaaf5b270647",
+		"ghcr.io/sutantodadang/seimbang@sha256:ca1665691c18650063d1ed8d302619261ce45714bb3118366fd64d95562c378b",
+		"ghcr.io/sutantodadang/seimbang-controller@sha256:ba791c836f586e417966e6ade137e44b225621c89d823656e8bff3e7c05b5bc3",
 	}
 	gotImages := []string{SeimbangDefaultProxyImage, SeimbangDefaultControllerImage}
 	for i, ref := range gotImages {

@@ -7,7 +7,7 @@ it. Do not edit the Luncur database to bypass that guard.
 
 ## Current support boundary
 
-The Seimbang v0.1.2 chart uses Gateway API v1.6.0 and requires ports 80 and
+The Seimbang v0.1.3 chart uses Gateway API v1.6.0 and requires ports 80 and
 443. Luncur deploys one Seimbang proxy/controller replica and one advertised
 `--ip`. The installer does not translate arbitrary Traefik `IngressRoute`,
 `Middleware`, plugin, or certificate-store objects into Gateway API resources.
@@ -40,7 +40,7 @@ protection, not a failed repair.
 Use a separate disposable Luncur installation, database, and cluster. Never
 change the live installation during this phase.
 
-- Install Seimbang v0.1.2 with Gateway API v1.6.0. Verify GatewayClass
+- Install Seimbang v0.1.3 with Gateway API v1.6.0. Verify GatewayClass
   Accepted and Gateway Programmed conditions.
 - Recreate representative public and panel apps, a protected forward, internal
   private app, and canary. Verify HTTP, HTTPS, host/path routing, private

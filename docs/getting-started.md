@@ -49,12 +49,12 @@ is identical. See [Raspberry Pi & ARM](operations/raspberry-pi.md).
   fresh install. Seimbang is the default for fresh installs.
 - `--seimbang-chart`, `--seimbang-image`, and
   `--seimbang-controller-image` — override the release's pinned defaults. Helm
-  must be installed on the host. Default references use Seimbang v0.1.0:
+  must be installed on the host. Default references use Seimbang v0.1.3:
 
   ```sh
-  oci://ghcr.io/sutantodadang/charts/seimbang@sha256:2a16365da0ba48d80f65d1f1129e5c1745bfb724ec5f332cb1bc2e1c3a539711
-  ghcr.io/sutantodadang/seimbang@sha256:8a8204bbe04bd3dfa9ad32eacdc600aea45f80758677721ecb99c59bfc967e3f
-  ghcr.io/sutantodadang/seimbang-controller@sha256:61d68bedc10d88d9a8753502ebae6f914fc7652c9c7545eae1ec0194505550ec
+  oci://ghcr.io/sutantodadang/charts/seimbang@sha256:62633811dcb47c3cb44547cffd104e64b0ca31fb8b6d4dd263d154bbefd2dfc3
+  ghcr.io/sutantodadang/seimbang@sha256:ca1665691c18650063d1ed8d302619261ce45714bb3118366fd64d95562c378b
+  ghcr.io/sutantodadang/seimbang-controller@sha256:ba791c836f586e417966e6ade137e44b225621c89d823656e8bff3e7c05b5bc3
   ```
 
   `luncur up` installs Gateway API v1.6.0 Standard CRDs before Seimbang.
