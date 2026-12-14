@@ -47,6 +47,8 @@ Standard CRDs; restart cert-manager if it started before those CRDs existed.
 See [cert-manager's Gateway API solver requirements](https://cert-manager.io/docs/configuration/acme/http01/).
 The Traefik certificate provider cannot be combined with Seimbang. `luncur up`
 preserves existing gateway identity and does not migrate a live Traefik install.
+See the [Traefik to Seimbang cutover design](seimbang-traefik-cutover.md)
+before planning a separate migration.
 
 Both `traefik` and `cert-manager` issue certs themselves — luncur just
 annotates the Ingress and marks the domain `external` rather than tracking
