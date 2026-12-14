@@ -77,6 +77,13 @@ func ValidateGatewayProviderOptions(provider, chart, proxyImage, controllerImage
 
 // InstallSeimbangGateway installs chart with immutable image digests.
 func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, controllerImage string) error {
+	return InstallSeimbangGatewayWithServiceType(r, chart, kubeconfig, address, proxyImage, controllerImage, "LoadBalancer")
+}
+
+func InstallSeimbangGatewayWithServiceType(r Runner, chart, kubeconfig, address, proxyImage, controllerImage, serviceType string) error {
+	if serviceType != "ClusterIP" && serviceType != "LoadBalancer" {
+		return fmt.Errorf("seimbang service type must be ClusterIP or LoadBalancer")
+	}
 	proxyRepo, proxyDigest, err := splitImageDigest(proxyImage)
 	if err != nil {
 		return fmt.Errorf("proxy image: %w", err)
@@ -100,6 +107,7 @@ func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, co
 		"upgrade", "--install", "--skip-crds", "seimbang", chart,
 		"--namespace", "seimbang-system", "--create-namespace", "--wait", "--timeout", "5m", "--kubeconfig", kubeconfig,
 		"--set", fmt.Sprintf("replicaCount=%d", replicas),
+		"--set-string", "service.type=" + serviceType,
 		"--set-string", "image.repository=" + proxyRepo,
 		"--set-string", "image.digest=" + proxyDigest,
 		"--set-string", "controllerImage.repository=" + controllerRepo,

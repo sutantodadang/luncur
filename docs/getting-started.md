@@ -63,6 +63,24 @@ is identical. See [Raspberry Pi & ARM](operations/raspberry-pi.md).
   The Seimbang controller gets Secret read access only in `seimbang-system`,
   `luncur-system`, and each Luncur-managed app namespace.
 
+## Move an existing Traefik install
+
+`luncur up` keeps an existing install on its current gateway. Supported
+single-node K3s installs can migrate from the VPS CLI after upgrading the
+Luncur Deployment to the same release as the CLI. Start with
+`luncur gateway migrate` for a read-only preflight. A live same-IP cutover
+needs a maintenance window and explicit flags:
+
+```sh
+sudo luncur gateway migrate --execute --approve-downtime
+```
+
+Keep SSH access available throughout the cutover. The command stages Seimbang,
+checks public HTTP/HTTPS response parity, and attempts automatic rollback on
+failure. Manual recovery uses `sudo luncur gateway rollback`. See the
+[migration guide](guides/seimbang-traefik-cutover.md) for blockers, backups,
+and recovery steps.
+
 ## Step 2: Log in from your laptop
 
 Point the CLI at your panel. The URL uses your VPS IP; sslip.io resolves it
