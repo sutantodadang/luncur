@@ -34,8 +34,52 @@ func TestValidateGatewayProviderOptionsRequiresImmutableImages(t *testing.T) {
 	}
 }
 
+func TestResolveGatewayProviderDefaultsFreshAndPreservesInstalled(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, installed string
+		existing                   bool
+		want                       string
+		wantErr                    bool
+	}{
+		{name: "fresh default", want: "seimbang"},
+		{name: "explicit Traefik", requested: "traefik", want: "traefik"},
+		{name: "preserve existing Traefik", installed: "traefik", existing: true, want: "traefik"},
+		{name: "preserve existing Seimbang", installed: "seimbang", existing: true, want: "seimbang"},
+		{name: "reject migration", requested: "seimbang", installed: "traefik", existing: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveGatewayProvider(tc.requested, tc.installed, tc.existing)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ResolveGatewayProvider() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && got != tc.want {
+				t.Fatalf("ResolveGatewayProvider() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSeimbangReleaseDefaultsUsePublishedDigests(t *testing.T) {
+	if SeimbangDefaultChart != "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:7fadc14d57511bd7cc1af2d68fdd31bb422cc30bea11ffca975e8a54d89204ff" {
+		t.Fatalf("chart default = %q", SeimbangDefaultChart)
+	}
+	wantImages := []string{
+		"ghcr.io/sutantodadang/seimbang@sha256:272ae7dc233b1166146ee97e910c17e0ae7e449d6b83269c765aaeb937ee687a",
+		"ghcr.io/sutantodadang/seimbang-controller@sha256:31af832cd1e92a44ff8e429706274985333b75a56db38853d7dcbaaf5b270647",
+	}
+	gotImages := []string{SeimbangDefaultProxyImage, SeimbangDefaultControllerImage}
+	for i, ref := range gotImages {
+		if ref != wantImages[i] {
+			t.Fatalf("release image default = %q, want %q", ref, wantImages[i])
+		}
+		if _, _, err := splitImageDigest(ref); err != nil {
+			t.Fatalf("release image default %q is not digest-pinned: %v", ref, err)
+		}
+	}
+}
+
 func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
-	r := &fakeRunner{}
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
 	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
 	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
 	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err != nil {
@@ -46,6 +90,64 @@ func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("install command missing %q: %v", want, r.cmds)
 		}
+	}
+}
+
+func TestInstallSeimbangGatewaySkipsPreinstalledCRDs(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range r.cmds {
+		if len(command) == 0 || command[0] != "helm" {
+			continue
+		}
+		for _, arg := range command {
+			if arg == "--skip-crds" {
+				return
+			}
+		}
+	}
+	t.Fatalf("Helm install must skip CRDs already applied by Luncur: %v", r.cmds)
+}
+
+type readyNodeRunner struct {
+	cmds  [][]string
+	nodes []byte
+}
+
+func (r *readyNodeRunner) Run(name string, args ...string) ([]byte, error) {
+	r.cmds = append(r.cmds, append([]string{name}, args...))
+	if name == "kubectl" && strings.Contains(strings.Join(args, " "), "get nodes") {
+		return r.nodes, nil
+	}
+	return nil, nil
+}
+
+func TestInstallSeimbangGatewayUsesTwoReplicasOnTwoReadyNodes(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err != nil {
+		t.Fatal(err)
+	}
+	joined := fmt.Sprint(r.cmds)
+	if !strings.Contains(joined, "replicaCount=2") {
+		t.Fatalf("multi-node install did not request two replicas: %v", r.cmds)
+	}
+	if !strings.Contains(joined, `topologyKey":"kubernetes.io/hostname`) {
+		t.Fatalf("multi-node install did not require pod separation: %v", r.cmds)
+	}
+}
+
+func TestInstallSeimbangGatewayRejectsClusterWithoutReadyNodes(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{"unschedulable":true},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"spec":{},"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGateway(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller); err == nil {
+		t.Fatal("install accepted cluster without a ready schedulable node")
 	}
 }
 
@@ -97,7 +199,13 @@ func mustPEMCertificate(t *testing.T, pemBytes []byte) []byte {
 func TestIngressToGatewayPreservesHostPathBackendAndTLS(t *testing.T) {
 	pathType := netv1.PathTypePrefix
 	objects, err := IngressToGateway(netv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "api", Namespace: "apps",
+			Annotations: map[string]string{
+				"cert-manager.io/cluster-issuer":                        "luncur-le",
+				"traefik.ingress.kubernetes.io/router.tls.certresolver": "le",
+			},
+		},
 		Spec: netv1.IngressSpec{
 			Rules: []netv1.IngressRule{{Host: "api.example.test", IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{Paths: []netv1.HTTPIngressPath{{
 				Path: "/", PathType: &pathType, Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{Name: "api", Port: netv1.ServiceBackendPort{Number: 8080}}},
@@ -114,6 +222,14 @@ func TestIngressToGatewayPreservesHostPathBackendAndTLS(t *testing.T) {
 	var gateway map[string]any
 	if err := json.Unmarshal(objects[0].JSON, &gateway); err != nil {
 		t.Fatal(err)
+	}
+	metadata := gateway["metadata"].(map[string]any)
+	annotations := metadata["annotations"].(map[string]any)
+	if annotations["cert-manager.io/cluster-issuer"] != "luncur-le" {
+		t.Fatalf("Gateway cert-manager annotation = %#v", annotations)
+	}
+	if len(annotations) != 1 {
+		t.Fatalf("unexpected annotations copied to Gateway: %#v", annotations)
 	}
 	listeners := gateway["spec"].(map[string]any)["listeners"].([]any)
 	if len(listeners) != 2 {

@@ -39,12 +39,12 @@ func TestUpSeimbangProviderFlags(t *testing.T) {
 	}
 }
 
-func TestUpSeimbangRequiresChartAndPinnedImagesBeforeClusterAccess(t *testing.T) {
+func TestUpRejectsUnknownGatewayProviderBeforeClusterAccess(t *testing.T) {
 	cmd := upCmd()
-	cmd.SetArgs([]string{"--gateway-provider", "seimbang"})
+	cmd.SetArgs([]string{"--gateway-provider", "bogus"})
 	err := cmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "--seimbang-chart") {
-		t.Fatalf("want chart preflight error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "must be traefik or seimbang") {
+		t.Fatalf("want gateway provider validation error, got %v", err)
 	}
 }
 

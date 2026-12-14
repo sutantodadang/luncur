@@ -37,16 +37,19 @@ up --cert-provider ...` to change it):
 - `cert-manager` — `luncur up --cert-provider cert-manager` delegates via a
   `ClusterIssuer` to an already-installed cert-manager.
 
-`--gateway-provider seimbang` is a separate fresh-install choice. With it,
-`builtin` HTTP-01 challenges use Seimbang HTTPRoutes, and `cert-manager` uses
-its Gateway API HTTP-01 solver attached to `seimbang-system/public`. For this
-combination, install cert-manager 1.15 or newer, enable its
-  `config.gatewayAPI.enabled` setting. `luncur up --gateway-provider seimbang`
-  installs Gateway API v1.6.0 Standard CRDs; restart cert-manager if it started
-  before those CRDs existed;
-see [cert-manager's Gateway API solver requirements](https://cert-manager.io/docs/configuration/acme/http01/).
+Fresh installs use Seimbang by default; pass `luncur up --gateway-provider
+traefik` to choose the compatibility path. With Seimbang, `builtin` HTTP-01
+challenges use Seimbang HTTPRoutes, and `cert-manager` uses its Gateway API
+HTTP-01 solver attached to `seimbang-system/public`. This integration was
+tested with cert-manager 1.20.5. For cert-manager 1.20.3 or newer, enable
+`config.gatewayAPI.enabled=true`; versions 1.15 through 1.20.2 use
+`config.enableGatewayAPI=true`. `luncur up` installs Gateway API v1.6.0
+Standard CRDs; restart cert-manager if it started before those CRDs existed.
+See [cert-manager's Gateway API solver requirements](https://cert-manager.io/docs/configuration/acme/http01/).
 The Traefik certificate provider cannot be combined with Seimbang. `luncur up`
 preserves existing gateway identity and does not migrate a live Traefik install.
+See the [Traefik to Seimbang cutover design](seimbang-traefik-cutover.md)
+before planning a separate migration.
 
 Both `traefik` and `cert-manager` issue certs themselves — luncur just
 annotates the Ingress and marks the domain `external` rather than tracking

@@ -18,11 +18,13 @@ chmod +x luncur
 sudo ./luncur up        # installs K3s + luncur, prints admin credentials (once — save them!)
 ```
 
-`luncur up` installs K3s (a pinned version), writes the containerd
+`luncur up` installs pinned K3s with bundled Traefik disabled, installs the
+pinned Gateway API CRDs and Seimbang chart, writes the containerd
 `registries.yaml` mirror for the in-cluster registry, applies luncur's own
 system infrastructure (namespace, registry, PVCs) and its Deployment /
-Service / Ingress, waits for the rollout, and logs the CLI in. On first run it
-prints a generated admin email + password.
+Service / Gateway routes, waits for the rollout, and logs the CLI in. On first
+run it prints a generated admin email + password. Existing Luncur installs keep
+their current gateway; `up` does not migrate them.
 
 !!! warning "The admin password is shown once"
     Store the printed credentials immediately — they are not shown again.
@@ -43,21 +45,21 @@ is identical. See [Raspberry Pi & ARM](operations/raspberry-pi.md).
   `ghcr.io/sutantodadang/luncur:<version>`)
 - `--kubeconfig` — point at an existing cluster instead of installing K3s
   (skips the K3s/registries host steps)
-- `--gateway-provider seimbang` — opt into Seimbang on a fresh install. Also
-  pass a local chart path and immutable image digests:
+- `--gateway-provider traefik` — use the Traefik compatibility path on a
+  fresh install. Seimbang is the default for fresh installs.
+- `--seimbang-chart`, `--seimbang-image`, and
+  `--seimbang-controller-image` — override the release's pinned defaults. Helm
+  must be installed on the host. Default references use Seimbang v0.1.0:
 
   ```sh
-  sudo ./luncur up \
-    --gateway-provider seimbang \
-    --seimbang-chart ../seimbang/charts/seimbang \
-    --seimbang-image ghcr.io/sutantodadang/seimbang@sha256:<proxy-digest> \
-    --seimbang-controller-image ghcr.io/sutantodadang/seimbang-controller@sha256:<controller-digest>
+  oci://ghcr.io/sutantodadang/charts/seimbang@sha256:2a16365da0ba48d80f65d1f1129e5c1745bfb724ec5f332cb1bc2e1c3a539711
+  ghcr.io/sutantodadang/seimbang@sha256:8a8204bbe04bd3dfa9ad32eacdc600aea45f80758677721ecb99c59bfc967e3f
+  ghcr.io/sutantodadang/seimbang-controller@sha256:61d68bedc10d88d9a8753502ebae6f914fc7652c9c7545eae1ec0194505550ec
   ```
 
-  Helm must be installed on the host. `luncur up` installs Gateway API v1.6.0
-  Standard CRDs before Seimbang. Fresh K3s installs disable bundled
-  Traefik to avoid ServiceLB port conflicts; existing gateway identity stays
-  unchanged on repairs. `luncur up` does not migrate existing Traefik installs.
+  `luncur up` installs Gateway API v1.6.0 Standard CRDs before Seimbang.
+  Seimbang requires ports 80 and 443; on an existing cluster, remove any
+  conflicting Traefik ServiceLB before a fresh Luncur install.
   The Seimbang controller gets Secret read access only in `seimbang-system`,
   `luncur-system`, and each Luncur-managed app namespace.
 

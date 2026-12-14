@@ -35,6 +35,18 @@ func upCmd() *cobra.Command {
 		Use:   "up",
 		Short: "Install (or repair) luncur on this machine's K3s",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			helmChecked := false
+			if gatewayProvider == "seimbang" {
+				if seimbangChart == "" {
+					seimbangChart = up.SeimbangDefaultChart
+				}
+				if seimbangImage == "" {
+					seimbangImage = up.SeimbangDefaultProxyImage
+				}
+				if seimbangControllerImage == "" {
+					seimbangControllerImage = up.SeimbangDefaultControllerImage
+				}
+			}
 			if err := up.ValidateGatewayProviderOptions(gatewayProvider, seimbangChart, seimbangImage, seimbangControllerImage); err != nil {
 				return err
 			}
@@ -49,15 +61,22 @@ func upCmd() *cobra.Command {
 			ctx := cmd.Context()
 			runner := up.ExecRunner{}
 			kubeconfigPath := kubeconfig
-			if gatewayProvider == "seimbang" {
-				if out, err := runner.Run("helm", "version", "--short"); err != nil {
-					return fmt.Errorf("--gateway-provider seimbang requires Helm: %v\n%s", err, out)
-				}
-			}
 
 			if kubeconfig == "" {
 				if runtime.GOOS != "linux" {
 					return fmt.Errorf("luncur up installs K3s and must run on linux (use --kubeconfig to target an existing cluster)")
+				}
+				k3sGatewayProvider := gatewayProvider
+				if k3sGatewayProvider == "" {
+					k3sGatewayProvider = up.DefaultGatewayProvider
+				}
+				if k3sGatewayProvider == "seimbang" {
+					if _, err := runner.Run("which", "k3s"); err != nil {
+						if out, err := runner.Run("helm", "version", "--short"); err != nil {
+							return fmt.Errorf("fresh Seimbang install requires Helm: %v\n%s", err, out)
+						}
+						helmChecked = true
+					}
 				}
 				// registries.yaml must exist before k3s first starts: the
 				// install script launches the service immediately, and
@@ -71,7 +90,7 @@ func upCmd() *cobra.Command {
 					return err
 				}
 				cmd.Println("==> ensuring K3s")
-				installed, err := up.EnsureK3sWithGateway(runner, gatewayProvider)
+				installed, err := up.EnsureK3sWithGateway(runner, k3sGatewayProvider)
 				if err != nil {
 					return err
 				}
@@ -94,13 +113,28 @@ func upCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("read existing gateway provider: %w", err)
 			}
-			if existingInstall {
-				if gatewayProvider != "" && gatewayProvider != existingGatewayProvider {
-					return fmt.Errorf("installed gateway provider is %s; up preserves it (gateway migration requires a separate cutover)", existingGatewayProvider)
+			gatewayProvider, err = up.ResolveGatewayProvider(gatewayProvider, existingGatewayProvider, existingInstall)
+			if err != nil {
+				return err
+			}
+			if gatewayProvider == "seimbang" {
+				if seimbangChart == "" {
+					seimbangChart = up.SeimbangDefaultChart
 				}
-				gatewayProvider = existingGatewayProvider
-			} else if gatewayProvider == "" {
-				gatewayProvider = "traefik"
+				if seimbangImage == "" {
+					seimbangImage = up.SeimbangDefaultProxyImage
+				}
+				if seimbangControllerImage == "" {
+					seimbangControllerImage = up.SeimbangDefaultControllerImage
+				}
+				if err := up.ValidateGatewayProviderOptions(gatewayProvider, seimbangChart, seimbangImage, seimbangControllerImage); err != nil {
+					return err
+				}
+				if !existingInstall && !helmChecked {
+					if out, err := runner.Run("helm", "version", "--short"); err != nil {
+						return fmt.Errorf("fresh Seimbang install requires Helm: %v\n%s", err, out)
+					}
+				}
 			}
 			if existingInstall && certProvider == "" {
 				certProvider, _, err = kc.DeploymentCertProvider(ctx)
@@ -114,6 +148,15 @@ func upCmd() *cobra.Command {
 				return fmt.Errorf("--cert-provider traefik requires the Traefik gateway; choose builtin or cert-manager with --gateway-provider seimbang")
 			}
 			if gatewayProvider == "seimbang" {
+				if !existingInstall {
+					busy, err := kc.HasLoadBalancerHTTPService(ctx, "kube-system", "traefik")
+					if err != nil {
+						return fmt.Errorf("check Traefik ServiceLB ports: %w", err)
+					}
+					if busy {
+						return fmt.Errorf("kube-system/traefik owns LoadBalancer port 80 or 443; remove it on this fresh cluster before installing Seimbang")
+					}
+				}
 				cmd.Println("==> ensuring Gateway API v1.6.0 standard CRDs")
 				if err := up.EnsureGatewayAPICRDs(runner, kubeconfigPath); err != nil {
 					return err
@@ -132,13 +175,6 @@ func upCmd() *cobra.Command {
 				return err
 			}
 			if gatewayProvider == "seimbang" && !existingInstall {
-				busy, err := kc.HasLoadBalancerHTTPService(ctx, "kube-system", "traefik")
-				if err != nil {
-					return fmt.Errorf("check Traefik ServiceLB ports: %w", err)
-				}
-				if busy {
-					return fmt.Errorf("kube-system/traefik owns LoadBalancer port 80 or 443; remove it on this fresh cluster before installing Seimbang")
-				}
 				namespace := render.Object{Kind: "Namespace", JSON: []byte(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"seimbang-system"}}`)}
 				if err := kc.Apply(ctx, "", []render.Object{namespace}); err != nil {
 					return fmt.Errorf("create Seimbang namespace: %w", err)
@@ -259,10 +295,10 @@ func upCmd() *cobra.Command {
 	cmd.Flags().StringVar(&builderImage, "builder-image", build.DefaultBuilderImage, "builder image")
 	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", "target an existing cluster (skips K3s install)")
 	cmd.Flags().StringVar(&certProvider, "cert-provider", "", "TLS cert provider: builtin, traefik, or cert-manager (empty preserves existing; fresh installs use builtin)")
-	cmd.Flags().StringVar(&gatewayProvider, "gateway-provider", "", "fresh-install gateway: traefik or seimbang (empty preserves existing provider)")
-	cmd.Flags().StringVar(&seimbangChart, "seimbang-chart", "", "local Seimbang Helm chart path (required for --gateway-provider seimbang)")
-	cmd.Flags().StringVar(&seimbangImage, "seimbang-image", "", "Seimbang proxy image repository@sha256 digest")
-	cmd.Flags().StringVar(&seimbangControllerImage, "seimbang-controller-image", "", "Seimbang controller image repository@sha256 digest")
+	cmd.Flags().StringVar(&gatewayProvider, "gateway-provider", "", "fresh-install gateway: seimbang (default) or traefik; existing installs keep their provider")
+	cmd.Flags().StringVar(&seimbangChart, "seimbang-chart", "", "override the digest-pinned Seimbang Helm chart")
+	cmd.Flags().StringVar(&seimbangImage, "seimbang-image", "", "override the digest-pinned Seimbang proxy image")
+	cmd.Flags().StringVar(&seimbangControllerImage, "seimbang-controller-image", "", "override the digest-pinned Seimbang controller image")
 	cmd.Flags().StringVar(&acmeEmail, "acme-email", "", "email for Let's Encrypt account registration")
 	cmd.Flags().StringVar(&replicaURL, "replica-url", "", "continuously replicate the control-plane DB with a Litestream sidecar to this destination (e.g. s3://bucket/luncur)")
 	cmd.Flags().StringVar(&replicaEndpoint, "replica-endpoint", "", "S3 endpoint for --replica-url (non-AWS providers)")

@@ -24,6 +24,25 @@ import (
 const seimbangGatewayClass = "seimbang"
 const SeimbangFallbackTLSSecret = "seimbang-fallback-tls"
 const GatewayAPIStandardInstallURL = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml"
+const DefaultGatewayProvider = "seimbang"
+const SeimbangDefaultChart = "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:7fadc14d57511bd7cc1af2d68fdd31bb422cc30bea11ffca975e8a54d89204ff"
+const SeimbangDefaultProxyImage = "ghcr.io/sutantodadang/seimbang@sha256:272ae7dc233b1166146ee97e910c17e0ae7e449d6b83269c765aaeb937ee687a"
+const SeimbangDefaultControllerImage = "ghcr.io/sutantodadang/seimbang-controller@sha256:31af832cd1e92a44ff8e429706274985333b75a56db38853d7dcbaaf5b270647"
+
+// ResolveGatewayProvider chooses Seimbang for new installs and keeps any
+// installed provider unless the operator requests an unsupported migration.
+func ResolveGatewayProvider(requested, installed string, existingInstall bool) (string, error) {
+	if existingInstall {
+		if requested != "" && requested != installed {
+			return "", fmt.Errorf("installed gateway provider is %s; up preserves it (gateway migration requires a separate cutover)", installed)
+		}
+		return installed, nil
+	}
+	if requested == "" {
+		return DefaultGatewayProvider, nil
+	}
+	return requested, nil
+}
 
 // EnsureGatewayAPICRDs installs the pinned standard API used by Seimbang.
 func EnsureGatewayAPICRDs(r Runner, kubeconfig string) error {
@@ -56,7 +75,7 @@ func ValidateGatewayProviderOptions(provider, chart, proxyImage, controllerImage
 	return nil
 }
 
-// InstallSeimbangGateway installs local chart with immutable image digests.
+// InstallSeimbangGateway installs chart with immutable image digests.
 func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, controllerImage string) error {
 	proxyRepo, proxyDigest, err := splitImageDigest(proxyImage)
 	if err != nil {
@@ -69,10 +88,18 @@ func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, co
 	if strings.TrimSpace(chart) == "" {
 		return fmt.Errorf("--seimbang-chart is required")
 	}
+	nodeList, err := r.Run("kubectl", "--kubeconfig", kubeconfig, "get", "nodes", "-o", "json")
+	if err != nil {
+		return fmt.Errorf("inspect K3s nodes for Seimbang topology: %v\n%s", err, nodeList)
+	}
+	replicas, err := seimbangReplicaCount(nodeList)
+	if err != nil {
+		return fmt.Errorf("determine Seimbang topology: %w", err)
+	}
 	args := []string{
-		"upgrade", "--install", "seimbang", chart,
+		"upgrade", "--install", "--skip-crds", "seimbang", chart,
 		"--namespace", "seimbang-system", "--create-namespace", "--wait", "--timeout", "5m", "--kubeconfig", kubeconfig,
-		"--set", "replicaCount=1",
+		"--set", fmt.Sprintf("replicaCount=%d", replicas),
 		"--set-string", "image.repository=" + proxyRepo,
 		"--set-string", "image.digest=" + proxyDigest,
 		"--set-string", "controllerImage.repository=" + controllerRepo,
@@ -83,10 +110,51 @@ func InstallSeimbangGateway(r Runner, chart, kubeconfig, address, proxyImage, co
 		"--set", "gateway.https.enabled=true",
 		"--set-string", "gateway.https.certificateRef.name=" + SeimbangFallbackTLSSecret,
 	}
+	if replicas > 1 {
+		args = append(args, "--set-json", `affinity={"podAntiAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":[{"labelSelector":{"matchLabels":{"app.kubernetes.io/name":"seimbang","app.kubernetes.io/instance":"seimbang"}},"topologyKey":"kubernetes.io/hostname"}]}}`)
+	}
 	if out, err := r.Run("helm", args...); err != nil {
 		return fmt.Errorf("install Seimbang chart: %v\n%s", err, out)
 	}
 	return nil
+}
+
+func seimbangReplicaCount(nodeList []byte) (int, error) {
+	var nodes struct {
+		Items []struct {
+			Spec struct {
+				Unschedulable bool `json:"unschedulable"`
+			} `json:"spec"`
+			Status struct {
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(nodeList, &nodes); err != nil {
+		return 0, fmt.Errorf("decode kubectl node list: %w", err)
+	}
+	ready := 0
+	for _, node := range nodes.Items {
+		if node.Spec.Unschedulable {
+			continue
+		}
+		for _, condition := range node.Status.Conditions {
+			if condition.Type == "Ready" && condition.Status == "True" {
+				ready++
+				break
+			}
+		}
+	}
+	if ready == 0 {
+		return 0, fmt.Errorf("cluster has no Ready schedulable nodes")
+	}
+	if ready > 1 {
+		return 2, nil
+	}
+	return 1, nil
 }
 
 func splitImageDigest(ref string) (string, string, error) {
@@ -154,7 +222,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		first := ing.Spec.Rules[0]
 		for _, rule := range ing.Spec.Rules[1:] {
 			if first.Host == "" || rule.Host == "" || !sameIngressPaths(first.HTTP, rule.HTTP) {
-			return nil, fmt.Errorf("ingress %s/%s has host rules that cannot share one HTTPRoute", ing.Namespace, ing.Name)
+				return nil, fmt.Errorf("ingress %s/%s has host rules that cannot share one HTTPRoute", ing.Namespace, ing.Name)
 			}
 		}
 	}
@@ -200,6 +268,10 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		labels[key] = value
 	}
 	labels["app.kubernetes.io/managed-by"] = "luncur"
+	gatewayMetadata := map[string]any{"name": ing.Name, "namespace": ing.Namespace, "labels": labels}
+	if issuer := ing.Annotations["cert-manager.io/cluster-issuer"]; issuer != "" {
+		gatewayMetadata["annotations"] = map[string]string{"cert-manager.io/cluster-issuer": issuer}
+	}
 	listenerSpecs := make([]any, 0, len(listeners))
 	parentRefs := make([]any, 0, len(listeners))
 	for _, l := range listeners {
@@ -257,7 +329,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 			} else if path.Backend.Service.Port.Name != "" {
 				backend["port"] = path.Backend.Service.Port.Name
 			} else {
-			return nil, fmt.Errorf("ingress %s/%s has backend without port", ing.Namespace, ing.Name)
+				return nil, fmt.Errorf("ingress %s/%s has backend without port", ing.Namespace, ing.Name)
 			}
 			rules = append(rules, map[string]any{
 				"matches":     []any{map[string]any{"path": map[string]any{"type": matchType, "value": pathValue}}},
@@ -291,7 +363,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 	objects := []any{
 		map[string]any{
 			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
-			"metadata": map[string]any{"name": ing.Name, "namespace": ing.Namespace, "labels": labels},
+			"metadata": gatewayMetadata,
 			"spec":     map[string]any{"gatewayClassName": seimbangGatewayClass, "listeners": listenerSpecs},
 		},
 		map[string]any{

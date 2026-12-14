@@ -34,6 +34,18 @@ func readyTraefikPod(name string) *corev1.Pod {
 	}
 }
 
+func readySeimbangPod(name string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "seimbang-system",
+			Labels: map[string]string{"app.kubernetes.io/name": "seimbang"},
+		},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{
+			{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+		}},
+	}
+}
+
 type doctorResponse struct {
 	ServerVersion string        `json:"server_version"`
 	Checks        []doctorCheck `json:"checks"`
@@ -104,6 +116,24 @@ func TestDoctorAllHealthy(t *testing.T) {
 		if out.Checks[i].Status != "ok" {
 			t.Errorf("check %s: status = %q, want ok (detail %q)", name, out.Checks[i].Status, out.Checks[i].Detail)
 		}
+	}
+}
+
+func TestDoctorSeimbangIngress(t *testing.T) {
+	t.Parallel()
+	registryHost, _ := newFakeRegistryServer(t, map[string][]string{})
+	st := newTestStore(t)
+	if err := st.SetSetting("gateway_provider", "seimbang"); err != nil {
+		t.Fatal(err)
+	}
+	cs := k8sfake.NewSimpleClientset(readyNode("n1"), readySeimbangPod("seimbang-0"))
+	srv := newHTTPTest(t, Deps{Store: st, RegistryHost: registryHost, Kube: kube.NewForTest(nil, cs)})
+	admin := seedUserToken(t, st, "root@b.co", "admin")
+
+	resp := doAuthed(t, "GET", srv.URL+"/v1/doctor", admin, "")
+	ingress := checkByName(t, doctorChecks(t, resp).Checks, "ingress")
+	if ingress.Status != "ok" || ingress.Detail != "1/1 Seimbang pod(s) ready" {
+		t.Fatalf("ingress check = %+v, want ready Seimbang pod", ingress)
 	}
 }
 
