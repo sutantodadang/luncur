@@ -268,6 +268,10 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 		labels[key] = value
 	}
 	labels["app.kubernetes.io/managed-by"] = "luncur"
+	gatewayMetadata := map[string]any{"name": ing.Name, "namespace": ing.Namespace, "labels": labels}
+	if issuer := ing.Annotations["cert-manager.io/cluster-issuer"]; issuer != "" {
+		gatewayMetadata["annotations"] = map[string]string{"cert-manager.io/cluster-issuer": issuer}
+	}
 	listenerSpecs := make([]any, 0, len(listeners))
 	parentRefs := make([]any, 0, len(listeners))
 	for _, l := range listeners {
@@ -359,7 +363,7 @@ func IngressToGateway(ing netv1.Ingress) ([]render.Object, error) {
 	objects := []any{
 		map[string]any{
 			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
-			"metadata": map[string]any{"name": ing.Name, "namespace": ing.Namespace, "labels": labels},
+			"metadata": gatewayMetadata,
 			"spec":     map[string]any{"gatewayClassName": seimbangGatewayClass, "listeners": listenerSpecs},
 		},
 		map[string]any{

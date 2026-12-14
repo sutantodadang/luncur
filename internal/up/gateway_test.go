@@ -199,7 +199,13 @@ func mustPEMCertificate(t *testing.T, pemBytes []byte) []byte {
 func TestIngressToGatewayPreservesHostPathBackendAndTLS(t *testing.T) {
 	pathType := netv1.PathTypePrefix
 	objects, err := IngressToGateway(netv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "apps"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "api", Namespace: "apps",
+			Annotations: map[string]string{
+				"cert-manager.io/cluster-issuer":                        "luncur-le",
+				"traefik.ingress.kubernetes.io/router.tls.certresolver": "le",
+			},
+		},
 		Spec: netv1.IngressSpec{
 			Rules: []netv1.IngressRule{{Host: "api.example.test", IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{Paths: []netv1.HTTPIngressPath{{
 				Path: "/", PathType: &pathType, Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{Name: "api", Port: netv1.ServiceBackendPort{Number: 8080}}},
@@ -216,6 +222,14 @@ func TestIngressToGatewayPreservesHostPathBackendAndTLS(t *testing.T) {
 	var gateway map[string]any
 	if err := json.Unmarshal(objects[0].JSON, &gateway); err != nil {
 		t.Fatal(err)
+	}
+	metadata := gateway["metadata"].(map[string]any)
+	annotations := metadata["annotations"].(map[string]any)
+	if annotations["cert-manager.io/cluster-issuer"] != "luncur-le" {
+		t.Fatalf("Gateway cert-manager annotation = %#v", annotations)
+	}
+	if len(annotations) != 1 {
+		t.Fatalf("unexpected annotations copied to Gateway: %#v", annotations)
 	}
 	listeners := gateway["spec"].(map[string]any)["listeners"].([]any)
 	if len(listeners) != 2 {
