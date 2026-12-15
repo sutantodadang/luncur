@@ -1,8 +1,11 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sutantodadang/luncur/internal/store"
 )
@@ -28,6 +31,19 @@ func TestBootstrapAdmin(t *testing.T) {
 		t.Fatal("second admin should not have been created")
 	}
 	st.Close()
+}
+
+func TestRunStartupKubeOperationBoundsBlockedCall(t *testing.T) {
+	elapsed, err := runStartupKubeOperation(10*time.Millisecond, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startup Kube operation error = %v, want deadline exceeded", err)
+	}
+	if elapsed < 10*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("startup Kube operation elapsed %s, want bounded near 10ms", elapsed)
+	}
 }
 
 func TestBootstrapAdminRejectsBadSpec(t *testing.T) {
