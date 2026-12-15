@@ -42,7 +42,8 @@ the public hostnames do not match the intended production routes.
 ## Execute same-IP cutover
 
 This procedure causes a short public HTTP/HTTPS outage while K3s releases
-ports 80/443 from Traefik and assigns them to Seimbang. Start during a planned
+ports 80/443 from Traefik and assigns them to Seimbang. Install Helm on the VPS
+before execution; read-only dry-run does not need Helm. Start during a planned
 maintenance window. Keep the SSH session open. Do not start from the web UI.
 
 ```sh
@@ -53,10 +54,12 @@ Luncur writes a private rollback snapshot under
 `/var/lib/luncur/gateway-migration` (directory mode `0700`, file mode `0600`),
 stages Seimbang as ClusterIP, waits for Gateway and HTTPRoute readiness, moves
 the ServiceLB port owner, switches Luncur to Seimbang, then probes each
-concrete host/path over HTTP and configured HTTPS. It compares response status
-codes with Traefik baseline. Kubernetes Secret data is not copied. The
-Traefik HelmChartConfig is retained in the protected snapshot, including its
-`valuesContent`; keep that file private in case inline values contain credentials.
+concrete host/path over HTTP and configured HTTPS. It retries transient probe
+errors and status mismatches for up to 30 seconds total, then compares response
+status codes with the Traefik baseline. Luncur does not copy Kubernetes
+Secret data. The Traefik HelmChartConfig is retained in the protected snapshot,
+including its `valuesContent`; keep that file private in case inline values
+contain credentials.
 
 Any execution failure triggers automatic rollback. The command reports whether
 rollback completed. If automatic rollback fails, keep SSH open, inspect the

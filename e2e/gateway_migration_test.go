@@ -79,7 +79,9 @@ func TestTraefikToSeimbangK3sMigration(t *testing.T) {
 	suffix := fmt.Sprintf("%x", time.Now().UnixNano())
 	namespace := "luncur-mig-" + suffix
 	host := "web-" + suffix + ".test"
-	rootPool, tlsSecret := migrationTestTLSSecret(t, namespace, host)
+	panelHTTPHost := "panel-" + suffix + ".test"
+	panelTLSHost := "server-" + suffix + ".test"
+	rootPool, tlsSecret := migrationTestTLSSecret(t, namespace, host, panelTLSHost)
 	probe := migrationHostProbe(rootPool)
 	stateDir := t.TempDir() + "/gateway-migration"
 	service := &gatewaymigration.Service{
@@ -107,8 +109,8 @@ func TestTraefikToSeimbangK3sMigration(t *testing.T) {
 	if err := kc.Apply(ctx, namespace, objects); err != nil {
 		t.Fatalf("apply disposable app resources: %v", err)
 	}
-	if err := kc.Apply(ctx, "luncur-system", []render.Object{migrationLuncurDeployment()}); err != nil {
-		t.Fatalf("apply disposable Luncur Deployment: %v", err)
+	if err := kc.Apply(ctx, "luncur-system", migrationLuncurObjects(t, panelHTTPHost, panelTLSHost, tlsSecret)); err != nil {
+		t.Fatalf("apply disposable Luncur panel resources: %v", err)
 	}
 	if err := kc.GatewayMigrationWaitDeployment(ctx, "luncur-system", "luncur", time.Second); err != nil {
 		t.Fatalf("wait for disposable Luncur Deployment: %v", err)
@@ -191,10 +193,9 @@ func TestTraefikToSeimbangK3sMigration(t *testing.T) {
 		}
 	}
 
-	probeCalls := 0
 	automaticProbe := func(ctx context.Context, address string, target gatewaymigration.ProbeTarget) (int, error) {
-		probeCalls++
-		if probeCalls == 3 {
+		provider, exists, err := kc.DeploymentGatewayProvider(ctx)
+		if err == nil && exists && provider == "seimbang" {
 			return http.StatusServiceUnavailable, nil
 		}
 		return probe(ctx, address, target)
@@ -202,7 +203,7 @@ func TestTraefikToSeimbangK3sMigration(t *testing.T) {
 	stateDir = t.TempDir() + "/gateway-migration-auto-rollback"
 	service = &gatewaymigration.Service{
 		Cluster: kc, Installer: migrationChartInstaller{runner: runner, kubeconfig: kubeconfig},
-		Probe: automaticProbe, Image: "busybox:1.36", Poll: time.Second,
+		Probe: automaticProbe, Image: "busybox:1.36", Poll: 100 * time.Millisecond, ProbeTimeout: 5 * time.Second,
 	}
 	if err := service.Migrate(ctx, stateDir); err == nil || !strings.Contains(err.Error(), "automatic rollback completed") {
 		t.Fatalf("injected post-cutover probe failure did not complete automatic rollback: %v", err)
@@ -256,16 +257,19 @@ func waitMigrationFixtureTraefik(ctx context.Context, kc *kube.Client) error {
 	}
 }
 
-func migrationTestTLSSecret(t *testing.T, namespace, host string) (*x509.CertPool, render.Object) {
+func migrationTestTLSSecret(t *testing.T, namespace string, hosts ...string) (*x509.CertPool, render.Object) {
 	t.Helper()
+	if len(hosts) == 0 {
+		t.Fatal("migration test TLS certificate needs at least one host")
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	template := &x509.Certificate{
 		SerialNumber:          bigSerial(t),
-		Subject:               pkix.Name{CommonName: host},
-		DNSNames:              []string{host},
+		Subject:               pkix.Name{CommonName: hosts[0]},
+		DNSNames:              hosts,
 		NotBefore:             time.Now().Add(-time.Minute),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -357,9 +361,66 @@ func migrationFixtureObjects(t *testing.T, namespace, host string, secret render
 	}
 }
 
-func migrationLuncurDeployment() render.Object {
-	data := []byte(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"luncur","namespace":"luncur-system"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"luncur"}},"template":{"metadata":{"labels":{"app":"luncur"}},"spec":{"containers":[{"name":"luncur","image":"busybox:1.36","command":["sh","-c","sleep 36000"],"args":["serve","--gateway-provider","traefik","--cert-provider","builtin"]}]}}}}`)
-	return render.Object{Kind: "Deployment", JSON: data}
+func migrationLuncurObjects(t *testing.T, panelHTTPHost, panelTLSHost string, appTLSSecret render.Object) []render.Object {
+	t.Helper()
+	var tlsSecret corev1.Secret
+	if err := json.Unmarshal(appTLSSecret.JSON, &tlsSecret); err != nil {
+		t.Fatalf("decode panel TLS Secret: %v", err)
+	}
+	tlsSecret.Namespace = "luncur-system"
+	secretJSON, err := json.Marshal(tlsSecret)
+	if err != nil {
+		t.Fatalf("encode panel TLS Secret: %v", err)
+	}
+	deployment := map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "luncur", "namespace": "luncur-system"},
+		"spec": map[string]any{
+			"replicas": 1,
+			"strategy": map[string]any{"type": "Recreate"},
+			"selector": map[string]any{"matchLabels": map[string]string{"app": "luncur"}},
+			"template": map[string]any{"metadata": map[string]any{"labels": map[string]string{"app": "luncur"}}, "spec": map[string]any{
+				"containers": []any{map[string]any{
+					"name": "luncur", "image": "busybox:1.36",
+					"command":        []string{"sh", "-c", "mkdir -p /www && printf ok > /www/index.html && httpd -f -p 8080 -h /www"},
+					"args":           []string{"serve", "--gateway-provider", "traefik", "--cert-provider", "builtin"},
+					"ports":          []any{map[string]any{"name": "http", "containerPort": 8080}},
+					"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/", "port": int64(8080)}, "periodSeconds": int64(1)},
+				}},
+			}},
+		},
+	}
+	service := corev1.Service{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}, ObjectMeta: metav1.ObjectMeta{Name: "luncur", Namespace: "luncur-system"}, Spec: corev1.ServiceSpec{
+		Selector: map[string]string{"app": "luncur"}, Ports: []corev1.ServicePort{{Name: "http", Port: 80, TargetPort: intstr.FromInt32(8080)}},
+	}}
+	pathType := netv1.PathTypePrefix
+	ingress := netv1.Ingress{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"}, ObjectMeta: metav1.ObjectMeta{
+		Name: "luncur", Namespace: "luncur-system", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur"},
+	}, Spec: netv1.IngressSpec{
+		Rules: []netv1.IngressRule{
+			{Host: panelHTTPHost, IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{Paths: []netv1.HTTPIngressPath{{Path: "/", PathType: &pathType, Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{Name: "luncur", Port: netv1.ServiceBackendPort{Number: 80}}}}}}}},
+			{Host: panelTLSHost, IngressRuleValue: netv1.IngressRuleValue{HTTP: &netv1.HTTPIngressRuleValue{Paths: []netv1.HTTPIngressPath{{Path: "/", PathType: &pathType, Backend: netv1.IngressBackend{Service: &netv1.IngressServiceBackend{Name: "luncur", Port: netv1.ServiceBackendPort{Number: 80}}}}}}}},
+		},
+		TLS: []netv1.IngressTLS{{Hosts: []string{panelTLSHost}, SecretName: tlsSecret.Name}},
+	}}
+	deploymentJSON, err := json.Marshal(deployment)
+	if err != nil {
+		t.Fatalf("encode Luncur panel Deployment: %v", err)
+	}
+	serviceJSON, err := json.Marshal(service)
+	if err != nil {
+		t.Fatalf("encode Luncur panel Service: %v", err)
+	}
+	ingressJSON, err := json.Marshal(ingress)
+	if err != nil {
+		t.Fatalf("encode Luncur panel Ingress: %v", err)
+	}
+	return []render.Object{
+		{Kind: "Secret", JSON: secretJSON},
+		{Kind: "Deployment", JSON: deploymentJSON},
+		{Kind: "Service", JSON: serviceJSON},
+		{Kind: "Ingress", JSON: ingressJSON},
+	}
 }
 
 func migrationHostProbe(roots *x509.CertPool) gatewaymigration.ProbeFunc {

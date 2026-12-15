@@ -43,12 +43,15 @@ type Installer interface {
 type ProbeFunc func(context.Context, string, ProbeTarget) (int, error)
 
 type Service struct {
-	Cluster   Runtime
-	Installer Installer
-	Probe     ProbeFunc
-	Image     string
-	Poll      time.Duration
+	Cluster      Runtime
+	Installer    Installer
+	Probe        ProbeFunc
+	Image        string
+	Poll         time.Duration
+	ProbeTimeout time.Duration // maximum wait for all routes to match their baselines
 }
+
+const defaultProbeTimeout = 30 * time.Second
 
 func (s *Service) Migrate(ctx context.Context, stateDir string) error {
 	if s.Cluster == nil || s.Installer == nil {
@@ -266,13 +269,38 @@ func (s *Service) probeAll(ctx context.Context, address string, targets []ProbeT
 }
 
 func (s *Service) verifyStatuses(ctx context.Context, address string, targets []ProbeTarget, baseline map[ProbeTarget]int) error {
+	timeout := s.ProbeTimeout
+	if timeout <= 0 {
+		timeout = defaultProbeTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	for _, target := range targets {
-		status, err := s.Probe(ctx, address, target)
-		if err != nil {
-			return fmt.Errorf("%s %s: %w", target.Host, target.Path, err)
+		poll := s.Poll
+		if poll <= 0 {
+			poll = time.Second
 		}
-		if status != baseline[target] {
-			return fmt.Errorf("%s %s returned HTTP %d; Traefik baseline was %d", target.Host, target.Path, status, baseline[target])
+		var status int
+		var probeErr error
+		for {
+			status, probeErr = s.Probe(probeCtx, address, target)
+			if probeErr == nil && status == baseline[target] {
+				break
+			}
+			timer := time.NewTimer(poll)
+			select {
+			case <-probeCtx.Done():
+				timer.Stop()
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if probeErr != nil {
+					return fmt.Errorf("%s %s probe failed after %s: %w", target.Host, target.Path, timeout, probeErr)
+				}
+				return fmt.Errorf("%s %s returned HTTP %d after %s; Traefik baseline was %d", target.Host, target.Path, status, timeout, baseline[target])
+			case <-timer.C:
+			}
 		}
 	}
 	return nil

@@ -2,11 +2,26 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/sutantodadang/luncur/internal/gatewaymigration"
 )
+
+type migrationHelmRunner struct {
+	output []byte
+	err    error
+	called bool
+}
+
+func (r *migrationHelmRunner) Run(name string, args ...string) ([]byte, error) {
+	r.called = true
+	if name != "helm" || strings.Join(args, " ") != "version --short" {
+		return nil, errors.New("unexpected command")
+	}
+	return r.output, r.err
+}
 
 func TestGatewayMigrateCommandDefaultsToDryRun(t *testing.T) {
 	cmd := gatewayMigrateCmd()
@@ -27,6 +42,19 @@ func TestGatewayMigrateRequiresDowntimeAcknowledgement(t *testing.T) {
 	}
 	if err := validateGatewayMigrationOptions(true, true); err != nil {
 		t.Fatalf("approved execution rejected: %v", err)
+	}
+}
+
+func TestGatewayMigrationHelmCheck(t *testing.T) {
+	missing := &migrationHelmRunner{output: []byte("helm not found"), err: errors.New("not found")}
+	err := requireGatewayMigrationHelm(missing)
+	if err == nil || !strings.Contains(err.Error(), "helm is required") || !missing.called {
+		t.Fatalf("missing Helm error = %v, called=%v", err, missing.called)
+	}
+
+	available := &migrationHelmRunner{}
+	if err := requireGatewayMigrationHelm(available); err != nil {
+		t.Fatalf("available Helm rejected: %v", err)
 	}
 }
 

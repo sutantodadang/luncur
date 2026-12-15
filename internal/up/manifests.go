@@ -283,10 +283,9 @@ func LuncurObjects(p Params) ([]render.Object, error) {
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr(int32(1)),
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			// Recreate, not the default RollingUpdate: this is a
-			// single-replica control plane backed by one RWO PVC holding a
-			// SQLite file. RollingUpdate would briefly run old and new pods
-			// together, both writing the same database file.
+			// Recreate is required for this single-replica control plane backed
+			// by one RWO PVC holding SQLite. RollingUpdate can overlap an old
+			// terminating pod with its replacement, even when maxSurge is zero.
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
