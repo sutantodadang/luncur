@@ -43,20 +43,28 @@ type Installer interface {
 type ProbeFunc func(context.Context, string, ProbeTarget) (int, error)
 
 type Service struct {
-	Cluster      Runtime
-	Installer    Installer
-	Probe        ProbeFunc
-	Image        string
-	Poll         time.Duration
-	ProbeTimeout time.Duration // maximum wait for all routes to match their baselines
+	Cluster          Runtime
+	Installer        Installer
+	Probe            ProbeFunc
+	Image            string
+	Poll             time.Duration
+	ProbeTimeout     time.Duration // maximum wait for all routes to match their baselines
+	MigrationTimeout time.Duration // maximum time for migration staging and cutover
 }
 
 const defaultProbeTimeout = 30 * time.Second
+const defaultMigrationTimeout = 10 * time.Minute
 
 func (s *Service) Migrate(ctx context.Context, stateDir string) error {
 	if s.Cluster == nil || s.Installer == nil {
 		return fmt.Errorf("gateway migration runtime and installer are required")
 	}
+	timeout := s.MigrationTimeout
+	if timeout <= 0 {
+		timeout = defaultMigrationTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if s.Probe == nil {
 		s.Probe = ProbeHTTP
 	}

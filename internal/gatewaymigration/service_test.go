@@ -18,8 +18,10 @@ import (
 
 type migrationRuntime struct {
 	fakeInventoryReader
-	events           []string
-	providerFailures int
+	events            []string
+	providerFailures  int
+	stallFirstRollout bool
+	rolloutWaits      int
 }
 
 func (r *migrationRuntime) GatewayMigrationCreateNamespace(context.Context, string) error {
@@ -79,8 +81,13 @@ func (r *migrationRuntime) GatewayMigrationSetLuncurProvider(_ context.Context, 
 	}
 	return nil
 }
-func (r *migrationRuntime) GatewayMigrationWaitDeployment(context.Context, string, string, time.Duration) error {
+func (r *migrationRuntime) GatewayMigrationWaitDeployment(ctx context.Context, _, _ string, _ time.Duration) error {
 	r.events = append(r.events, "wait-deployment")
+	r.rolloutWaits++
+	if r.stallFirstRollout && r.rolloutWaits == 1 {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -122,6 +129,31 @@ func TestMigrateStagesThenAutomaticallyRollsBackOnProviderFailure(t *testing.T) 
 	}
 	if len(installer.events) == 0 || installer.events[len(installer.events)-1] != "uninstall" {
 		t.Fatalf("rollback did not remove staged release: %v", installer.events)
+	}
+}
+
+func TestMigrateTimeoutAutomaticallyRollsBack(t *testing.T) {
+	runtime := &migrationRuntime{fakeInventoryReader: fakeInventoryReader{
+		provider: "traefik", installed: true, certProvider: "builtin", image: "luncur:v0.10.0",
+		ingresses: []netv1.Ingress{minimalIngress("app", "luncur")}, nodes: 1,
+		serviceType: "LoadBalancer", address: "127.0.0.1", apiReady: true,
+	}, stallFirstRollout: true}
+	service := &Service{
+		Cluster: runtime, Installer: &migrationInstaller{}, Image: "luncur:v0.10.0",
+		MigrationTimeout: 10 * time.Millisecond,
+		Probe:            func(context.Context, string, ProbeTarget) (int, error) { return http.StatusOK, nil },
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	err := service.Migrate(context.Background(), stateDir)
+	if err == nil || !strings.Contains(err.Error(), "automatic rollback completed") {
+		t.Fatalf("migration error = %v; want timeout with automatic rollback", err)
+	}
+	snapshot, err := LoadSnapshot(stateDir)
+	if err != nil || snapshot.Phase != PhaseRolledBack {
+		t.Fatalf("rollback snapshot phase=%v err=%v", snapshot.Phase, err)
+	}
+	if !containsEvent(runtime.events, "provider:traefik") || runtime.rolloutWaits != 2 {
+		t.Fatalf("timeout rollback did not restore provider and wait for rollout: events=%v waits=%d", runtime.events, runtime.rolloutWaits)
 	}
 }
 
