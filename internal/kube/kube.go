@@ -39,6 +39,7 @@ var gvrByKind = map[string]schema.GroupVersionResource{
 	"Service":               {Group: "", Version: "v1", Resource: "services"},
 	"Ingress":               {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
 	"Gateway":               {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"},
+	"GatewayClass":          {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"},
 	"HTTPRoute":             {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
 	"Secret":                {Group: "", Version: "v1", Resource: "secrets"},
 	"Namespace":             {Group: "", Version: "v1", Resource: "namespaces"},
@@ -78,6 +79,7 @@ var gvrByKind = map[string]schema.GroupVersionResource{
 	// routing (internal/server/canary.go).
 	"TraefikService": {Group: "traefik.io", Version: "v1alpha1", Resource: "traefikservices"},
 	"IngressRoute":   {Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"},
+	"Middleware":     {Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"},
 }
 
 // clusterScoped marks kinds Apply must patch without a namespace.
@@ -88,6 +90,7 @@ var clusterScoped = map[string]bool{
 	"ClusterRoleBinding":       true,
 	"ClusterIssuer":            true,
 	"CustomResourceDefinition": true,
+	"GatewayClass":             true,
 	"PriorityClass":            true,
 }
 
@@ -261,7 +264,7 @@ func isolationPolicy(allowSeimbang bool) ([]byte, error) {
 		"spec": map[string]any{
 			"podSelector": map[string]any{},
 			"policyTypes": []string{"Ingress"},
-			"ingress":    []any{map[string]any{"from": from}},
+			"ingress":     []any{map[string]any{"from": from}},
 		},
 	})
 }

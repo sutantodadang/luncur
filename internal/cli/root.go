@@ -45,6 +45,7 @@ func newRoot() *cobra.Command {
 	root.AddCommand(metricsCmd())
 	root.AddCommand(statusCmd())
 	root.AddCommand(upCmd())
+	root.AddCommand(gatewayCmd())
 	root.AddCommand(downCmd())
 	root.AddCommand(updateCmd())
 	root.AddCommand(sshKeyCmd())

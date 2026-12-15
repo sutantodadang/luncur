@@ -86,10 +86,25 @@ func TestInstallSeimbangGatewayPinsImagesAndConfiguresTLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := fmt.Sprint(r.cmds)
-	for _, want := range []string{"helm", "upgrade", "--install", "--kubeconfig ./kubeconfig", "replicaCount=1", `gateway.addresses=[{"type":"IPAddress","value":"1.2.3.4"}]`, "image.repository=ghcr.io/example/seimbang", "image.digest=sha256:" + strings.Repeat("a", 64), "controllerImage.digest=sha256:" + strings.Repeat("b", 64), "gateway.https.enabled=true", "gateway.https.certificateRef.name=" + SeimbangFallbackTLSSecret} {
+	for _, want := range []string{"helm", "upgrade", "--install", "--kubeconfig ./kubeconfig", "replicaCount=1", "service.type=LoadBalancer", `gateway.addresses=[{"type":"IPAddress","value":"1.2.3.4"}]`, "image.repository=ghcr.io/example/seimbang", "image.digest=sha256:" + strings.Repeat("a", 64), "controllerImage.digest=sha256:" + strings.Repeat("b", 64), "gateway.https.enabled=true", "gateway.https.certificateRef.name=" + SeimbangFallbackTLSSecret} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("install command missing %q: %v", want, r.cmds)
 		}
+	}
+}
+
+func TestInstallSeimbangGatewayCanStageAsClusterIP(t *testing.T) {
+	r := &readyNodeRunner{nodes: []byte(`{"items":[{"spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)}
+	proxy := "ghcr.io/example/seimbang@sha256:" + strings.Repeat("a", 64)
+	controller := "ghcr.io/example/seimbang-controller@sha256:" + strings.Repeat("b", 64)
+	if err := InstallSeimbangGatewayWithServiceType(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller, "ClusterIP"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fmt.Sprint(r.cmds), "service.type=ClusterIP") {
+		t.Fatalf("staged install command missing ClusterIP service: %+v", r.cmds)
+	}
+	if err := InstallSeimbangGatewayWithServiceType(r, "./charts/seimbang", "./kubeconfig", "1.2.3.4", proxy, controller, "NodePort"); err == nil {
+		t.Fatal("unsupported service type succeeded")
 	}
 }
 
