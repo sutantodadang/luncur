@@ -43,11 +43,20 @@ func bootstrapAdmin(st *store.Store, spec string) error {
 	return err
 }
 
+func runStartupKubeOperation(timeout time.Duration, operation func(context.Context) error) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	started := time.Now()
+	err := operation(ctx)
+	return time.Since(started), err
+}
+
 func serveCmd() *cobra.Command {
 	var dbPath, listen, bootstrap, kubeconfig, secretKeyFile, externalIP string
 	var dataDir, builderImage, registryHost string
 	var sshListen, sshHostKeyFile string
 	var certProvider, gatewayProvider, acmeEmail string
+	const startupKubeOperationTimeout = 10 * time.Second
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the luncur API server",
@@ -100,9 +109,15 @@ func serveCmd() *cobra.Command {
 			}
 
 			if kubeClient != nil {
-				if err := build.EnsureSystem(context.Background(), kubeClient,
-					"luncur-system", "luncur-data", "luncur-registry", "registry:2"); err != nil {
-					log.Printf("warning: ensure system infra: %v", err)
+				log.Printf("startup: ensure system infra started")
+				elapsed, err := runStartupKubeOperation(startupKubeOperationTimeout, func(ctx context.Context) error {
+					return build.EnsureSystem(ctx, kubeClient,
+						"luncur-system", "luncur-data", "luncur-registry", "registry:2")
+				})
+				if err != nil {
+					log.Printf("warning: ensure system infra failed after %s: %v", elapsed, err)
+				} else {
+					log.Printf("startup: ensure system infra completed in %s", elapsed)
 				}
 			}
 
@@ -115,10 +130,19 @@ func serveCmd() *cobra.Command {
 			// still needs one `luncur up`, since the live ClusterRole won't
 			// yet hold the "escalate" rule this call needs to update itself.
 			if kubeClient != nil {
-				if changed, err := kubeClient.EnsureClusterRole(context.Background(), up.LuncurClusterRole()); err != nil {
-					log.Printf("rbac self-heal: %v (run 'luncur up' to update permissions)", err)
+				log.Printf("startup: reconcile luncur ClusterRole started")
+				var changed bool
+				elapsed, err := runStartupKubeOperation(startupKubeOperationTimeout, func(ctx context.Context) error {
+					var ensureErr error
+					changed, ensureErr = kubeClient.EnsureClusterRole(ctx, up.LuncurClusterRole())
+					return ensureErr
+				})
+				if err != nil {
+					log.Printf("rbac self-heal: %v after %s (run 'luncur up' to update permissions)", err, elapsed)
 				} else if changed {
-					log.Printf("rbac self-heal: ClusterRole/luncur updated")
+					log.Printf("startup: ClusterRole/luncur updated in %s", elapsed)
+				} else {
+					log.Printf("startup: ClusterRole/luncur already current (%s)", elapsed)
 				}
 			}
 
@@ -135,10 +159,19 @@ func serveCmd() *cobra.Command {
 					gv = "cert-manager.io/v1"
 				}
 				if gv != "" {
-					if ok, err := kubeClient.HasGroupVersion(context.Background(), gv); err != nil {
-						log.Printf("warning: checking cert-provider %q prerequisites: %v", provider, err)
+					log.Printf("startup: checking cert-provider %q prerequisites", provider)
+					var ok bool
+					elapsed, err := runStartupKubeOperation(startupKubeOperationTimeout, func(ctx context.Context) error {
+						var checkErr error
+						ok, checkErr = kubeClient.HasGroupVersion(ctx, gv)
+						return checkErr
+					})
+					if err != nil {
+						log.Printf("warning: checking cert-provider %q prerequisites failed after %s: %v", provider, elapsed, err)
 					} else if !ok {
 						log.Printf("warning: cert-provider %q selected but %s is not available on this cluster — certs will not be issued until it is installed", provider, gv)
+					} else {
+						log.Printf("startup: cert-provider %q prerequisites ready in %s", provider, elapsed)
 					}
 				}
 			}
