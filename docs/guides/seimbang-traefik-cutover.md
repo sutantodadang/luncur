@@ -87,20 +87,34 @@ observation window. Verify panel login, each public app, HTTP-to-HTTPS behavior,
 certificate validity, and Luncur health before considering rollback artifacts
 for cleanup.
 
-## Production evidence boundary
+## Verification evidence
 
 Unit tests cover planning, same-IP operation ordering, status probes, snapshot
 protection, and automatic rollback after injected failures. A gated migration
-test ran locally with k3d v5-dev and disposable K3s `v1.32.5+k3s1`, matching
-production K3s version. It exercised K3s Traefik, pinned Seimbang chart,
-HTTP/HTTPS host routes, same-IP ServiceLB handoff, manual rollback, injected
-post-cutover probe failure, automatic rollback, and restored Traefik probes.
-CI E2E skips this gated test unless `LUNCUR_K3S_MIGRATION_TEST=1` is explicitly
-set; standard CI E2E does not claim this migration coverage.
+test ran locally with k3d v5-dev and disposable K3s `v1.32.5+k3s1`. It
+exercised K3s Traefik, the pinned Seimbang chart, HTTP/HTTPS host routes,
+same-IP ServiceLB handoff, manual rollback, injected post-cutover probe
+failure, automatic rollback, and restored Traefik probes. CI E2E skips this
+gated test unless `LUNCUR_K3S_MIGRATION_TEST=1` is explicitly set; standard CI
+E2E does not claim this migration coverage.
 
-No live production cutover has been run. The disposable test does not certify
-production app behavior, ACME renewal, or the user's certificate material. A
-production attempt reached cutover but Luncur did not become ready; rollback
-restored Traefik and all 19 saved HTTP/HTTPS route statuses matched their
-baseline. No successful production migration is claimed. Resolve the Luncur
-readiness failure and verify backups before another live attempt.
+A production migration completed on 2026-12-15 with Luncur v0.9.3 on a
+single-node K3s installation. Preflight converted 11 Luncur Ingresses into 11
+HTTPRoutes. The CLI saved 19 HTTP/HTTPS baseline probe statuses, completed the
+same-IP ServiceLB handoff, switched Luncur to Seimbang, and reported migration
+complete after all probe statuses matched their Traefik baselines. Post-cutover
+checks showed Luncur `1/1` Ready, Seimbang's public Gateway programmed, and all
+11 HTTPRoutes accepted, resolved, and programmed. A direct-origin HTTPS probe
+also returned the same redirect status observed before cutover. The protected
+rollback snapshot and original Ingresses remain available.
+
+An earlier v0.9.2 production attempt reached cutover but Luncur did not become
+ready; rollback restored Traefik. The v0.9.3 attempt completed after adding
+bounded startup Kubernetes operations and diagnostics.
+
+Production evidence is limited to this installation and the checks described
+above. It does not establish long-term uptime, manual user journeys through
+every application, ACME renewal, or future certificate renewal behavior. Keep
+the snapshot and original Ingresses through the observation window. Verify
+panel login, each public app, HTTP-to-HTTPS behavior, and certificate validity
+before considering rollback artifacts for cleanup.
