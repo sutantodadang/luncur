@@ -57,14 +57,15 @@ the ServiceLB port owner, switches Luncur to Seimbang, then probes each
 concrete host/path over HTTP and configured HTTPS. It retries transient probe
 errors and status mismatches for up to 30 seconds total, then compares response
 status codes with the Traefik baseline. Kubernetes readiness waits share a
-10-minute deadline; each Helm stage has its own 5-minute timeout. Rollback
-Kubernetes waits have a 3-minute deadline. Ctrl-C or SIGTERM cancels the
-attempt and starts automatic rollback after any in-progress Helm command
-returns. Rollout timeout errors include observed and ready replica counts to
-help diagnose failed Luncur startup. Luncur does not copy Kubernetes Secret
-data. The Traefik HelmChartConfig is retained in the protected snapshot,
-including its `valuesContent`; keep that file private in case inline values
-contain credentials.
+10-minute deadline; each Helm stage has its own 5-minute timeout. Rollback has
+an 8-minute deadline to cover Helm's 5-minute uninstall timeout and Kubernetes
+restoration waits. Ctrl-C or SIGTERM cancels the attempt and starts automatic
+rollback after any in-progress Helm command returns. Rollout timeout errors
+include observed and ready replica counts to help diagnose failed Luncur
+startup. Luncur does not copy Kubernetes Secret data. The Traefik
+HelmChartConfig is retained in the protected snapshot, including its
+`valuesContent`; keep that file private in case inline values contain
+credentials.
 
 Any execution failure triggers automatic rollback. The command reports whether
 rollback completed. If automatic rollback fails, keep SSH open, inspect the

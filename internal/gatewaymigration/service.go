@@ -55,7 +55,7 @@ type Service struct {
 
 const defaultProbeTimeout = 30 * time.Second
 const defaultMigrationTimeout = 10 * time.Minute
-const defaultRollbackTimeout = 3 * time.Minute
+const defaultRollbackTimeout = 8 * time.Minute
 
 func (s *Service) Migrate(ctx context.Context, stateDir string) error {
 	if s.Cluster == nil || s.Installer == nil {
