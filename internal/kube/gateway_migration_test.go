@@ -3,6 +3,7 @@ package kube
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -303,7 +304,11 @@ func TestGatewayMigrationWaitDeploymentRequiresCurrentRollout(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Millisecond)
 	defer cancel()
-	if err := c.GatewayMigrationWaitDeployment(waitCtx, "luncur-system", "stale", time.Millisecond); err == nil {
+	err := c.GatewayMigrationWaitDeployment(waitCtx, "luncur-system", "stale", time.Millisecond)
+	if err == nil {
 		t.Fatal("stale ReplicaSet was accepted as rollout complete")
+	}
+	if !strings.Contains(err.Error(), "Deployment generation 1/2") || !strings.Contains(err.Error(), "replicas updated=0 ready=1 available=1 desired=1") {
+		t.Fatalf("rollout timeout omitted observed readiness details: %v", err)
 	}
 }
