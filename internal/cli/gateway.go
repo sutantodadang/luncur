@@ -2,8 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -53,7 +56,9 @@ func gatewayMigrateCmd() *cobra.Command {
 				return err
 			}
 			service := newGatewayMigrationService(kc, up.ExecRunner{}, kubeconfig, inventory.PublicAddress)
-			if err := service.Migrate(cmd.Context(), stateDir); err != nil {
+			migrationCtx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if err := service.Migrate(migrationCtx, stateDir); err != nil {
 				return err
 			}
 			cmd.Printf("Migration complete. Rollback snapshot: %s/snapshot.json\n", stateDir)

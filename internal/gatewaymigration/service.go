@@ -43,20 +43,30 @@ type Installer interface {
 type ProbeFunc func(context.Context, string, ProbeTarget) (int, error)
 
 type Service struct {
-	Cluster      Runtime
-	Installer    Installer
-	Probe        ProbeFunc
-	Image        string
-	Poll         time.Duration
-	ProbeTimeout time.Duration // maximum wait for all routes to match their baselines
+	Cluster          Runtime
+	Installer        Installer
+	Probe            ProbeFunc
+	Image            string
+	Poll             time.Duration
+	ProbeTimeout     time.Duration // maximum wait for all routes to match their baselines
+	MigrationTimeout time.Duration // maximum time for migration staging and cutover
+	RollbackTimeout  time.Duration // maximum time for rollback Kubernetes operations
 }
 
 const defaultProbeTimeout = 30 * time.Second
+const defaultMigrationTimeout = 10 * time.Minute
+const defaultRollbackTimeout = 8 * time.Minute
 
 func (s *Service) Migrate(ctx context.Context, stateDir string) error {
 	if s.Cluster == nil || s.Installer == nil {
 		return fmt.Errorf("gateway migration runtime and installer are required")
 	}
+	timeout := s.MigrationTimeout
+	if timeout <= 0 {
+		timeout = defaultMigrationTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	if s.Probe == nil {
 		s.Probe = ProbeHTTP
 	}
@@ -91,7 +101,7 @@ func (s *Service) Migrate(ctx context.Context, stateDir string) error {
 		return fmt.Errorf("save rollback snapshot before changes: %w", err)
 	}
 	rollbackOnError := func(cause error) error {
-		rollbackCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), s.rollbackTimeout())
 		defer cancel()
 		if rollbackErr := s.Rollback(rollbackCtx, stateDir); rollbackErr != nil {
 			return fmt.Errorf("%w; automatic rollback failed: %v; run `luncur gateway rollback --state-dir %s`", cause, rollbackErr, stateDir)
@@ -177,6 +187,8 @@ func (s *Service) Migrate(ctx context.Context, stateDir string) error {
 }
 
 func (s *Service) Rollback(ctx context.Context, stateDir string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.rollbackTimeout())
+	defer cancel()
 	if s.Poll <= 0 {
 		s.Poll = time.Second
 	}
@@ -231,6 +243,13 @@ func (s *Service) Rollback(ctx context.Context, stateDir string) error {
 	}
 	snapshot.Phase = PhaseRolledBack
 	return SaveSnapshot(stateDir, snapshot)
+}
+
+func (s *Service) rollbackTimeout() time.Duration {
+	if s.RollbackTimeout > 0 {
+		return s.RollbackTimeout
+	}
+	return defaultRollbackTimeout
 }
 
 func makeSnapshot(inventory Inventory, plan Plan) (Snapshot, error) {

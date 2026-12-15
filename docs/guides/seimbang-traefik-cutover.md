@@ -56,10 +56,16 @@ stages Seimbang as ClusterIP, waits for Gateway and HTTPRoute readiness, moves
 the ServiceLB port owner, switches Luncur to Seimbang, then probes each
 concrete host/path over HTTP and configured HTTPS. It retries transient probe
 errors and status mismatches for up to 30 seconds total, then compares response
-status codes with the Traefik baseline. Luncur does not copy Kubernetes
-Secret data. The Traefik HelmChartConfig is retained in the protected snapshot,
-including its `valuesContent`; keep that file private in case inline values
-contain credentials.
+status codes with the Traefik baseline. Kubernetes readiness waits share a
+10-minute deadline; each Helm stage has its own 5-minute timeout. Rollback has
+an 8-minute deadline to cover Helm's 5-minute uninstall timeout and Kubernetes
+restoration waits. Ctrl-C or SIGTERM cancels the attempt and starts automatic
+rollback after any in-progress Helm command returns. Rollout timeout errors
+include observed and ready replica counts to help diagnose failed Luncur
+startup. Luncur does not copy Kubernetes Secret data. The Traefik
+HelmChartConfig is retained in the protected snapshot, including its
+`valuesContent`; keep that file private in case inline values contain
+credentials.
 
 Any execution failure triggers automatic rollback. The command reports whether
 rollback completed. If automatic rollback fails, keep SSH open, inspect the
@@ -93,5 +99,8 @@ CI E2E skips this gated test unless `LUNCUR_K3S_MIGRATION_TEST=1` is explicitly
 set; standard CI E2E does not claim this migration coverage.
 
 No live production cutover has been run. The disposable test does not certify
-production app behavior, ACME renewal, or the user's certificate material.
-Complete the production dry run and verify backups before live execution.
+production app behavior, ACME renewal, or the user's certificate material. A
+production attempt reached cutover but Luncur did not become ready; rollback
+restored Traefik and all 19 saved HTTP/HTTPS route statuses matched their
+baseline. No successful production migration is claimed. Resolve the Luncur
+readiness failure and verify backups before another live attempt.

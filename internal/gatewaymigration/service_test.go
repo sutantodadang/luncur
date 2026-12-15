@@ -18,8 +18,12 @@ import (
 
 type migrationRuntime struct {
 	fakeInventoryReader
-	events           []string
-	providerFailures int
+	events            []string
+	providerFailures  int
+	stallFirstRollout bool
+	rolloutWaits      int
+	currentProvider   string
+	stallProvider     string
 }
 
 func (r *migrationRuntime) GatewayMigrationCreateNamespace(context.Context, string) error {
@@ -73,14 +77,20 @@ func (r *migrationRuntime) WaitHTTPRoute(context.Context, string, string, time.D
 }
 func (r *migrationRuntime) GatewayMigrationSetLuncurProvider(_ context.Context, provider string) error {
 	r.events = append(r.events, "provider:"+provider)
+	r.currentProvider = provider
 	if provider == "seimbang" && r.providerFailures > 0 {
 		r.providerFailures--
 		return errors.New("injected provider update failure")
 	}
 	return nil
 }
-func (r *migrationRuntime) GatewayMigrationWaitDeployment(context.Context, string, string, time.Duration) error {
+func (r *migrationRuntime) GatewayMigrationWaitDeployment(ctx context.Context, _, _ string, _ time.Duration) error {
 	r.events = append(r.events, "wait-deployment")
+	r.rolloutWaits++
+	if (r.stallFirstRollout && r.rolloutWaits == 1) || r.currentProvider == r.stallProvider && r.stallProvider != "" {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -125,6 +135,31 @@ func TestMigrateStagesThenAutomaticallyRollsBackOnProviderFailure(t *testing.T) 
 	}
 }
 
+func TestMigrateTimeoutAutomaticallyRollsBack(t *testing.T) {
+	runtime := &migrationRuntime{fakeInventoryReader: fakeInventoryReader{
+		provider: "traefik", installed: true, certProvider: "builtin", image: "luncur:v0.10.0",
+		ingresses: []netv1.Ingress{minimalIngress("app", "luncur")}, nodes: 1,
+		serviceType: "LoadBalancer", address: "127.0.0.1", apiReady: true,
+	}, stallFirstRollout: true}
+	service := &Service{
+		Cluster: runtime, Installer: &migrationInstaller{}, Image: "luncur:v0.10.0",
+		MigrationTimeout: 10 * time.Millisecond,
+		Probe:            func(context.Context, string, ProbeTarget) (int, error) { return http.StatusOK, nil },
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	err := service.Migrate(context.Background(), stateDir)
+	if err == nil || !strings.Contains(err.Error(), "automatic rollback completed") {
+		t.Fatalf("migration error = %v; want timeout with automatic rollback", err)
+	}
+	snapshot, err := LoadSnapshot(stateDir)
+	if err != nil || snapshot.Phase != PhaseRolledBack {
+		t.Fatalf("rollback snapshot phase=%v err=%v", snapshot.Phase, err)
+	}
+	if !containsEvent(runtime.events, "provider:traefik") || runtime.rolloutWaits != 2 {
+		t.Fatalf("timeout rollback did not restore provider and wait for rollout: events=%v waits=%d", runtime.events, runtime.rolloutWaits)
+	}
+}
+
 func TestMigrateAndManualRollbackCompleteWithSavedProbeBaseline(t *testing.T) {
 	runtime := &migrationRuntime{fakeInventoryReader: fakeInventoryReader{
 		provider: "traefik", installed: true, certProvider: "builtin", image: "luncur:v0.10.0",
@@ -150,6 +185,32 @@ func TestMigrateAndManualRollbackCompleteWithSavedProbeBaseline(t *testing.T) {
 	snapshot, err = LoadSnapshot(stateDir)
 	if err != nil || snapshot.Phase != PhaseRolledBack {
 		t.Fatalf("rollback snapshot=%+v err=%v", snapshot, err)
+	}
+}
+
+func TestManualRollbackTimeoutStopsWaitingAndKeepsSnapshot(t *testing.T) {
+	runtime := &migrationRuntime{fakeInventoryReader: fakeInventoryReader{
+		provider: "traefik", installed: true, certProvider: "builtin", image: "luncur:v0.10.0",
+		ingresses: []netv1.Ingress{minimalIngress("app", "luncur")}, nodes: 1,
+		serviceType: "LoadBalancer", address: "127.0.0.1", apiReady: true,
+	}}
+	service := &Service{
+		Cluster: runtime, Installer: &migrationInstaller{}, Image: "luncur:v0.10.0",
+		RollbackTimeout: 10 * time.Millisecond,
+		Probe:           func(context.Context, string, ProbeTarget) (int, error) { return http.StatusOK, nil },
+	}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	if err := service.Migrate(context.Background(), stateDir); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	runtime.stallProvider = "traefik"
+	err := service.Rollback(context.Background(), stateDir)
+	if err == nil || !strings.Contains(err.Error(), "context deadline exceeded") {
+		t.Fatalf("manual rollback error = %v; want bounded rollout timeout", err)
+	}
+	snapshot, loadErr := LoadSnapshot(stateDir)
+	if loadErr != nil || snapshot.Phase != PhaseCommitted {
+		t.Fatalf("incomplete rollback must retain committed snapshot: phase=%v err=%v", snapshot.Phase, loadErr)
 	}
 }
 

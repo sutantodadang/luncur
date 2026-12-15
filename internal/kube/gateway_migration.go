@@ -587,12 +587,14 @@ func (c *Client) GatewayMigrationWaitDeployment(ctx context.Context, namespace, 
 	if poll <= 0 {
 		poll = time.Second
 	}
+	var lastDeployment *unstructured.Unstructured
 	for {
 		deployment, err := c.dyn.Resource(gvrByKind["Deployment"]).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("get Deployment %s/%s while waiting for rollout: %w", namespace, name, err)
 		}
 		if err == nil {
+			lastDeployment = deployment
 			desired, found, nestedErr := unstructured.NestedInt64(deployment.Object, "spec", "replicas")
 			if nestedErr != nil {
 				return fmt.Errorf("read Deployment %s/%s desired replicas: %w", namespace, name, nestedErr)
@@ -609,7 +611,37 @@ func (c *Client) GatewayMigrationWaitDeployment(ctx context.Context, namespace, 
 			}
 		}
 		if err := waitMigrationPoll(ctx, poll, "Deployment rollout "+namespace+"/"+name); err != nil {
-			return err
+			return fmt.Errorf("%w (%s)", err, gatewayMigrationDeploymentProgress(lastDeployment))
 		}
 	}
+}
+
+func gatewayMigrationDeploymentProgress(deployment *unstructured.Unstructured) string {
+	if deployment == nil {
+		return "Deployment has not appeared"
+	}
+	desired, found, _ := unstructured.NestedInt64(deployment.Object, "spec", "replicas")
+	if !found {
+		desired = 1
+	}
+	observed, _, _ := unstructured.NestedInt64(deployment.Object, "status", "observedGeneration")
+	updated, _, _ := unstructured.NestedInt64(deployment.Object, "status", "updatedReplicas")
+	ready, _, _ := unstructured.NestedInt64(deployment.Object, "status", "readyReplicas")
+	available, _, _ := unstructured.NestedInt64(deployment.Object, "status", "availableReplicas")
+	conditions, _, _ := unstructured.NestedSlice(deployment.Object, "status", "conditions")
+	var summaries []string
+	for _, raw := range conditions {
+		condition, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		kind, _ := condition["type"].(string)
+		status, _ := condition["status"].(string)
+		reason, _ := condition["reason"].(string)
+		if kind != "" {
+			summaries = append(summaries, fmt.Sprintf("%s=%s(%s)", kind, status, reason))
+		}
+	}
+	return fmt.Sprintf("Deployment generation %d/%d; replicas updated=%d ready=%d available=%d desired=%d; conditions=%s",
+		observed, deployment.GetGeneration(), updated, ready, available, desired, strings.Join(summaries, ","))
 }
