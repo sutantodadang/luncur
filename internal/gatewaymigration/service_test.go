@@ -153,6 +153,97 @@ func TestMigrateAndManualRollbackCompleteWithSavedProbeBaseline(t *testing.T) {
 	}
 }
 
+func TestVerifyStatusesRetriesTransientMismatch(t *testing.T) {
+	target := ProbeTarget{Host: "panel.example.test", Path: "/"}
+	calls := 0
+	service := &Service{
+		Poll:         time.Millisecond,
+		ProbeTimeout: time.Second,
+		Probe: func(context.Context, string, ProbeTarget) (int, error) {
+			calls++
+			if calls == 1 {
+				return http.StatusServiceUnavailable, nil
+			}
+			return http.StatusSeeOther, nil
+		},
+	}
+	baseline := map[ProbeTarget]int{target: http.StatusSeeOther}
+	if err := service.verifyStatuses(context.Background(), "127.0.0.1", []ProbeTarget{target}, baseline); err != nil {
+		t.Fatalf("verifyStatuses: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("probe calls = %d, want 2", calls)
+	}
+}
+
+func TestVerifyStatusesRetriesProbeError(t *testing.T) {
+	target := ProbeTarget{Host: "panel.example.test", Path: "/"}
+	calls := 0
+	service := &Service{
+		Poll:         time.Millisecond,
+		ProbeTimeout: time.Second,
+		Probe: func(context.Context, string, ProbeTarget) (int, error) {
+			calls++
+			if calls == 1 {
+				return 0, errors.New("temporary connection error")
+			}
+			return http.StatusSeeOther, nil
+		},
+	}
+	baseline := map[ProbeTarget]int{target: http.StatusSeeOther}
+	if err := service.verifyStatuses(context.Background(), "127.0.0.1", []ProbeTarget{target}, baseline); err != nil {
+		t.Fatalf("verifyStatuses: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("probe calls = %d, want 2", calls)
+	}
+}
+
+func TestVerifyStatusesReportsLastMismatchAfterTimeout(t *testing.T) {
+	target := ProbeTarget{Host: "panel.example.test", Path: "/"}
+	calls := 0
+	service := &Service{
+		Poll:         time.Millisecond,
+		ProbeTimeout: 10 * time.Millisecond,
+		Probe: func(context.Context, string, ProbeTarget) (int, error) {
+			calls++
+			return http.StatusServiceUnavailable, nil
+		},
+	}
+	baseline := map[ProbeTarget]int{target: http.StatusSeeOther}
+	err := service.verifyStatuses(context.Background(), "127.0.0.1", []ProbeTarget{target}, baseline)
+	if err == nil || !strings.Contains(err.Error(), "returned HTTP 503") || !strings.Contains(err.Error(), "baseline was 303") {
+		t.Fatalf("verifyStatuses error = %v, want last status and baseline", err)
+	}
+	if calls < 2 {
+		t.Fatalf("probe calls = %d, want retry before timeout", calls)
+	}
+}
+
+func TestVerifyStatusesUsesOneTimeoutForAllRoutes(t *testing.T) {
+	first := ProbeTarget{Host: "first.example.test", Path: "/"}
+	second := ProbeTarget{Host: "second.example.test", Path: "/"}
+	secondCalls := 0
+	service := &Service{
+		Poll:         time.Millisecond,
+		ProbeTimeout: 10 * time.Millisecond,
+		Probe: func(_ context.Context, _ string, target ProbeTarget) (int, error) {
+			if target == second {
+				secondCalls++
+			}
+			return http.StatusServiceUnavailable, nil
+		},
+	}
+	baseline := map[ProbeTarget]int{first: http.StatusSeeOther, second: http.StatusSeeOther}
+	err := service.verifyStatuses(context.Background(), "127.0.0.1", []ProbeTarget{first, second}, baseline)
+	if err == nil {
+		t.Fatal("verifyStatuses succeeded with mismatched route statuses")
+	}
+	if secondCalls != 0 {
+		t.Fatalf("second route calls = %d, want shared timeout to stop checks", secondCalls)
+	}
+}
+
 func TestMigrateRefusesExistingSnapshotBeforeClusterChanges(t *testing.T) {
 	ingress := minimalIngress("app", "luncur")
 	runtime := &migrationRuntime{fakeInventoryReader: fakeInventoryReader{

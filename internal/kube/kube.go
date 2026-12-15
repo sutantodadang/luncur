@@ -292,6 +292,11 @@ func (c *Client) Apply(ctx context.Context, namespace string, objs []render.Obje
 		if err != nil {
 			return fmt.Errorf("%s: %w", o.Kind, err)
 		}
+		if o.Kind == "Deployment" {
+			if err := c.prepareRecreateDeployment(ctx, namespace, name, o.JSON); err != nil {
+				return fmt.Errorf("prepare Deployment/%s: %w", name, err)
+			}
+		}
 		// Cluster-scoped kinds: never namespace the patch call itself.
 		if clusterScoped[o.Kind] {
 			_, err = c.dyn.Resource(gvr).Patch(
@@ -307,6 +312,50 @@ func (c *Client) Apply(ctx context.Context, namespace string, objs []render.Obje
 		}
 	}
 	return nil
+}
+
+// prepareRecreateDeployment removes legacy rollingUpdate fields before a
+// Recreate apply. Older manifests may have stored those fields while the
+// Deployment used RollingUpdate; changing only strategy.type can leave them
+// in live state and fail API validation. The merge patch also sets Recreate so
+// a failed following apply cannot leave a future SQLite rollout unsafe.
+func (c *Client) prepareRecreateDeployment(ctx context.Context, namespace, name string, manifest []byte) error {
+	var desired struct {
+		Spec struct {
+			Strategy struct {
+				Type string `json:"type"`
+			} `json:"strategy"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(manifest, &desired); err != nil {
+		return err
+	}
+	if desired.Spec.Strategy.Type != "Recreate" {
+		return nil
+	}
+
+	resource := c.dyn.Resource(gvrByKind["Deployment"]).Namespace(namespace)
+	current, err := resource.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return nil
+	}
+	rolling, found, err := unstructured.NestedMap(current.Object, "spec", "strategy", "rollingUpdate")
+	if err != nil {
+		return err
+	}
+	if !found || rolling == nil {
+		return nil
+	}
+
+	patch := []byte(`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`)
+	_, err = resource.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // EnsureClusterRole makes the live "luncur" ClusterRole match cr, creating

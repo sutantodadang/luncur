@@ -109,6 +109,44 @@ func TestApplyUsesSSAForEveryObject(t *testing.T) {
 	}
 }
 
+func TestApplyRecreateClearsLegacyRollingUpdateBeforeSSA(t *testing.T) {
+	legacy := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata":   map[string]any{"name": "luncur", "namespace": "luncur-system"},
+		"spec": map[string]any{"strategy": map[string]any{
+			"type": "RollingUpdate",
+			"rollingUpdate": map[string]any{
+				"maxSurge":       int64(1),
+				"maxUnavailable": int64(0),
+			},
+		}},
+	}}
+	dyn := newFakeDyn(t, legacy)
+	var patches []ktesting.PatchAction
+	dyn.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		patches = append(patches, action.(ktesting.PatchAction))
+		return true, legacy.DeepCopy(), nil
+	})
+	c := NewFromDynamic(dyn)
+	desired := render.Object{Kind: "Deployment", JSON: json.RawMessage(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"luncur"},"spec":{"strategy":{"type":"Recreate"}}}`)}
+	if err := c.Apply(context.Background(), "luncur-system", []render.Object{desired}); err != nil {
+		t.Fatal(err)
+	}
+	if len(patches) != 2 {
+		t.Fatalf("patches = %d, want merge cleanup then SSA", len(patches))
+	}
+	if got := string(patches[0].GetPatchType()); got != "application/merge-patch+json" {
+		t.Fatalf("first patch type = %s, want JSON merge patch", got)
+	}
+	if got, want := string(patches[0].GetPatch()), `{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`; got != want {
+		t.Fatalf("cleanup patch = %s, want %s", got, want)
+	}
+	if got := string(patches[1].GetPatchType()); got != "application/apply-patch+yaml" {
+		t.Fatalf("second patch type = %s, want server-side apply", got)
+	}
+}
+
 // TestApplyClusterRoleBindingSkipsNamespace guards against Apply treating
 // ClusterRoleBinding (cluster-scoped, per gvrByKind) as namespaced. Using
 // the recorded-action fakeClient is the simplest reliable path: the fake

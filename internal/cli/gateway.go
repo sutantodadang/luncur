@@ -32,9 +32,6 @@ func gatewayMigrateCmd() *cobra.Command {
 			if runtime.GOOS != "linux" {
 				return fmt.Errorf("gateway migration must run on the Luncur K3s VPS")
 			}
-			if out, err := (up.ExecRunner{}).Run("helm", "version", "--short"); err != nil {
-				return fmt.Errorf("helm is required for gateway migration: %v\n%s", err, out)
-			}
 			kc, err := kube.New(kubeconfig)
 			if err != nil {
 				return err
@@ -52,6 +49,9 @@ func gatewayMigrateCmd() *cobra.Command {
 				cmd.Println("Preflight passed. Dry run only; no cluster changes made.")
 				return nil
 			}
+			if err := requireGatewayMigrationHelm(up.ExecRunner{}); err != nil {
+				return err
+			}
 			service := newGatewayMigrationService(kc, up.ExecRunner{}, kubeconfig, inventory.PublicAddress)
 			if err := service.Migrate(cmd.Context(), stateDir); err != nil {
 				return err
@@ -68,6 +68,14 @@ func gatewayMigrateCmd() *cobra.Command {
 }
 
 const defaultGatewayMigrationStateDir = "/var/lib/luncur/gateway-migration"
+
+func requireGatewayMigrationHelm(runner up.Runner) error {
+	out, err := runner.Run("helm", "version", "--short")
+	if err != nil {
+		return fmt.Errorf("helm is required for gateway migration: %v\n%s", err, out)
+	}
+	return nil
+}
 
 func gatewayRollbackCmd() *cobra.Command {
 	var kubeconfig, stateDir string

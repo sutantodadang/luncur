@@ -202,8 +202,8 @@ func TestLuncurObjectsHardening(t *testing.T) {
 		t.Fatal(err)
 	}
 	dep := deploymentFrom(t, objs)
-	if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
-		t.Fatalf("strategy = %v, want Recreate", dep.Spec.Strategy.Type)
+	if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType || dep.Spec.Strategy.RollingUpdate != nil {
+		t.Fatalf("strategy = %+v, want Recreate without rollingUpdate", dep.Spec.Strategy)
 	}
 	if len(dep.Spec.Template.Spec.Containers) != 1 {
 		t.Fatalf("containers = %d, want 1 (no sidecar without ReplicaURL)", len(dep.Spec.Template.Spec.Containers))
