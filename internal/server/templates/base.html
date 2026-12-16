@@ -16,7 +16,10 @@
 
 {{define "nav"}}
 <aside class="flex w-full flex-col gap-1 border-b border-line bg-side p-4 md:w-56 md:border-b-0 md:border-r">
-  <a href="/ui/" class="mb-4 text-lg font-semibold text-inkhi">luncur<span class="text-signal">_</span></a>
+  <div class="mb-4 flex items-baseline justify-between gap-2">
+    <a href="/ui/" class="text-lg font-semibold text-inkhi">luncur<span class="text-signal">_</span></a>
+    <span class="font-mono text-[11px] text-mut" title="luncur version">{{version}}</span>
+  </div>
   <p class="seclabel mb-1 px-3">Workspace</p>
   <div class="tree mb-2 flex flex-col gap-0.5 overflow-y-auto">
     {{range .Tree}}

@@ -277,7 +277,8 @@ func TestUISettingsUpdate(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET settings: want 200, got %d", status)
 	}
-	if !strings.Contains(body, "Update") || !strings.Contains(body, "v1.2.3-test") {
+	if !strings.Contains(body, "Update") || !strings.Contains(body, "v1.2.3-test") ||
+		!strings.Contains(body, `title="luncur version">v1.2.3-test</span>`) {
 		t.Fatalf("settings page missing Update card/running version, got: %s", body)
 	}
 

@@ -240,7 +240,8 @@ func newServer(d Deps) *server {
 	}
 
 	s.tmpl = template.Must(template.New("").Funcs(template.FuncMap{
-		"v": func() string { return staticHash() },
+		"v":       func() string { return staticHash() },
+		"version": func() string { return s.version },
 	}).ParseFS(templateFS, "templates/*.html"))
 
 	if d.Store != nil {

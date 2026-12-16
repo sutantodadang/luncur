@@ -88,6 +88,10 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: nolar/setup-k3d-k3s@62c9d1bd2bc843275c85d2e7dcd696edc1160eee # v1.1.0
+        env:
+          # Unauthenticated GitHub API calls share the runner IP and hit 403
+          # rate limits while the action resolves the K3s version list.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           version: v1.32.5+k3s1
           k3d-tag: v5.9.0
