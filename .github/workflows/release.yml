@@ -76,6 +76,7 @@ jobs:
           IMG=ghcr.io/${{ github.repository }}
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="${GITHUB_REF_NAME}" \
             -t "$IMG:${GITHUB_REF_NAME}" -t "$IMG:latest" \
             --push .
 
