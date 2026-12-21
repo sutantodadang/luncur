@@ -199,7 +199,7 @@ func (s *server) retryDomain(p store.Project, env store.Environment, a store.App
 	}
 	for _, d := range list {
 		if d.Hostname == hostname {
-			if err := s.st.SetDomainCert(d.ID, "none", "", ""); err != nil {
+			if err := s.st.SetDomainCert(d.ID, "none", "", d.CertExpiresAt); err != nil {
 				return err
 			}
 			d.CertStatus, d.CertError = "none", ""

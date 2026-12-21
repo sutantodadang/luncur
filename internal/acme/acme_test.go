@@ -65,7 +65,7 @@ func TestIssueEndToEnd(t *testing.T) {
 		DirectoryURL: fake.DirectoryURL(),
 		AccountKey:   key,
 		Email:        "admin@example.com",
-		Challenges:   ch,
+		Solver:       acme.HTTP01Solver{Challenges: ch, Transport: acmetest.ChallengeTransport(chalSrv)},
 	}
 	ctx, cancel := contextWithTimeout(t)
 	defer cancel()

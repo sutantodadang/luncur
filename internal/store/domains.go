@@ -8,12 +8,19 @@ import (
 
 // Domain is a custom hostname attached to an app, with TLS cert state.
 type Domain struct {
-	ID            int64
-	AppID         int64
-	Hostname      string
+	ID       int64
+	AppID    int64
+	Hostname string
+	CertificateState
+}
+
+// CertificateState keeps the active leaf expiry separate from the latest attempt.
+type CertificateState struct {
 	CertStatus    string // none|pending|issued|failed|external
 	CertError     string
 	CertExpiresAt string // RFC3339, empty until issued
+	CertFailures  int    `json:"-"`
+	CertRetryAt   int64  `json:"-"` // Unix seconds, zero for an immediate attempt
 }
 
 var hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
@@ -36,7 +43,7 @@ func (s *Store) AddDomain(appID int64, hostname string) (Domain, error) {
 		return Domain{}, err
 	}
 	id, _ := res.LastInsertId()
-	return Domain{ID: id, AppID: appID, Hostname: h, CertStatus: "none"}, nil
+	return Domain{ID: id, AppID: appID, Hostname: h, CertificateState: CertificateState{CertStatus: "none"}}, nil
 }
 
 func (s *Store) scanDomains(query string, args ...any) ([]Domain, error) {
@@ -48,7 +55,7 @@ func (s *Store) scanDomains(query string, args ...any) ([]Domain, error) {
 	var out []Domain
 	for rows.Next() {
 		var d Domain
-		if err := rows.Scan(&d.ID, &d.AppID, &d.Hostname, &d.CertStatus, &d.CertError, &d.CertExpiresAt); err != nil {
+		if err := rows.Scan(&d.ID, &d.AppID, &d.Hostname, &d.CertStatus, &d.CertError, &d.CertExpiresAt, &d.CertFailures, &d.CertRetryAt); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
@@ -56,7 +63,7 @@ func (s *Store) scanDomains(query string, args ...any) ([]Domain, error) {
 	return out, rows.Err()
 }
 
-const domainCols = `id, app_id, hostname, cert_status, cert_error, cert_expires_at`
+const domainCols = `id, app_id, hostname, cert_status, cert_error, cert_expires_at, cert_failures, cert_retry_at`
 
 func (s *Store) ListDomains(appID int64) ([]Domain, error) {
 	return s.scanDomains(`SELECT `+domainCols+` FROM domains WHERE app_id = ? ORDER BY id`, appID)
@@ -80,7 +87,22 @@ func (s *Store) DeleteDomain(appID int64, hostname string) error {
 
 func (s *Store) SetDomainCert(id int64, status, certErr, expiresAt string) error {
 	_, err := s.db.Exec(
-		`UPDATE domains SET cert_status = ?, cert_error = ?, cert_expires_at = ? WHERE id = ?`,
+		`UPDATE domains SET cert_status = ?, cert_error = ?, cert_expires_at = ?, cert_failures = 0, cert_retry_at = 0 WHERE id = ?`,
 		status, certErr, expiresAt, id)
 	return err
+}
+
+// SaveDomainCertificate rejects a result for a domain removed or reassigned during issuance.
+func (s *Store) SaveDomainCertificate(d Domain, c CertificateState) error {
+	res, err := s.db.Exec(`UPDATE domains SET cert_status=?,cert_error=?,cert_expires_at=?,cert_failures=?,cert_retry_at=?
+ WHERE id=? AND app_id=? AND hostname=?`, c.CertStatus, c.CertError, c.CertExpiresAt, c.CertFailures, c.CertRetryAt, d.ID, d.AppID, d.Hostname)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

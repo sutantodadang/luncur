@@ -2,12 +2,10 @@ package server
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strings"
 
 	"github.com/sutantodadang/luncur/internal/render"
-	"github.com/sutantodadang/luncur/internal/store"
 	"github.com/sutantodadang/luncur/internal/up"
 )
 
@@ -40,16 +38,13 @@ func (s *server) applyPanelIngress(ctx context.Context) error {
 	if s.kube == nil {
 		return nil
 	}
-	host, err := s.st.GetSetting("panel_domain")
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	host, state, err := s.st.PanelCertificate()
+	if err != nil {
 		return err
 	}
 	tlsSecret := ""
-	if host != "" {
-		status, _ := s.st.GetSetting("panel_cert_status")
-		if status == "issued" {
-			tlsSecret = panelTLSSecret
-		}
+	if host != "" && state.CertStatus != "external" && hasBuiltinTLS(state) {
+		tlsSecret = panelTLSSecret
 	}
 	obj, err := up.PanelIngress(s.externalIP, host, tlsSecret)
 	if err != nil {
@@ -62,39 +57,12 @@ func (s *server) applyPanelIngress(ctx context.Context) error {
 	return s.applyGatewayObjects(ctx, s.systemNamespace, objects)
 }
 
-// panelDomainChanged runs after panel_domain is written via setSetting —
-// both handleSetSetting (JSON API) and handleUISettingsSet (UI form) call it
-// right after a successful write. It resets the panel's internal cert-state
-// settings, re-applies the Ingress, and nudges the builtin cert manager (or
-// marks the domain "external" when a different provider owns TLS).
+// setSetting has already saved the hostname and reset its certificate state.
 func (s *server) panelDomainChanged(ctx context.Context) error {
 	host, err := s.st.GetSetting("panel_domain")
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err != nil {
 		return err
 	}
-
-	switch {
-	case host == "":
-		for _, k := range []string{"panel_cert_status", "panel_cert_error", "panel_cert_expires_at"} {
-			if err := s.st.SetSetting(k, ""); err != nil {
-				return err
-			}
-		}
-	case s.certProviderName() == "builtin":
-		if err := s.st.SetSetting("panel_cert_status", "none"); err != nil {
-			return err
-		}
-		if err := s.st.SetSetting("panel_cert_error", ""); err != nil {
-			return err
-		}
-	default:
-		// Traefik/cert-manager own TLS for this host; nothing for the
-		// builtin manager to track.
-		if err := s.st.SetSetting("panel_cert_status", "external"); err != nil {
-			return err
-		}
-	}
-
 	if err := s.applyPanelIngress(ctx); err != nil {
 		return err
 	}

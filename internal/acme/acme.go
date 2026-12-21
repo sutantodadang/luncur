@@ -69,17 +69,6 @@ type Solver interface {
 	Setup(ctx context.Context, domain, token, keyAuth string) (cleanup func(), err error)
 }
 
-// HTTP01Solver serves challenges from the in-process Challenges store —
-// the default solver, preserving the pre-Solver behavior.
-type HTTP01Solver struct{ Challenges *Challenges }
-
-func (s HTTP01Solver) Type() string { return "http-01" }
-
-func (s HTTP01Solver) Setup(ctx context.Context, domain, token, keyAuth string) (func(), error) {
-	s.Challenges.Put(token, keyAuth)
-	return func() { s.Challenges.Delete(token) }, nil
-}
-
 // Issuer drives one ACME account.
 type Issuer struct {
 	DirectoryURL string

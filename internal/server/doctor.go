@@ -129,21 +129,40 @@ func (s *server) checkCertificates(ctx context.Context) doctorCheck {
 	if err != nil {
 		return doctorCheck{Name: "certificates", Status: "fail", Detail: err.Error()}
 	}
-	if len(domains) == 0 {
-		return doctorCheck{Name: "certificates", Status: "ok", Detail: "no custom domains"}
+	host, panel, err := s.st.PanelCertificate()
+	if err != nil {
+		return doctorCheck{Name: "certificates", Status: "fail", Detail: err.Error()}
 	}
-	var failing []string
-	for _, d := range domains {
-		if d.CertStatus == "failed" {
-			failing = append(failing, d.Hostname)
+	var warnings []string
+	now := time.Now()
+	check := func(name, status, expires string) {
+		expiry, err := time.Parse(time.RFC3339, expires)
+		switch {
+		case err == nil && !expiry.After(now):
+			warnings = append(warnings, name+" expired "+expires)
+		case err == nil && !expiry.After(now.Add(7*24*time.Hour)):
+			warnings = append(warnings, name+" expires "+expires)
+		case status == "failed":
+			warnings = append(warnings, name+" failed")
 		}
 	}
-	if len(failing) == 0 {
-		return doctorCheck{Name: "certificates", Status: "ok",
-			Detail: fmt.Sprintf("%d domain(s), none failing", len(domains))}
+	for _, d := range domains {
+		check(d.Hostname, d.CertStatus, d.CertExpiresAt)
 	}
-	return doctorCheck{Name: "certificates", Status: "warn",
-		Detail: "failing: " + strings.Join(failing, ", ")}
+	if host != "" {
+		check(host, panel.CertStatus, panel.CertExpiresAt)
+	}
+	if len(warnings) > 0 {
+		return doctorCheck{Name: "certificates", Status: "warn", Detail: strings.Join(warnings, ", ")}
+	}
+	if len(domains) == 0 && host == "" {
+		return doctorCheck{Name: "certificates", Status: "ok", Detail: "no custom domains"}
+	}
+	count := len(domains)
+	if host != "" {
+		count++
+	}
+	return doctorCheck{Name: "certificates", Status: "ok", Detail: fmt.Sprintf("%d domain(s), none failing", count)}
 }
 
 func (s *server) checkSMTP(ctx context.Context) doctorCheck {
