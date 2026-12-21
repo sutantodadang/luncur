@@ -31,7 +31,7 @@ up --cert-provider ...` to change it):
   client: certs are requested automatically per domain, stored as
   Kubernetes Secrets, and renewed within 30 days of expiry. Status
   (`none → pending → issued`, or `failed` with an error) shows in `domain
-  list` and the web UI; `luncur domain retry` re-kicks a stuck domain.
+  list` and the web UI. Use `luncur domain retry` to request an immediate retry.
 - `traefik` — `luncur up --cert-provider traefik` delegates TLS
   termination and ACME to K3s's bundled Traefik (K3s-only).
 - `cert-manager` — `luncur up --cert-provider cert-manager` delegates via a
@@ -65,6 +65,26 @@ Set the ACME account email (used by the `builtin` provider and passed to
 ```sh
 luncur config set acme_email you@example.com
 ```
+
+## Automatic renewal and recovery
+
+For app domains and the panel's custom hostname, the builtin provider checks
+for work on startup and every five minutes. After a failure it retries after
+15 minutes, then 30 minutes, 1 hour, 2 hours, 4 hours, 8 hours and every
+12 hours thereafter. The schedule survives restarts. A successful renewal
+clears the failure count. A still-valid certificate stays attached while a
+renewal is pending or failed.
+
+For HTTP-01, Luncur checks the actual challenge URL from the panel pod for
+up to 90 seconds before asking the certificate authority to validate it.
+The hostname must resolve to a public address reachable from the pod on
+port 80. A redirect to HTTPS on the same hostname and path requires a
+trusted certificate. If the cluster cannot reach its own public hostname,
+configure DNS-01. The certificate authority still validates independently.
+
+Run `luncur doctor` to see failed attempts and certificates expiring within
+seven days. If notifications are configured, `cert_failed` includes the
+next retry time and the known certificate expiry.
 
 ## Use wildcard domains (DNS-01)
 

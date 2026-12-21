@@ -235,6 +235,17 @@ func (s *server) setSetting(key, value string) error {
 		value = "sealed:" + hex.EncodeToString(sealed)
 	}
 
+	if key == "panel_domain" {
+		s.certs.panelMu.Lock()
+		defer s.certs.panelMu.Unlock()
+		status := "none"
+		if value == "" {
+			status = ""
+		} else if s.certProviderName() != "builtin" {
+			status = "external"
+		}
+		return s.st.SetPanelDomain(value, status)
+	}
 	return s.st.SetSetting(key, value)
 }
 

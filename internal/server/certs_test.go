@@ -90,6 +90,9 @@ func certTestServer(t *testing.T) (*server, *store.Store, *patchRecorder, *k8sfa
 	s := newServer(Deps{
 		Store: st, Sealer: sealer, Kube: kube.NewForTest(dyn, cs), ExternalIP: "1.2.3.4",
 	})
+	challenge := httptest.NewServer(s.handler())
+	t.Cleanup(challenge.Close)
+	s.certs.httpTransport = acmetest.ChallengeTransport(challenge)
 	return s, st, rec, cs
 }
 

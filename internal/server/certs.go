@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +41,10 @@ type certManager struct {
 	directoryURL string
 	challenges   *acme.Challenges
 
-	jobs chan certJob
+	jobs          chan certJob
+	now           func() time.Time
+	httpTransport http.RoundTripper
+	panelMu       sync.Mutex
 
 	// lookupTXT overrides the DNS-01 solver's propagation lookup; nil =
 	// the solver's default authoritative-NS query. Tests inject an
@@ -67,6 +71,7 @@ func newCertManager(s *server, directoryURL string) *certManager {
 	return &certManager{
 		s: s, directoryURL: directoryURL,
 		challenges:   acme.NewChallenges(),
+		now:          time.Now,
 		jobs:         make(chan certJob, 64),
 		pendingHosts: map[string]bool{},
 	}
@@ -84,7 +89,7 @@ func (m *certManager) Kick(p store.Project, env store.Environment, a store.App, 
 }
 
 // KickPanel enqueues issuance for luncur's own panel custom domain; same
-// drop-if-full semantics as Kick (the daily sweep will retry).
+// drop-if-full semantics as Kick (the next sweep will retry).
 func (m *certManager) KickPanel(host string) {
 	select {
 	case m.jobs <- certJob{panelHost: host}:
@@ -92,9 +97,9 @@ func (m *certManager) KickPanel(host string) {
 	}
 }
 
-// Run processes issuance jobs and sweeps daily for renewals until ctx ends.
+// Run processes issuance jobs and sweeps every five minutes for renewals until ctx ends.
 func (m *certManager) Run(ctx context.Context) {
-	tick := time.NewTicker(24 * time.Hour)
+	tick := time.NewTicker(5 * time.Minute)
 	defer tick.Stop()
 	m.sweep(ctx)
 	for {
@@ -109,9 +114,29 @@ func (m *certManager) Run(ctx context.Context) {
 	}
 }
 
-// sweep re-enqueues unissued domains and soon-to-expire certs. For the
-// cert-manager provider, issuance isn't luncur's job — instead it reads the
-// expiry back from the TLS Secret cert-manager maintains.
+// An issuance attempt can fail while a previously issued Secret remains valid.
+func hasBuiltinTLS(c store.CertificateState) bool {
+	if c.CertStatus == "external" {
+		return false
+	}
+	if c.CertStatus == "issued" && c.CertExpiresAt == "" {
+		return true
+	}
+	expiry, err := time.Parse(time.RFC3339, c.CertExpiresAt)
+	return err == nil && time.Now().Before(expiry)
+}
+
+func renewalDue(c store.CertificateState, now time.Time) bool {
+	switch c.CertStatus {
+	case "none", "pending", "failed":
+		return c.CertRetryAt <= now.Unix()
+	case "issued":
+		expiry, err := time.Parse(time.RFC3339, c.CertExpiresAt)
+		return err == nil && c.CertRetryAt <= now.Unix() && acme.NeedsRenewal(expiry, now)
+	}
+	return false
+}
+
 func (m *certManager) sweep(ctx context.Context) {
 	domains, err := m.s.st.AllDomains()
 	if err != nil {
@@ -119,21 +144,13 @@ func (m *certManager) sweep(ctx context.Context) {
 		return
 	}
 	provider := m.s.certProviderName()
+	now := m.now()
 	for _, d := range domains {
 		if provider == "cert-manager" && d.CertStatus == "external" {
 			m.readbackExpiry(ctx, d)
 			continue
 		}
-		renew := false
-		switch d.CertStatus {
-		case "none", "pending":
-			renew = true
-		case "issued":
-			if exp, err := time.Parse(time.RFC3339, d.CertExpiresAt); err == nil {
-				renew = acme.NeedsRenewal(exp, time.Now())
-			}
-		}
-		if !renew {
+		if provider != "builtin" || !renewalDue(d.CertificateState, now) {
 			continue
 		}
 		p, env, a, err := m.s.projectAppForDomain(d)
@@ -141,227 +158,223 @@ func (m *certManager) sweep(ctx context.Context) {
 			log.Printf("cert sweep domain %s: %v", d.Hostname, err)
 			continue
 		}
-		m.Kick(p, env, a, d)
+		if !a.Ejected && !a.Internal {
+			m.Kick(p, env, a, d)
+		}
 	}
-
-	// Panel custom domain: same builtin-only lifecycle as an app domain
-	// above (renew "none"/"pending", renew "issued" nearing expiry), but
-	// state lives in panel_cert_* settings rather than a domains row.
 	if provider == "builtin" {
-		host, _ := m.s.st.GetSetting("panel_domain")
-		if host != "" {
-			status, _ := m.s.st.GetSetting("panel_cert_status")
-			renew := false
-			switch status {
-			case "none", "pending":
-				renew = true
-			case "issued":
-				if exp, err := m.s.st.GetSetting("panel_cert_expires_at"); err == nil {
-					if t, err := time.Parse(time.RFC3339, exp); err == nil {
-						renew = acme.NeedsRenewal(t, time.Now())
-					}
-				}
-			}
-			if renew {
-				m.KickPanel(host)
-			}
+		host, state, err := m.s.st.PanelCertificate()
+		if err != nil {
+			log.Printf("panel cert sweep: %v", err)
+			return
+		}
+		if host != "" && renewalDue(state, now) {
+			m.KickPanel(host)
 		}
 	}
 }
 
-// issue runs one domain's issuance end to end.
+// Reload the state at dequeue time. A startup sweep and an explicit retry
+// can both queue the same host before the first issuance completes.
 func (m *certManager) issue(ctx context.Context, j certJob) {
-	if m.s.kube == nil {
+	if m.s.kube == nil || m.s.certProviderName() != "builtin" || ctx.Err() != nil {
 		return
 	}
 	if j.panelHost != "" {
 		m.issuePanel(ctx, j.panelHost)
 		return
 	}
-	st := m.s.st
-	fail := func(err error) {
-		log.Printf("cert %s: %v", j.d.Hostname, err)
-		if e := st.SetDomainCert(j.d.ID, "failed", err.Error(), ""); e != nil {
-			log.Printf("mark cert failed: %v", e)
-		}
-		m.s.notify(notifyEvent{Event: "cert_failed", Project: j.p.Name, App: j.a.Name, URL: j.d.Hostname, Err: err.Error()})
-	}
-	if err := st.SetDomainCert(j.d.ID, "pending", "", j.d.CertExpiresAt); err != nil {
-		fail(err)
-		return
-	}
-
-	key, err := m.accountKey(ctx)
+	domains, err := m.s.st.ListDomains(j.a.ID)
 	if err != nil {
-		fail(fmt.Errorf("acme account key: %w", err))
+		log.Printf("load certificate job: %v", err)
 		return
 	}
-
-	// DNS-01 when the hostname is a wildcard (HTTP-01 can't validate it)
-	// or a dns provider is configured for this install; HTTP-01 with the
-	// challenge Ingress otherwise.
-	useDNS := strings.HasPrefix(j.d.Hostname, "*.") || m.s.dnsProviderName() != "none"
-	var solver acme.Solver
-	if useDNS {
-		prov, err := m.s.dnsProvider()
-		if err != nil {
-			fail(fmt.Errorf("dns provider: %w", err))
+	for _, d := range domains {
+		if d.ID != j.d.ID || d.Hostname != j.d.Hostname || !renewalDue(d.CertificateState, m.now()) {
+			continue
+		}
+		p, env, a, err := m.s.projectAppForDomain(d)
+		if err != nil || a.Ejected || a.Internal {
 			return
 		}
-		solver = m.newDNS01Solver(prov)
-	} else {
-		if err := m.setChallengeHost(ctx, j.d.Hostname, true); err != nil {
-			fail(fmt.Errorf("challenge ingress: %w", err))
-			return
-		}
-		defer func() {
-			if err := m.setChallengeHost(ctx, j.d.Hostname, false); err != nil {
-				log.Printf("remove challenge host %s: %v", j.d.Hostname, err)
-			}
-		}()
-	}
-
-	email, _ := st.GetSetting("acme_email")
-	iss := &acme.Issuer{
-		DirectoryURL: m.directoryURL, AccountKey: key,
-		Email: email, Challenges: m.challenges, Solver: solver,
-	}
-	ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	certPEM, keyPEM, notAfter, err := iss.Issue(ictx, j.d.Hostname)
-	if err != nil {
-		fail(err)
+		m.renew(ctx, certJob{p: p, env: env, a: a, d: d}, d.CertificateState)
 		return
 	}
-
-	secJSON, err := json.Marshal(map[string]any{
-		"apiVersion": "v1", "kind": "Secret",
-		"metadata": map[string]any{
-			"name": certSecretName(j.a.Name, j.d.Hostname), "namespace": j.env.Namespace,
-			"labels": map[string]string{"app.kubernetes.io/managed-by": "luncur"},
-		},
-		"type": "kubernetes.io/tls",
-		"stringData": map[string]string{
-			"tls.crt": string(certPEM), "tls.key": string(keyPEM),
-		},
-	})
-	if err != nil {
-		fail(err)
-		return
-	}
-	if err := m.s.kube.Apply(ctx, j.env.Namespace, []render.Object{{Kind: "Secret", JSON: secJSON}}); err != nil {
-		fail(fmt.Errorf("apply tls secret: %w", err))
-		return
-	}
-	if err := st.SetDomainCert(j.d.ID, "issued", "", notAfter.UTC().Format(time.RFC3339)); err != nil {
-		fail(err)
-		return
-	}
-	if err := m.s.syncApp(ctx, j.p, j.env, j.a); err != nil {
-		log.Printf("sync after cert %s: %v", j.d.Hostname, err)
-	}
-	log.Printf("cert issued for %s (expires %s)", j.d.Hostname, notAfter.Format(time.RFC3339))
-	m.s.notify(notifyEvent{Event: "cert_issued", Project: j.p.Name, App: j.a.Name, URL: j.d.Hostname})
 }
 
-// issuePanel issues (or renews) the builtin cert for luncur's own panel
-// custom domain. Same ACME mechanics as issue, but: no wildcard case, status
-// lives in the panel_cert_* settings instead of a domains row, the TLS
-// Secret is panelTLSSecret in the system namespace, and success re-applies
-// the panel Ingress (via applyPanelIngress) instead of syncing an app.
 func (m *certManager) issuePanel(ctx context.Context, host string) {
-	st := m.s.st
-	fail := func(err error) {
-		log.Printf("panel cert %s: %v", host, err)
-		if e := st.SetSetting("panel_cert_status", "failed"); e != nil {
-			log.Printf("mark panel cert failed: %v", e)
-		}
-		if e := st.SetSetting("panel_cert_error", err.Error()); e != nil {
-			log.Printf("set panel cert error: %v", e)
-		}
-		m.s.notify(notifyEvent{Event: "cert_failed", Project: "system", App: "panel", URL: host, Err: err.Error()})
+	current, c, err := m.s.st.PanelCertificate()
+	if err != nil {
+		log.Printf("load panel certificate: %v", err)
+		return
 	}
-	if err := st.SetSetting("panel_cert_status", "pending"); err != nil {
-		fail(err)
+	if host == "" || current != host || (c.CertStatus != "" && !renewalDue(c, m.now())) {
+		return
+	}
+	m.renew(ctx, certJob{panelHost: host}, c)
+}
+
+func (m *certManager) saveCertificate(j certJob, c store.CertificateState) error {
+	if j.panelHost != "" {
+		return m.s.st.SavePanelCertificate(j.panelHost, c)
+	}
+	return m.s.st.SaveDomainCertificate(j.d, c)
+}
+
+// Both the panel and app domains use the same ACME lifecycle and backoff.
+func (m *certManager) renew(ctx context.Context, j certJob, state store.CertificateState) {
+	host, ns, name := j.d.Hostname, j.env.Namespace, certSecretName(j.a.Name, j.d.Hostname)
+	event := notifyEvent{Project: j.p.Name, App: j.a.Name, URL: host}
+	if j.panelHost != "" {
+		host, ns, name = j.panelHost, m.s.systemNamespace, panelTLSSecret
+		event = notifyEvent{Project: "system", App: "panel", URL: host}
+	}
+	// Older failed app renewals cleared the expiry even if the Secret was
+	// still usable. Recover only a leaf for the same hostname.
+	if state.CertExpiresAt == "" && (state.CertStatus == "failed" || state.CertStatus == "pending") {
+		state.CertExpiresAt = m.secretExpiry(ctx, ns, name, host)
+	}
+	state.CertStatus = "pending"
+	state.CertError = ""
+	if err := m.saveCertificate(j, state); err != nil {
+		log.Printf("mark cert pending %s: %v", host, err)
 		return
 	}
 
+	cert, key, expires, err := m.requestCertificate(ctx, host)
+	if ctx.Err() != nil || m.s.certProviderName() != "builtin" {
+		return
+	}
+	if err == nil {
+		err = m.installCertificate(ctx, j, ns, name, cert, key)
+	}
+	if err != nil {
+		state.CertStatus = "failed"
+		state.CertError = err.Error()
+		// 15m, 30m, 1h, 2h, 4h, 8h, then at most twice per day.
+		delay := min(15*time.Minute<<min(max(state.CertFailures, 0), 6), 12*time.Hour)
+		state.CertFailures++
+		next := m.now().Add(delay).UTC()
+		state.CertRetryAt = next.Unix()
+		if e := m.saveCertificate(j, state); e != nil {
+			log.Printf("record cert failure %s: %v", host, e)
+			return
+		}
+		event.Event = "cert_failed"
+		event.Err = fmt.Sprintf("%v (next retry %s)", err, next.Format(time.RFC3339))
+		if state.CertExpiresAt != "" {
+			event.Err = fmt.Sprintf("%s (certificate expiry %s)", event.Err, state.CertExpiresAt)
+		}
+		log.Printf("cert %s: %s", host, event.Err)
+		m.s.notify(event)
+		return
+	}
+	issued := issuedCertificate(m.now(), expires)
+	if err := m.saveCertificate(j, issued); err != nil {
+		log.Printf("record cert %s: %v", host, err)
+		return
+	}
+
+	if j.panelHost != "" {
+		err = m.s.applyPanelIngress(ctx)
+	} else {
+		p, env, a, lookupErr := m.s.projectAppForDomain(j.d)
+		if lookupErr != nil {
+			err = lookupErr
+		} else {
+			err = m.s.syncApp(ctx, p, env, a)
+		}
+	}
+	if err != nil {
+		log.Printf("sync after cert %s: %v", host, err)
+	}
+	log.Printf("cert issued for %s (expires %s)", host, issued.CertExpiresAt)
+	event.Event = "cert_issued"
+	m.s.notify(event)
+}
+
+func issuedCertificate(now, expires time.Time) store.CertificateState {
+	issued := store.CertificateState{CertStatus: "issued", CertExpiresAt: expires.UTC().Format(time.RFC3339)}
+	// A short-lived certificate can already be inside the 30-day window.
+	// Wait until two thirds of its remaining lifetime have elapsed.
+	if acme.NeedsRenewal(expires, now) && expires.After(now) {
+		issued.CertRetryAt = now.Add(expires.Sub(now) * 2 / 3).Unix()
+	}
+	return issued
+}
+
+func (m *certManager) requestCertificate(ctx context.Context, host string) ([]byte, []byte, time.Time, error) {
 	key, err := m.accountKey(ctx)
 	if err != nil {
-		fail(fmt.Errorf("acme account key: %w", err))
-		return
+		return nil, nil, time.Time{}, fmt.Errorf("acme account key: %w", err)
 	}
-
-	// DNS-01 when a dns provider is configured for this install (no
-	// wildcard case here — the panel domain is never a wildcard); HTTP-01
-	// with the shared challenge Ingress otherwise.
 	var solver acme.Solver
-	if m.s.dnsProviderName() != "none" {
+	if strings.HasPrefix(host, "*.") || m.s.dnsProviderName() != "none" {
 		prov, err := m.s.dnsProvider()
 		if err != nil {
-			fail(fmt.Errorf("dns provider: %w", err))
-			return
+			return nil, nil, time.Time{}, fmt.Errorf("dns provider: %w", err)
 		}
 		solver = m.newDNS01Solver(prov)
 	} else {
-		if err := m.setChallengeHost(ctx, host, true); err != nil {
-			fail(fmt.Errorf("challenge ingress: %w", err))
-			return
-		}
+		// Apply can fail after creating the route. Clean up even on partial setup
+		// or shutdown, with a separate bounded context.
 		defer func() {
-			if err := m.setChallengeHost(ctx, host, false); err != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if err := m.setChallengeHost(cleanup, host, false); err != nil {
 				log.Printf("remove challenge host %s: %v", host, err)
 			}
 		}()
+		if err := m.setChallengeHost(ctx, host, true); err != nil {
+			return nil, nil, time.Time{}, fmt.Errorf("challenge ingress: %w", err)
+		}
+		solver = acme.HTTP01Solver{Challenges: m.challenges, Transport: m.httpTransport}
 	}
-
-	email, _ := st.GetSetting("acme_email")
-	iss := &acme.Issuer{
-		DirectoryURL: m.directoryURL, AccountKey: key,
-		Email: email, Challenges: m.challenges, Solver: solver,
-	}
+	email, _ := m.s.st.GetSetting("acme_email")
+	iss := acme.Issuer{DirectoryURL: m.directoryURL, AccountKey: key, Email: email, Solver: solver}
 	ictx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	certPEM, keyPEM, notAfter, err := iss.Issue(ictx, host)
-	if err != nil {
-		fail(err)
-		return
-	}
+	return iss.Issue(ictx, host)
+}
 
+func (m *certManager) installCertificate(ctx context.Context, j certJob, ns, name string, cert, key []byte) error {
+	// Panel domains share a single Secret. A slow issuance for a removed
+	// hostname must never overwrite the new host's certificate.
+	if j.panelHost != "" {
+		m.panelMu.Lock()
+		defer m.panelMu.Unlock()
+		current, err := m.s.st.GetSetting("panel_domain")
+		if err != nil {
+			return err
+		}
+		if current != j.panelHost {
+			return store.ErrNotFound
+		}
+	} else {
+		domains, err := m.s.st.ListDomains(j.a.ID)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(domains, func(d store.Domain) bool { return d.ID == j.d.ID && d.Hostname == j.d.Hostname }) {
+			return store.ErrNotFound
+		}
+	}
 	secJSON, err := json.Marshal(map[string]any{
 		"apiVersion": "v1", "kind": "Secret",
 		"metadata": map[string]any{
-			"name": panelTLSSecret, "namespace": m.s.systemNamespace,
+			"name": name, "namespace": ns,
 			"labels": map[string]string{"app.kubernetes.io/managed-by": "luncur"},
 		},
-		"type": "kubernetes.io/tls",
-		"stringData": map[string]string{
-			"tls.crt": string(certPEM), "tls.key": string(keyPEM),
-		},
+		"type":       "kubernetes.io/tls",
+		"stringData": map[string]string{"tls.crt": string(cert), "tls.key": string(key)},
 	})
 	if err != nil {
-		fail(err)
-		return
+		return err
 	}
-	if err := m.s.kube.Apply(ctx, m.s.systemNamespace, []render.Object{{Kind: "Secret", JSON: secJSON}}); err != nil {
-		fail(fmt.Errorf("apply tls secret: %w", err))
-		return
+	if err := m.s.kube.Apply(ctx, ns, []render.Object{{Kind: "Secret", JSON: secJSON}}); err != nil {
+		return fmt.Errorf("apply tls secret: %w", err)
 	}
-	if err := st.SetSetting("panel_cert_status", "issued"); err != nil {
-		fail(err)
-		return
-	}
-	if err := st.SetSetting("panel_cert_error", ""); err != nil {
-		log.Printf("clear panel cert error: %v", err)
-	}
-	if err := st.SetSetting("panel_cert_expires_at", notAfter.UTC().Format(time.RFC3339)); err != nil {
-		log.Printf("set panel cert expiry: %v", err)
-	}
-	if err := m.s.applyPanelIngress(ctx); err != nil {
-		log.Printf("apply panel ingress after cert %s: %v", host, err)
-	}
-	log.Printf("panel cert issued for %s (expires %s)", host, notAfter.Format(time.RFC3339))
-	m.s.notify(notifyEvent{Event: "cert_issued", Project: "system", App: "panel", URL: host})
+	return nil
 }
 
 // readbackExpiry fills cert_expires_at for cert-manager-managed domains by
@@ -374,24 +387,31 @@ func (m *certManager) readbackExpiry(ctx context.Context, d store.Domain) {
 	if err != nil {
 		return
 	}
-	data, err := m.s.kube.GetSecretData(ctx, env.Namespace, certSecretName(a.Name, d.Hostname))
-	if err != nil || data == nil {
-		return // not issued yet
-	}
-	blk, _ := pem.Decode(data["tls.crt"])
-	if blk == nil {
-		return
-	}
-	cert, err := x509.ParseCertificate(blk.Bytes)
-	if err != nil {
-		return
-	}
-	exp := cert.NotAfter.UTC().Format(time.RFC3339)
-	if exp != d.CertExpiresAt {
+	exp := m.secretExpiry(ctx, env.Namespace, certSecretName(a.Name, d.Hostname), "")
+	if exp != "" && exp != d.CertExpiresAt {
 		if err := m.s.st.SetDomainCert(d.ID, "external", "", exp); err != nil {
 			log.Printf("cert expiry readback %s: %v", d.Hostname, err)
 		}
 	}
+}
+
+func (m *certManager) secretExpiry(ctx context.Context, namespace, name, host string) string {
+	data, err := m.s.kube.GetSecretData(ctx, namespace, name)
+	if err != nil || data == nil {
+		return ""
+	}
+	blk, _ := pem.Decode(data["tls.crt"])
+	if blk == nil {
+		return ""
+	}
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return ""
+	}
+	if host != "" && (cert.VerifyHostname(host) != nil || m.now().Before(cert.NotBefore)) {
+		return ""
+	}
+	return cert.NotAfter.UTC().Format(time.RFC3339)
 }
 
 // accountKey loads the ACME account key from the luncur-acme-account

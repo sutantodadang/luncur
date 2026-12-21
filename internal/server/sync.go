@@ -57,7 +57,7 @@ func (s *server) appURLWithHost(a store.App, fallbackHost string) string {
 			if strings.HasPrefix(d.Hostname, "*.") {
 				continue
 			}
-			if d.CertStatus == "issued" || d.CertStatus == "external" {
+			if d.CertStatus == "external" || hasBuiltinTLS(d.CertificateState) {
 				return "https://" + d.Hostname
 			}
 			return "http://" + d.Hostname
@@ -230,7 +230,7 @@ func (s *server) renderAppWithRun(p store.Project, env store.Environment, a stor
 			extraHosts = append(extraHosts, d.Hostname)
 			switch provider {
 			case "builtin":
-				if d.CertStatus == "issued" {
+				if hasBuiltinTLS(d.CertificateState) {
 					tls = append(tls, netv1.IngressTLS{
 						Hosts: []string{d.Hostname}, SecretName: certSecretName(a.Name, d.Hostname),
 					})
