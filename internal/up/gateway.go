@@ -25,9 +25,9 @@ const seimbangGatewayClass = "seimbang"
 const SeimbangFallbackTLSSecret = "seimbang-fallback-tls"
 const GatewayAPIStandardInstallURL = "https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml"
 const DefaultGatewayProvider = "seimbang"
-const SeimbangDefaultChart = "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:62633811dcb47c3cb44547cffd104e64b0ca31fb8b6d4dd263d154bbefd2dfc3"
-const SeimbangDefaultProxyImage = "ghcr.io/sutantodadang/seimbang@sha256:ca1665691c18650063d1ed8d302619261ce45714bb3118366fd64d95562c378b"
-const SeimbangDefaultControllerImage = "ghcr.io/sutantodadang/seimbang-controller@sha256:ba791c836f586e417966e6ade137e44b225621c89d823656e8bff3e7c05b5bc3"
+const SeimbangDefaultChart = "oci://ghcr.io/sutantodadang/charts/seimbang@sha256:1559af3537d402389a4d7fec369dcbad6fc4d639059352e9361bbd5c892622ca"
+const SeimbangDefaultProxyImage = "ghcr.io/sutantodadang/seimbang@sha256:3f89ce6bf1021a48219e0ff1dde34a50d2fbbe5c0c753ca1ca1d7db2c04b5ff9"
+const SeimbangDefaultControllerImage = "ghcr.io/sutantodadang/seimbang-controller@sha256:e519feace36864c8103f0ad29da6def315f02c6a8342fde1573a210069e99648"
 
 // ResolveGatewayProvider chooses Seimbang for new installs and keeps any
 // installed provider unless the operator requests an unsupported migration.
