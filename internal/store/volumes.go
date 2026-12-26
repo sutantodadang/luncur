@@ -80,6 +80,46 @@ func (s *Store) AddVolume(appID int64, name, volPath string, sizeGB int) (Volume
 	return Volume{ID: id, AppID: appID, Name: name, Path: volPath, SizeGB: sizeGB}, nil
 }
 
+// UpdateVolume edits an existing volume's path and size in place, keeping
+// its id and name (and therefore its PVC). It enforces the same path, size
+// and path-collision rules as AddVolume.
+func (s *Store) UpdateVolume(appID int64, name, volPath string, sizeGB int) (Volume, error) {
+	if err := validVolumePath(volPath); err != nil {
+		return Volume{}, err
+	}
+	if sizeGB < 1 || sizeGB > 1000 {
+		return Volume{}, validationErrorf("volume size must be 1-1000 GB, got %d", sizeGB)
+	}
+	existing, err := s.ListVolumes(appID)
+	if err != nil {
+		return Volume{}, fmt.Errorf("list volumes: %w", err)
+	}
+	var found *Volume
+	for _, v := range existing {
+		if v.Name == name {
+			v := v
+			found = &v
+			break
+		}
+	}
+	if found == nil {
+		return Volume{}, ErrNotFound
+	}
+	for _, v := range existing {
+		if v.Name != name && v.Path == volPath {
+			return Volume{}, validationErrorf("volume path %q is already in use", volPath)
+		}
+	}
+	if _, err := s.db.Exec(
+		`UPDATE volumes SET path = ?, size_gb = ? WHERE app_id = ? AND name = ?`,
+		volPath, sizeGB, appID, name,
+	); err != nil {
+		return Volume{}, fmt.Errorf("update volume: %w", err)
+	}
+	found.Path, found.SizeGB = volPath, sizeGB
+	return *found, nil
+}
+
 // ListVolumes returns appID's volumes ordered by name.
 func (s *Store) ListVolumes(appID int64) ([]Volume, error) {
 	rows, err := s.db.Query(

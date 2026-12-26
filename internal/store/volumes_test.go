@@ -46,6 +46,30 @@ func TestVolumeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVolumeUpdateInPlace(t *testing.T) {
+	s, appID := setupVolumeApp(t)
+	v, err := s.AddVolume(appID, "data", "/data", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.UpdateVolume(appID, "data", "/var/lib/data", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ID != v.ID || updated.Name != "data" || updated.Path != "/var/lib/data" || updated.SizeGB != 10 {
+		t.Fatalf("updated = %+v, want same id/name with new path", updated)
+	}
+	if _, err := s.UpdateVolume(appID, "missing", "/other", 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("update missing: %v, want ErrNotFound", err)
+	}
+	if _, err := s.AddVolume(appID, "other", "/other", 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateVolume(appID, "data", "/other", 10); err == nil {
+		t.Fatal("path collision accepted on update")
+	}
+}
+
 func TestVolumeNameDefaultsToLastPathSegment(t *testing.T) {
 	s, appID := setupVolumeApp(t)
 

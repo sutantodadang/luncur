@@ -8,11 +8,22 @@
   <td>{{.Name}}</td>
   <td><code>{{.Path}}</code></td>
   <td>{{.SizeGB}}GB</td>
-  <td><form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/volumes/remove">
+  <td>
+  <details class="mb-2">
+    <summary class="cursor-pointer text-xs text-mut">edit</summary>
+    <form class="mt-2 flex flex-wrap items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/volumes/update">
+      <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="name" value="{{.Name}}">
+      <input class="input w-auto flex-1" name="path" value="{{.Path}}" required>
+      <input class="input w-auto" type="number" name="size_gb" min="1" max="1000" value="{{.SizeGB}}" required>
+      <button type="submit" class="btn">save</button>
+    </form>
+  </details>
+  <form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/volumes/remove">
     <input type="hidden" name="_csrf" value="{{$.CSRF}}">
     <input type="hidden" name="name" value="{{.Name}}">
     <label class="text-xs text-mut"><input type="checkbox" name="purge" value="1"> purge data</label>
-    <button type="submit" class="btn-danger" hx-confirm="Remove volume {{.Name}}? Data is deleted only if purge is checked. This cannot be undone.">remove</button>
+    <button type="submit" class="btn-danger" hx-confirm="Remove volume {{.Name}}? This immediately redeploys the app without it; data outside the volume is lost. If purge data is checked, the PVC and all its data are permanently deleted. Back up first.">remove</button>
   </form></td>
 </tr>{{end}}
 </table>
@@ -25,6 +36,8 @@
 </form>
 <div class="cli-echo">$ <b>luncur volume add {{.App.Name}} &lt;path&gt;</b></div>
 <p class="mt-2 text-xs text-mut">apps with volumes redeploy with brief downtime; volume data is not in luncur backup</p>
+<p class="mt-1 text-xs text-mut">Mount path must match the app's actual data directory (Postgres PGDATA is usually <code>/var/lib/postgresql/data</code>). Data written outside the mounted volume lives in the container layer and is lost when the pod is recreated.</p>
+<p class="mt-1 text-xs text-mut">Reusing an existing volume name keeps its PVC. Existing local-path PVCs cannot be resized — use the same size, or back up and remove with purge before adding a different size.</p>
 </div>
 {{end}}
 
