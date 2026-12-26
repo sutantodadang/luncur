@@ -180,6 +180,13 @@ func (s *Store) LatestDeployment(appID int64) (Deployment, error) {
 	return scanDeployment(s.db.QueryRow(deploySelect+` WHERE d.app_id = ? ORDER BY d.rowid DESC LIMIT 1`, appID))
 }
 
+// LatestLiveDeployment returns an app's most recent live deployment, used
+// when the newest deployment row is failed/deploying but the previous release
+// is still running and should keep receiving opportunistic syncs.
+func (s *Store) LatestLiveDeployment(appID int64) (Deployment, error) {
+	return scanDeployment(s.db.QueryRow(deploySelect+` WHERE d.app_id = ? AND d.status = 'live' ORDER BY d.rowid DESC LIMIT 1`, appID))
+}
+
 // CountDeployments returns an app's total deploy count (history table cap
 // notwithstanding — COUNT is exact).
 func (s *Store) CountDeployments(appID int64) (int64, error) {

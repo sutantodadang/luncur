@@ -326,9 +326,11 @@ func (s *server) renderAppWithRun(p store.Project, env store.Environment, a stor
 }
 
 // syncApp re-applies an app's current state to the cluster, using the image
-// from its latest deployment. If there is no deployment, or the latest one
-// isn't live, there is nothing running to sync — that's a no-op, not an
-// error.
+// from its latest live deployment. If there is no live deployment, or the
+// latest deployment is still building/deploying, there is nothing to sync —
+// that's a no-op, not an error. A failed newest deployment still leaves the
+// previous live release running, so syncs fall back to that release instead
+// of going dark until the next redeploy.
 func (s *server) syncApp(ctx context.Context, p store.Project, env store.Environment, a store.App) error {
 	if a.Ejected {
 		return nil
@@ -341,7 +343,16 @@ func (s *server) syncApp(ctx context.Context, p store.Project, env store.Environ
 		return err
 	}
 	if d.Status != "live" {
-		return nil
+		if d.Status != "failed" {
+			return nil
+		}
+		d, err = s.st.LatestLiveDeployment(a.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	rendered, err := s.renderApp(p, env, a, d.ImageRef, true)
@@ -354,28 +365,22 @@ func (s *server) syncApp(ctx context.Context, p store.Project, env store.Environ
 	return s.applyGatewayObjects(ctx, env.Namespace, rendered.Objects)
 }
 
+// syncIfLiveErr is syncIfLive's error-returning form for explicit user
+// actions (volume mutations) that must report an apply failure instead of
+// swallowing it.
+func (s *server) syncIfLiveErr(ctx context.Context, p store.Project, env store.Environment, a store.App) error {
+	if a.Ejected || s.kube == nil {
+		return nil
+	}
+	return s.syncApp(ctx, p, env, a)
+}
+
 // syncIfLive re-applies an app's manifests if kube is configured and the
-// app's latest deployment is live. Used after env/override mutations so
+// app has a live deployment. Used after env/override mutations so
 // running apps pick up the change without requiring an explicit deploy.
 // Any error is logged, never surfaced — these are opportunistic syncs.
 func (s *server) syncIfLive(ctx context.Context, p store.Project, env store.Environment, a store.App) {
-	if a.Ejected {
-		return
-	}
-	if s.kube == nil {
-		return
-	}
-	d, err := s.st.LatestDeployment(a.ID)
-	if err != nil {
-		if !errors.Is(err, store.ErrNotFound) {
-			log.Printf("latest deployment: %v", err)
-		}
-		return
-	}
-	if d.Status != "live" {
-		return
-	}
-	if err := s.syncApp(ctx, p, env, a); err != nil {
+	if err := s.syncIfLiveErr(ctx, p, env, a); err != nil {
 		log.Printf("sync app: %v", err)
 	}
 }

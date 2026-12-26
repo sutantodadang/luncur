@@ -710,6 +710,42 @@ func (c *Client) DeleteNamespace(ctx context.Context, name string) error {
 	return nil
 }
 
+// PVCStorageBytes reads an existing PersistentVolumeClaim's requested (or
+// actual) storage in bytes. found=false means no claim exists yet or it has
+// no storage field.
+func (c *Client) PVCStorageBytes(ctx context.Context, namespace, name string) (bytes int64, found bool, err error) {
+	obj, err := c.dyn.Resource(gvrByKind["PersistentVolumeClaim"]).Namespace(namespace).Get(
+		ctx, name, metav1.GetOptions{},
+	)
+	if apierrors.IsNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("get PersistentVolumeClaim/%s: %w", name, err)
+	}
+	if obj == nil {
+		return 0, false, nil
+	}
+	for _, path := range [][]string{
+		{"spec", "resources", "requests", "storage"},
+		{"status", "capacity", "storage"},
+	} {
+		raw, ok, err := unstructured.NestedString(obj.Object, path...)
+		if err != nil {
+			return 0, false, fmt.Errorf("read PersistentVolumeClaim/%s storage: %w", name, err)
+		}
+		if !ok || raw == "" {
+			continue
+		}
+		q, err := resource.ParseQuantity(raw)
+		if err != nil {
+			return 0, false, fmt.Errorf("parse PersistentVolumeClaim/%s storage %q: %w", name, raw, err)
+		}
+		return q.Value(), true, nil
+	}
+	return 0, false, nil
+}
+
 // DeletePVC removes a single PersistentVolumeClaim (an app volume's purge
 // path). NotFound is fine — the claim may never have been applied.
 func (c *Client) DeletePVC(ctx context.Context, namespace, name string) error {

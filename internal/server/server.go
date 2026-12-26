@@ -396,6 +396,7 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/forward", s.authed(s.handleForwardApp))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleAddVolume))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleListVolumes))
+	routeEnv(mux, "PATCH /v1/projects/{project}/apps/{app}/volumes/{name}", s.authed(s.handleUpdateVolume))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/volumes/{name}", s.authed(s.handleDeleteVolume))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/domains", s.authed(s.handleAddDomain))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/domains", s.authed(s.handleListDomains))

@@ -15,6 +15,19 @@ Volumes attach a `ReadWriteOnce` PersistentVolumeClaim (K3s local-path by
 default) to a `web` or `worker` app — `cron` apps don't take volumes. The
 name defaults to the last path segment; size is 1–1000 GB.
 
+## Edit in place
+
+The Data tab has an **edit** form per volume to change its mount path or size
+without detaching it. The API equivalent is:
+
+```sh
+PATCH /v1/projects/<project>/apps/<app>/volumes/<name>  {"path":"/var/lib/postgresql/data"}
+```
+
+Changing the path keeps the same PVC and applies the Deployment once. If a
+live apply or PVC check fails, the error is returned and the volume row is
+rolled back.
+
 ## List and remove volumes
 
 ```sh
@@ -23,12 +36,22 @@ luncur volume remove myapp cache --project myproj                    # detach; P
 luncur volume remove myapp cache --project myproj --purge            # detach AND delete the PVC
 ```
 
-The app page in the web UI has a matching Volumes section (add form,
-per-row remove with a "purge data" checkbox), hidden for cron apps.
+The app page in the web UI has a matching Volumes section (add form, per-row
+edit and remove with a "purge data" checkbox), hidden for cron apps. Removing
+a volume immediately redeploys the app without the mount, so data the app
+stored outside the volume is lost even without purge.
 
 ## Constraints to know before you add one
 
 !!! warning
+    - **Mount path matters.** Use the app image's real data directory (for
+      Postgres, `PGDATA` is usually `/var/lib/postgresql/data`). Data written
+      outside the mounted volume lives in the container layer and is lost when
+      the pod is recreated.
+    - **Existing PVCs cannot be resized.** Local-path PVCs do not support
+      resize; reusing a volume name or editing a volume with a different size
+      is refused. Use the same size, or back up and remove with `--purge`
+      before adding a different size.
     - **Max 1 replica.** RWO local-path storage binds to one node/pod. Adding a
       volume to an app running more than one replica is refused (409), as is
       scaling a volumed app above 1.
