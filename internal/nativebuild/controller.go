@@ -39,7 +39,7 @@ func New(client dynamic.Interface, cfg Config) (*Controller, error) {
 	return &Controller{client: client, cfg: cfg, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}, nil
 }
 
-// One shared watch per resource and a bounded workqueue, independent of the
+// Run uses one shared watch per resource and a bounded workqueue, independent of the
 // number of running builds. The Kubernetes Job controller runs the actual work.
 func (c *Controller) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
