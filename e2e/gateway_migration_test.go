@@ -16,7 +16,9 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +84,9 @@ func TestTraefikToSeimbangK3sMigration(t *testing.T) {
 	panelHTTPHost := "panel-" + suffix + ".test"
 	panelTLSHost := "server-" + suffix + ".test"
 	rootPool, tlsSecret := migrationTestTLSSecret(t, namespace, host, panelTLSHost)
-	probe := migrationHostProbe(rootPool)
+	httpPort := migrationProbePort(t, "LUNCUR_K3S_MIGRATION_HTTP_PORT", "80")
+	httpsPort := migrationProbePort(t, "LUNCUR_K3S_MIGRATION_HTTPS_PORT", "443")
+	probe := migrationHostProbe(rootPool, httpPort, httpsPort)
 	stateDir := t.TempDir() + "/gateway-migration"
 	service := &gatewaymigration.Service{
 		Cluster: kc, Installer: migrationChartInstaller{runner: runner, kubeconfig: kubeconfig},
@@ -423,12 +427,58 @@ func migrationLuncurObjects(t *testing.T, panelHTTPHost, panelTLSHost string, ap
 	}
 }
 
-func migrationHostProbe(roots *x509.CertPool) gatewaymigration.ProbeFunc {
+// Keep the default host ports for local disposable clusters, while allowing
+// CI to map the same ServiceLB ports onto non-privileged host ports.
+func migrationProbePort(t *testing.T, env, fallback string) string {
+	t.Helper()
+	port := os.Getenv(env)
+	if port == "" {
+		port = fallback
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		t.Fatalf("invalid %s: expected TCP port 1–65535", env)
+	}
+	return port
+}
+
+func TestMigrationHostProbeMappedPorts(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.URL.Path != "/health" {
+			http.Error(w, "unexpected host or path", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+	httpsServer := httptest.NewTLSServer(handler)
+	defer httpsServer.Close()
+	_, httpPort, err := net.SplitHostPort(httpServer.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, httpsPort, err := net.SplitHostPort(httpsServer.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(httpsServer.Certificate())
+	probe := migrationHostProbe(roots, httpPort, httpsPort)
+	for _, secure := range []bool{false, true} {
+		target := gatewaymigration.ProbeTarget{Host: "example.com", Path: "/health", HTTPS: secure}
+		status, err := probe(context.Background(), "127.0.0.1", target)
+		if err != nil || status != http.StatusNoContent {
+			t.Fatalf("mapped port probe HTTPS=%v: status=%d err=%v", secure, status, err)
+		}
+	}
+}
+
+func migrationHostProbe(roots *x509.CertPool, httpPort, httpsPort string) gatewaymigration.ProbeFunc {
 	return func(ctx context.Context, _ string, target gatewaymigration.ProbeTarget) (int, error) {
-		port, scheme := "80", "http"
+		port, scheme := httpPort, "http"
 		var tlsConfig *tls.Config
 		if target.HTTPS {
-			port, scheme = "443", "https"
+			port, scheme = httpsPort, "https"
 			tlsConfig = &tls.Config{ServerName: target.Host, RootCAs: roots, MinVersion: tls.VersionTLS12}
 		}
 		transport := &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {

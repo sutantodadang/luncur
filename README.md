@@ -48,6 +48,10 @@ through a YAML editor that survives redeploys, or — when you outgrow the
 training wheels — **eject** and keep running without luncur in the loop.
 Changed your mind? **Adopt** it back. No lock-in in either direction.
 
+## Experimental Kubernetes-native operator
+
+A new opt-in runtime reconciles namespaced Application CRDs into standard Kubernetes workloads without a Luncur database. See [native operator quickstart and scope](docs/architecture/native-operator.md). Existing `luncur up` and `serve` are unchanged.
+
 ## ✨ Features
 
 | | |

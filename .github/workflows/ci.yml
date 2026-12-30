@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # Validate changes before merge; do not repeat CI on main after merge.
   pull_request:
 
 jobs:
@@ -82,21 +81,26 @@ jobs:
     env:
       KUBECONFIG: /home/runner/.kube/config
       LUNCUR_K3S_MIGRATION_TEST: "1"
+      # Hosted runners may already bind privileged HTTP/HTTPS ports. Keep
+      # the actual ServiceLB ports unchanged inside the disposable cluster.
+      LUNCUR_K3S_MIGRATION_HTTP_PORT: "18080"
+      LUNCUR_K3S_MIGRATION_HTTPS_PORT: "18443"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - uses: nolar/setup-k3d-k3s@62c9d1bd2bc843275c85d2e7dcd696edc1160eee # v1.1.0
-        env:
-          # Unauthenticated GitHub API calls share the runner IP and hit 403
-          # rate limits while the action resolves the K3s version list.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          # The action maps this input to GITHUB_TOKEN internally.
+          # Supplying env alone leaves that internal value empty.
+          github-token: ${{ github.token }}
           version: v1.32.5+k3s1
           k3d-tag: v5.9.0
           k3d-name: gateway-migration
-          k3d-args: --port 80:80@loadbalancer --port 443:443@loadbalancer
+          k3d-args: >-
+            --port 127.0.0.1:${{ env.LUNCUR_K3S_MIGRATION_HTTP_PORT }}:80@loadbalancer
+            --port 127.0.0.1:${{ env.LUNCUR_K3S_MIGRATION_HTTPS_PORT }}:443@loadbalancer
       - name: Check Helm
         run: helm version --short
       - name: Test Traefik to Seimbang migration, panel routing, and rollback

@@ -1,0 +1,248 @@
+// Package native implements the database-free, declarative Luncur operator.
+// Kubernetes is the source of truth; no server/store dependencies are used.
+package native
+
+import (
+	"fmt"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
+)
+
+const (
+	Group        = "luncur.dev"
+	Version      = "v1alpha1"
+	Kind         = "Application"
+	APIVersion   = Group + "/" + Version
+	manager      = "luncur-native"
+	uidLabel     = Group + "/application-uid"
+	managedLabel = "app.kubernetes.io/managed-by"
+)
+
+var (
+	ApplicationGVR = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "applications"}
+	deploymentGVR  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	serviceGVR     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
+	hpaGVR         = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
+	routeGVR       = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+)
+
+type Scaling struct {
+	MinReplicas int32 `json:"minReplicas"`
+	MaxReplicas int32 `json:"maxReplicas"`
+	TargetCPU   int32 `json:"targetCPU"`
+}
+
+type Route struct {
+	GatewayName      string   `json:"gatewayName"`
+	GatewayNamespace string   `json:"gatewayNamespace,omitempty"`
+	Hostnames        []string `json:"hostnames"`
+}
+
+type Resources struct {
+	Requests map[string]string `json:"requests,omitempty"`
+	Limits   map[string]string `json:"limits,omitempty"`
+}
+
+type Spec struct {
+	Image            string    `json:"image"`
+	Kind             string    `json:"kind,omitempty"`
+	Port             int32     `json:"port,omitempty"`
+	Replicas         *int32    `json:"replicas,omitempty"`
+	Resources        Resources `json:"resources,omitempty"`
+	Scaling          *Scaling  `json:"scaling,omitempty"`
+	Route            *Route    `json:"route,omitempty"`
+	ConfigMapRefs    []string  `json:"configMapRefs,omitempty"`
+	SecretRefs       []string  `json:"secretRefs,omitempty"`
+	ImagePullSecrets []string  `json:"imagePullSecrets,omitempty"`
+}
+
+func (s Spec) replicas() int64 {
+	if s.Replicas == nil {
+		return 1
+	}
+	return int64(*s.Replicas)
+}
+
+func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
+	var s Spec
+	data, found, err := unstructured.NestedMap(app.Object, "spec")
+	if err != nil || !found {
+		return s, fmt.Errorf("spec is required")
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(data, &s); err != nil {
+		return s, fmt.Errorf("invalid application spec: %w", err)
+	}
+	if len(validation.IsDNS1035Label(app.GetName())) != 0 || len(app.GetName()) > 55 {
+		return s, fmt.Errorf("application name must be a DNS label starting with a letter and at most 55 characters")
+	}
+	if app.GetUID() == "" || app.GetNamespace() == "" {
+		return s, fmt.Errorf("application must be persisted in a namespace")
+	}
+	if s.Kind == "" {
+		s.Kind = "web"
+	}
+	if s.Kind != "web" && s.Kind != "worker" {
+		return s, fmt.Errorf("kind must be web or worker")
+	}
+	if strings.TrimSpace(s.Image) == "" || len(s.Image) > 512 || strings.ContainsAny(s.Image, " \t\n\r") {
+		return s, fmt.Errorf("a valid container image is required")
+	}
+	if s.Kind == "web" && (s.Port < 1 || s.Port > 65535) {
+		return s, fmt.Errorf("web applications require port 1–65535")
+	}
+	if s.Kind == "worker" && (s.Port != 0 || s.Route != nil) {
+		return s, fmt.Errorf("worker applications cannot specify a port or route")
+	}
+	if s.replicas() < 0 || s.replicas() > 1000 {
+		return s, fmt.Errorf("replicas must be between 0 and 1000")
+	}
+	if s.Resources.Requests == nil {
+		s.Resources.Requests = map[string]string{}
+	}
+	if s.Resources.Requests["cpu"] == "" {
+		s.Resources.Requests["cpu"] = "100m"
+	}
+	if s.Resources.Requests["memory"] == "" {
+		s.Resources.Requests["memory"] = "128Mi"
+	}
+	for _, values := range []map[string]string{s.Resources.Requests, s.Resources.Limits} {
+		for k, v := range values {
+			if k != "cpu" && k != "memory" {
+				return s, fmt.Errorf("only cpu and memory resource quantities are supported")
+			}
+			q, err := resource.ParseQuantity(v)
+			if err != nil || q.Sign() <= 0 {
+				return s, fmt.Errorf("invalid %s resource quantity", k)
+			}
+			values[k] = q.String()
+		}
+	}
+	for k, v := range s.Resources.Limits {
+		limit, _ := resource.ParseQuantity(v)
+		request, _ := resource.ParseQuantity(s.Resources.Requests[k])
+		if limit.Cmp(request) < 0 {
+			return s, fmt.Errorf("%s limit cannot be below request", k)
+		}
+	}
+	if sc := s.Scaling; sc != nil && (sc.MinReplicas < 1 || sc.MaxReplicas < sc.MinReplicas || sc.MaxReplicas > 1000 || sc.TargetCPU < 1 || sc.TargetCPU > 100) {
+		return s, fmt.Errorf("invalid scaling bounds or CPU target")
+	}
+	for _, refs := range [][]string{s.ConfigMapRefs, s.SecretRefs, s.ImagePullSecrets} {
+		if len(refs) > 32 {
+			return s, fmt.Errorf("at most 32 references of each kind are supported")
+		}
+		for _, name := range refs {
+			if len(validation.IsDNS1123Subdomain(name)) != 0 {
+				return s, fmt.Errorf("invalid configuration reference")
+			}
+		}
+	}
+	if r := s.Route; r != nil {
+		if !routes {
+			return s, fmt.Errorf("routing is disabled; enable Gateway API support on the operator")
+		}
+		if len(validation.IsDNS1123Subdomain(r.GatewayName)) != 0 || (r.GatewayNamespace != "" && len(validation.IsDNS1123Label(r.GatewayNamespace)) != 0) || len(r.Hostnames) == 0 || len(r.Hostnames) > 16 {
+			return s, fmt.Errorf("route needs a valid Gateway reference and 1–16 hostnames")
+		}
+		for _, host := range r.Hostnames {
+			if len(validation.IsDNS1123Subdomain(host)) != 0 {
+				return s, fmt.Errorf("invalid route hostname")
+			}
+		}
+	}
+	return s, nil
+}
+
+// Every child has an immutable UID selector and controller reference. Names
+// never overlap existing Luncur objects unless they intentionally use our
+// prefix, in which case the reconciler refuses to adopt them.
+func childName(app *unstructured.Unstructured) string { return "native-" + app.GetName() }
+
+func child(app *unstructured.Unstructured, apiVersion, kind string, spec map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]any{"name": childName(app), "namespace": app.GetNamespace(),
+			"labels":          map[string]any{managedLabel: manager, uidLabel: string(app.GetUID())},
+			"ownerReferences": []any{map[string]any{"apiVersion": APIVersion, "kind": Kind, "name": app.GetName(), "uid": string(app.GetUID()), "controller": true}},
+		}, "spec": spec,
+	}}
+}
+
+func ownedBy(obj, app *unstructured.Unstructured) bool {
+	ref := metav1.GetControllerOf(obj)
+	return ref != nil && ref.APIVersion == APIVersion && ref.Kind == Kind && ref.Name == app.GetName() && ref.UID == app.GetUID()
+}
+
+func labels(app *unstructured.Unstructured) map[string]any {
+	return map[string]any{uidLabel: string(app.GetUID()), managedLabel: manager}
+}
+
+func stringsMap(m map[string]string) map[string]any {
+	out := map[string]any{}
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	res := map[string]any{"requests": stringsMap(s.Resources.Requests)}
+	if len(s.Resources.Limits) > 0 {
+		res["limits"] = stringsMap(s.Resources.Limits)
+	}
+	container := map[string]any{"name": "app", "image": s.Image, "resources": res, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}}
+	if s.Kind == "web" {
+		container["ports"] = []any{map[string]any{"name": "http", "containerPort": int64(s.Port)}}
+		container["readinessProbe"] = map[string]any{"tcpSocket": map[string]any{"port": "http"}, "periodSeconds": int64(5), "failureThreshold": int64(3)}
+	}
+	var env []any
+	for _, name := range s.ConfigMapRefs {
+		env = append(env, map[string]any{"configMapRef": map[string]any{"name": name}})
+	}
+	for _, name := range s.SecretRefs {
+		env = append(env, map[string]any{"secretRef": map[string]any{"name": name}})
+	}
+	if len(env) > 0 {
+		container["envFrom"] = env
+	}
+	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}, "containers": []any{container}}
+	if len(s.ImagePullSecrets) > 0 {
+		refs := []any{}
+		for _, name := range s.ImagePullSecrets {
+			refs = append(refs, map[string]any{"name": name})
+		}
+		pod["imagePullSecrets"] = refs
+	}
+	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": map[string]any{"labels": labels(app)}, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
+	if s.Scaling == nil {
+		spec["replicas"] = s.replicas()
+	}
+	return child(app, "apps/v1", "Deployment", spec)
+}
+
+func renderService(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	return child(app, "v1", "Service", map[string]any{"type": "ClusterIP", "selector": labels(app), "ports": []any{map[string]any{"name": "http", "port": int64(s.Port), "targetPort": "http", "protocol": "TCP"}}})
+}
+
+func renderHPA(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	sc := s.Scaling
+	return child(app, "autoscaling/v2", "HorizontalPodAutoscaler", map[string]any{"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": childName(app)}, "minReplicas": int64(sc.MinReplicas), "maxReplicas": int64(sc.MaxReplicas), "metrics": []any{map[string]any{"type": "Resource", "resource": map[string]any{"name": "cpu", "target": map[string]any{"type": "Utilization", "averageUtilization": int64(sc.TargetCPU)}}}}})
+}
+
+func renderRoute(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	parent := map[string]any{"name": s.Route.GatewayName, "group": "gateway.networking.k8s.io", "kind": "Gateway"}
+	if s.Route.GatewayNamespace != "" {
+		parent["namespace"] = s.Route.GatewayNamespace
+	}
+	hosts := []any{}
+	for _, host := range s.Route.Hostnames {
+		hosts = append(hosts, host)
+	}
+	return child(app, "gateway.networking.k8s.io/v1", "HTTPRoute", map[string]any{"parentRefs": []any{parent}, "hostnames": hosts, "rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": childName(app), "port": int64(s.Port), "weight": int64(1)}}}}})
+}

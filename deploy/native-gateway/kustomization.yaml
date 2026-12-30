@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../native
+patches:
+  - target:
+      kind: Deployment
+      name: luncur-native
+      namespace: luncur-native-system
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --gateway
+  - target:
+      kind: Role
+      name: luncur-native
+      namespace: luncur-apps
+    patch: |-
+      - op: add
+        path: /rules/-
+        value:
+          apiGroups: [gateway.networking.k8s.io]
+          resources: [httproutes]
+          verbs: [get, list, watch, create, patch, delete]
