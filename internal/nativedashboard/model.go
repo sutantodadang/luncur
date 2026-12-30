@@ -46,7 +46,7 @@ type projected struct {
 
 func (p *projected) DeepCopyObject() runtime.Object {
 	copy := *p
-	copy.ObjectMeta = *p.ObjectMeta.DeepCopy()
+	copy.ObjectMeta = *p.DeepCopy()
 	return &copy
 }
 
