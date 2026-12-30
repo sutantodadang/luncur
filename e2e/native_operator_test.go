@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,22 +42,24 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	crds := client.Resource(schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"})
-	raw, err := os.ReadFile(filepath.Join("..", "deploy", "native", "application-crd.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var crd unstructured.Unstructured
-	if err = yaml.Unmarshal(raw, &crd.Object); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = crds.Create(ctx, &crd, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		t.Fatal(err)
-	} else if err == nil {
-		t.Cleanup(func() {
-			cleanup, c := context.WithTimeout(context.Background(), 30*time.Second)
-			defer c()
-			_ = crds.Delete(cleanup, crd.GetName(), metav1.DeleteOptions{})
-		})
+	for _, file := range []string{"application-crd.yaml", "release-crd.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "deploy", "native", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var crd unstructured.Unstructured
+		if err = yaml.Unmarshal(raw, &crd.Object); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = crds.Create(ctx, &crd, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatal(err)
+		} else if err == nil {
+			t.Cleanup(func() {
+				cleanup, c := context.WithTimeout(context.Background(), 30*time.Second)
+				defer c()
+				_ = crds.Delete(cleanup, crd.GetName(), metav1.DeleteOptions{})
+			})
+		}
 	}
 	namespaces := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "namespaces"})
 	ns := "native-e2e-" + string(uuid.NewUUID())[:8]
@@ -69,9 +72,11 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 		_ = namespaces.Delete(cleanup, ns, metav1.DeleteOptions{})
 	})
 	apps := client.Resource(native.ApplicationGVR).Namespace(ns)
+	releases := client.Resource(native.ReleaseGVR).Namespace(ns)
 	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		_, e := apps.List(ctx, metav1.ListOptions{})
-		return e == nil, nil
+		_, appErr := apps.List(ctx, metav1.ListOptions{})
+		_, releaseErr := releases.List(ctx, metav1.ListOptions{})
+		return appErr == nil && releaseErr == nil, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -168,4 +173,110 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 			t.Fatal("operator retained conflicting create-time field ownership")
 		}
 	}
+	exerciseNativeReleases(t, ctx, client, ns, apps, releases, deployments)
+}
+
+// Keep these Applications scaled to zero: exercise actual CRD admission,
+// immutable digests, SSA promotion/rollback and watch-driven deletion without
+// relying on a new external image pull or altering the running web fixture.
+func exerciseNativeReleases(t *testing.T, ctx context.Context, client dynamic.Interface, ns string, apps, releases, deployments dynamic.ResourceInterface) {
+	t.Helper()
+	image := func(hex string) string { return "registry.example.com/demo@sha256:" + strings.Repeat(hex, 64) }
+	makeRelease := func(name, img string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": native.APIVersion, "kind": native.ReleaseKind,
+			"metadata": map[string]any{"namespace": ns, "name": name},
+			"spec":     map[string]any{"image": img},
+		}}
+	}
+	if _, err := releases.Create(ctx, makeRelease("bad-tag", "demo:latest"), metav1.CreateOptions{}); !apierrors.IsInvalid(err) {
+		t.Fatalf("expected mutable tag rejected, got %v", err)
+	}
+	a, err := releases.Create(ctx, makeRelease("version-a", image("a")), metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := releases.Create(ctx, makeRelease("version-b", image("b")), metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := b.DeepCopy()
+	_ = unstructured.SetNestedField(modified.Object, image("c"), "spec", "image")
+	if _, err = releases.Update(ctx, modified, metav1.UpdateOptions{}); !apierrors.IsInvalid(err) {
+		t.Fatalf("expected immutable Release rejected, got %v", err)
+	}
+	ref := func(r *unstructured.Unstructured) map[string]any {
+		return map[string]any{"name": r.GetName(), "uid": string(r.GetUID())}
+	}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": native.APIVersion, "kind": native.Kind,
+		"metadata": map[string]any{"namespace": ns, "name": "release-demo"},
+		"spec":     map[string]any{"kind": "worker", "replicas": int64(0), "releaseRef": ref(a)},
+	}}
+	invalid := app.DeepCopy()
+	_ = unstructured.SetNestedField(invalid.Object, image("a"), "spec", "image")
+	if _, err = apps.Create(ctx, invalid, metav1.CreateOptions{}); !apierrors.IsInvalid(err) {
+		t.Fatalf("expected exactly-one validation, got %v", err)
+	}
+	if _, err = apps.Create(ctx, app, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	await := func(phase, reason, resolved string, releaseUID types.UID) {
+		t.Helper()
+		limit, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		if err := wait.PollUntilContextCancel(limit, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+			obj, err := apps.Get(ctx, "release-demo", metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			gotPhase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+			gotImage, _, _ := unstructured.NestedString(obj.Object, "status", "resolvedImage")
+			gotUID, _, _ := unstructured.NestedString(obj.Object, "status", "releaseRef", "uid")
+			generation, _, _ := unstructured.NestedInt64(obj.Object, "status", "observedGeneration")
+			conditions, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+			return gotPhase == phase && gotImage == resolved && gotUID == string(releaseUID) &&
+				generation == obj.GetGeneration() && len(conditions) == 1 &&
+				conditions[0].(map[string]any)["reason"] == reason, nil
+		}); err != nil {
+			t.Fatalf("waiting for release phase %s/%s: %v", phase, reason, err)
+		}
+	}
+	assertImage := func(want string) {
+		t.Helper()
+		dep, err := deployments.Get(ctx, "native-release-demo", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
+		actualReplicas, _, _ := unstructured.NestedInt64(dep.Object, "spec", "replicas")
+		if containers[0].(map[string]any)["image"] != want || actualReplicas != 0 {
+			t.Fatalf("deployment image/replica count differs from suspended release %s", want)
+		}
+	}
+	promote := func(r *unstructured.Unstructured) {
+		t.Helper()
+		ref, err := native.PromoteRelease(ctx, client, ns, "release-demo", r.GetName())
+		if err != nil || ref.UID != r.GetUID() {
+			t.Fatalf("promotion failed: ref=%+v err=%v", ref, err)
+		}
+	}
+	await("Suspended", "ScaledToZero", image("a"), a.GetUID())
+	assertImage(image("a"))
+	promote(b)
+	await("Suspended", "ScaledToZero", image("b"), b.GetUID())
+	assertImage(image("b"))
+	if err = releases.Delete(ctx, b.GetName(), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	await("Failed", "ReleaseNotFound", "", "")
+	assertImage(image("b"))
+	if _, err = releases.Create(ctx, makeRelease(b.GetName(), image("c")), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	await("Failed", "ReleaseUIDMismatch", "", "")
+	assertImage(image("b"))
+	promote(a)
+	await("Suspended", "ScaledToZero", image("a"), a.GetUID())
+	assertImage(image("a"))
 }

@@ -26,6 +26,7 @@ const (
 
 var (
 	ApplicationGVR = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "applications"}
+	ReleaseGVR     = schema.GroupVersionResource{Group: Group, Version: Version, Resource: "releases"}
 	deploymentGVR  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	serviceGVR     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	hpaGVR         = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
@@ -50,16 +51,17 @@ type Resources struct {
 }
 
 type Spec struct {
-	Image            string    `json:"image"`
-	Kind             string    `json:"kind,omitempty"`
-	Port             int32     `json:"port,omitempty"`
-	Replicas         *int32    `json:"replicas,omitempty"`
-	Resources        Resources `json:"resources,omitempty"`
-	Scaling          *Scaling  `json:"scaling,omitempty"`
-	Route            *Route    `json:"route,omitempty"`
-	ConfigMapRefs    []string  `json:"configMapRefs,omitempty"`
-	SecretRefs       []string  `json:"secretRefs,omitempty"`
-	ImagePullSecrets []string  `json:"imagePullSecrets,omitempty"`
+	Image            string      `json:"image,omitempty"`
+	ReleaseRef       *ReleaseRef `json:"releaseRef,omitempty"`
+	Kind             string      `json:"kind,omitempty"`
+	Port             int32       `json:"port,omitempty"`
+	Replicas         *int32      `json:"replicas,omitempty"`
+	Resources        Resources   `json:"resources,omitempty"`
+	Scaling          *Scaling    `json:"scaling,omitempty"`
+	Route            *Route      `json:"route,omitempty"`
+	ConfigMapRefs    []string    `json:"configMapRefs,omitempty"`
+	SecretRefs       []string    `json:"secretRefs,omitempty"`
+	ImagePullSecrets []string    `json:"imagePullSecrets,omitempty"`
 }
 
 func (s Spec) replicas() int64 {
@@ -90,8 +92,17 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	if s.Kind != "web" && s.Kind != "worker" {
 		return s, fmt.Errorf("kind must be web or worker")
 	}
-	if strings.TrimSpace(s.Image) == "" || len(s.Image) > 512 || strings.ContainsAny(s.Image, " \t\n\r") {
+	// A release is an immutable, UID-pinned reference in the same namespace.
+	// Direct images remain supported for existing Applications.
+	_, hasImage := data["image"]
+	if hasImage == (s.ReleaseRef != nil) {
+		return s, fmt.Errorf("exactly one of image or releaseRef is required")
+	}
+	if hasImage && (strings.TrimSpace(s.Image) == "" || len(s.Image) > 512 || strings.ContainsAny(s.Image, " \t\n\r")) {
 		return s, fmt.Errorf("a valid container image is required")
+	}
+	if s.ReleaseRef != nil && !s.ReleaseRef.valid() {
+		return s, fmt.Errorf("releaseRef requires a valid name and UID")
 	}
 	if s.Kind == "web" && (s.Port < 1 || s.Port > 65535) {
 		return s, fmt.Errorf("web applications require port 1–65535")

@@ -1,6 +1,6 @@
 # Native operator (experimental)
 
-The native operator is an **opt-in greenfield runtime**, not a migration or replacement for `luncur up` / `luncur serve`. It requires an existing Kubernetes cluster (including K3s) and has no Luncur SQLite, PostgreSQL, Redis, local data directory, registry or message broker requirement. The Kubernetes API persists application desired state and the most recent status only. Deployment, Service and HPA are native resources; Gateway API integration is optional. The default mode remains unchanged.
+The native operator is an **opt-in greenfield runtime**, not a migration or replacement for `luncur up` / `luncur serve`. It requires an existing Kubernetes cluster (including K3s) and has no Luncur SQLite, PostgreSQL, Redis, local data directory, registry or message broker requirement. The Kubernetes API persists application desired state, the most recent status and a bounded set of immutable release references. Deployment, Service and HPA are native resources; Gateway API integration is optional. The default mode remains unchanged.
 
 ## Try on a disposable cluster
 
@@ -41,9 +41,59 @@ route:
 
 The route config belongs under `spec`. The controller reports progress until the route reports Accepted and ResolvedRefs for the current generation. This is not external HTTP reachability or a certificate probe. Remove all application routes before disabling Gateway mode. Restrict allowed hostnames and namespace attachment on your gateway/admission configuration; only trusted users should create routes.
 
+## Immutable releases and promotion
+
+Update existing experimental installations by applying the updated native Kustomize manifests **before** starting a new operator image. Both the Application and Release CRDs and the updated read-only Release RBAC are required. Existing direct-image Applications still work without changes.
+
+A Release is a namespace-local, immutable **image version**, not a deployed workload or a complete environment snapshot. Each Release must contain an OCI image pinned by its lowercase SHA-256 digest. Builds, images, SBOMs, provenance and other large files live in your registry or object storage, not in etcd. Publish your actual image digest from CI or a registry; the following is an illustrative manifest (replace the example digest and registry with real values):
+
+```yaml
+apiVersion: luncur.dev/v1alpha1
+kind: Release
+metadata:
+  name: hello-v1
+  namespace: luncur-apps
+spec:
+  image: registry.example.com/team/hello@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  sourceRevision: deadbeef
+```
+
+Create it with `kubectl create -f release.yaml` or have your CI/GitOps tooling create a uniquely named Release per image. `spec` cannot be updated; publish a new Release for the next version. Optionally include up to 16 `artifacts` that specify a `kind` (sbom, provenance, signature, attestation, logs or artifact), a credential-free `uri` (HTTPS, S3 or OCI) and the 64-character lowercase hex `sha256` checksum. The operator validates references but does **not** download, verify signatures, or claim that artifacts exist. Manage verification/admission, retention and registry credentials independently. Never embed secrets or signed URLs in Release objects.
+
+To switch an existing Application atomically, using the same Kubernetes identity and context as kubectl:
+
+```sh
+luncur native-release promote hello hello-v1 -n luncur-apps
+kubectl -n luncur-apps get lapp hello -w
+kubectl -n luncur-apps get lrel
+# Roll back the image by selecting an older retained Release:
+luncur native-release promote hello hello-v0 -n luncur-apps
+```
+
+The command removes `spec.image` and sets `spec.releaseRef: {name, uid}` in one resourceVersion-guarded patch. Exactly one image source is allowed. Alternatively set the reference declaratively in GitOps and remove the direct image field; fetch the Release UID from your target cluster first. Do not use imperative promotion on an Application whose desired state is managed by GitOps unless that source is also updated. A Release is an explicit reference, not an automatically deployed build. Different Applications in the same namespace may select the same Release. Kubernetes RBAC governs who may create Releases and who may promote Applications. The operator can only read Releases and update the Application's status, not publish or delete Releases.
+
+The UID pin prevents silently switching to another image if an old Release is deleted and recreated with the same name. If reconciliation cannot resolve the reference because it is missing, terminating or mismatched, it reports Failed without changing existing child resources. A valid replacement requires an explicit promotion. Status `resolvedImage` and `releaseRef` describe the **current resolved desired image**, not proof that all Pods are running it; use phase and observedGeneration for rollout progress. Changing only the reference to another Release with an identical digest does not restart Pods unnecessarily. Rollback selects the older image, not earlier Secret contents, route settings, data or volumes. A missing registry blob cannot be restored from a Release record alone.
+
+### Archive old releases outside etcd
+
+The sample install sets a ResourceQuota of 200 Release objects in `luncur-apps`; tune the quota and retention per namespace. No Release is created automatically per reconcile, no append-only history is written to application status, and no database or object store is required at runtime. Keep referenced and rollback-candidate Releases; export older records before deleting unreferenced CRDs. The export command streams a bounded, versioned JSON record to stdout, excluding arbitrary annotations, managedFields and labels. It does not fetch Secrets, log data or artifact blobs.
+
+For example, using an existing authenticated S3 client and a unique cluster ID:
+
+```sh
+set -e
+record=$(mktemp)
+trap 'rm -f "$record"' EXIT
+luncur native-release export hello-v0 -n luncur-apps --cluster-id prod-east > "$record"
+uid=$(jq -r .uid "$record")
+aws s3 cp "$record" "s3://my-release-archive/prod-east/luncur-apps/$uid.json"
+```
+
+The external client supplies its own credentials (e.g. workload identity or SSO), encryption, retention and upload verification. The record can also be ingested into a SQL/search index if required. Before deleting a Release, verify the archived record and that no Application references its UID; deleting one is not automatic and does not delete the OCI image or external artifacts. If a Release needs to be restored, create a new Release from the archived `spec` and explicitly promote its new UID. An archive upload failure cannot block application reconciliation. This is an operator-driven archive/export workflow, not automatic backup, a durable queue, or a compliance audit guarantee.
+
 ## State, availability and isolation
 
-* Namespaced `Application` CRD: desired state, current observed generation, phase, current replica counts, a single bounded Ready condition. Native ReplicaSet retention is bounded to five old revisions. No append-only events, logs, file blobs or user tables in etcd.
+* Namespaced `Application` CRD: desired state, current observed generation, phase, current replica counts, a single bounded Ready condition. Native ReplicaSet retention is bounded to five old revisions. A bounded set of immutable Release resources references external content; no append-only events, logs, file blobs or user tables in etcd.
 * One controller per workload namespace, a separate operator namespace, two replicas with a coordination Lease, unique process identity, bounded workers, startup cache sync timeout and per-reconcile timeout. Shared watches filter managed workload objects and suppress status-only edits to the Application. Actual writes check owner UID and resource version; same-name unowned resources are never adopted or removed. Server-side apply doesn't force third-party field ownership. An unchanged desired hash plus live desired-field match skips unnecessary writes; deleted children and drift trigger reconcile or rate-limited retry. The work queue is only a derived cache: restarting reads the API again.
 * The manifest runs restricted workloads with service-account token automount disabled; the operator has no Secret read or cluster-admin permission. Keep the system namespace separate from tenants. Application authors are trusted to deploy code and therefore to access Secret/ConfigMap references in their own workload namespace; use separate namespaces for distinct trust boundaries. Use Kubernetes RBAC, quotas and network/admission policies per namespace. Do not bind untrusted users to the operator role. Configure Kubernetes Secret encryption at rest and protect etcd snapshots.
 * The install includes a **controller failover mechanism**, not a guarantee of highly available Kubernetes, Gateway, stateful apps or storage. Deploy on an HA Kubernetes cluster (e.g. K3s with three server nodes), with independent worker nodes and reachable external services to survive a node failure. Set a unique Lease name/role and separate RoleBinding for each additional watched namespace. No built-in proxy is running in the native mode: application traffic never passes through the controller.
@@ -56,7 +106,8 @@ The route config belongs under `spec`. The controller reports progress until the
 | Current stdout/stderr | Kubernetes/container runtime | `kubectl logs` |
 | Long-term logs | Existing log backend such as Loki or S3-compatible storage | Optional collector, not etcd |
 | Security audit | API server audit policy + remote backend / archive | Optional cluster-admin setup |
-| Large files/images/build artifacts | Object storage / OCI registry | Refer to external storage, no blobs in CRD |
+| Large files/images/build artifacts | Object storage / OCI registry | Digest-pinned Release and bounded artifact references, no blobs in CRD |
+| Release archive | External object storage / SQL or search index | Explicit JSON export, no synchronous upload in reconciliation |
 | Searchable audit/reporting indexes | External SQL/search backend if required | Not mandatory; not implemented as a built-in query service |
 
 Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutantodadang/luncur/blob/main/deploy/native/observability/audit-policy.yaml) as an **example** of metadata-only audit policy for Luncur namespaces. Review/merge with existing cluster policy; do not overwrite broader audit obligations. Set kube-apiserver `--audit-policy-file` and `--audit-log-path=/var/log/kubernetes/audit/audit.log` (or configure its audit webhook). With K3s these are API-server args managed by the cluster administrator. No user passwords, secret data or request bodies are logged by this example. Native Kubernetes authentication and authorization supply the actor identity; this mode has no separate login database.
@@ -65,4 +116,4 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 
 ## Deliberate scope of the first native runtime
 
-This is not feature parity with the existing dashboard/CLI/server. The first usable slice is prebuilt-image web/worker applications, native rolling updates/scaling, optional routes, status and restart-safe reconciliation. `kubectl` is the authenticated client; no new open HTTP endpoint is exposed. The existing UI and API continue using the legacy path. Future slices need a declarative Release/Build pipeline, authenticated SSE dashboard using Kubernetes authorization, organization/approval policy, stateful add-ons, migrations and performance/failover measurements. Do not advertise this as an enterprise SLA or move existing production apps without a tested migration plan. Argo/GitOps tools can operate these CRDs via the Kubernetes API today.
+This is not feature parity with the existing dashboard/CLI/server. The current slices are prebuilt-image web/worker applications, immutable image Releases with explicit promotion/rollback and archival export, native rolling updates/scaling, optional routes, status and restart-safe reconciliation. `kubectl` is the authenticated client; no new open HTTP endpoint is exposed. The existing UI and API continue using the legacy path. Future slices need a declarative Build pipeline, authenticated SSE dashboard using Kubernetes authorization, organization/approval policy, stateful add-ons, migrations and performance/failover measurements. Do not advertise this as an enterprise SLA or move existing production apps without a tested migration plan. Argo/GitOps tools can operate these CRDs via the Kubernetes API today.

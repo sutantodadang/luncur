@@ -22,7 +22,7 @@ func testApp() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": APIVersion, "kind": Kind, "metadata": map[string]any{"name": "demo", "namespace": "test-apps", "uid": "app-uid", "generation": int64(1)}, "spec": map[string]any{"image": "nginxinc/nginx-unprivileged:1.28-alpine", "port": int64(8080), "replicas": int64(2)}}}
 }
 func testClient(objects ...runtime.Object) *fake.FakeDynamicClient {
-	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", routeGVR: "HTTPRouteList"}, objects...)
+	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", routeGVR: "HTTPRouteList"}, objects...)
 }
 func testController(t *testing.T, client *fake.FakeDynamicClient, routes bool) *Controller {
 	t.Helper()

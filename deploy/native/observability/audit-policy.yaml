@@ -9,7 +9,7 @@ rules:
   - level: Metadata
     resources:
       - group: luncur.dev
-        resources: [applications]
+        resources: [applications, releases]
     # Include reads and denied requests for auditing; status churn is excluded.
   - level: None
     resources:
