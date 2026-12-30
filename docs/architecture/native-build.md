@@ -48,7 +48,7 @@ Use `--registry-secret=` only for an intentionally anonymous authenticated-by-ot
 
 ## Build and publish
 
-Edit [the example Build](../../deploy/native-build/examples/build.yaml) to use your actual Git URL, full commit SHA, and repository suffix. Then:
+Edit the example Build at `deploy/native-build/examples/build.yaml` to use your actual Git URL, full commit SHA, and repository suffix. Then:
 
 ```sh
 kubectl apply -f deploy/native-build/examples/build.yaml

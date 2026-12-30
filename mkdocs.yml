@@ -45,7 +45,9 @@ nav:
       - Uptime & status pages: guides/status-pages.md
       - Template gallery: guides/templates.md
       - Cost & right-sizing: guides/insights.md
-  - Native operator (experimental): architecture/native-operator.md
+  - Native runtime (experimental):
+      - Operator: architecture/native-operator.md
+      - Build pipeline: architecture/native-build.md
   - AI assistant: ai/assistant.md
   - Machine learning:
       - GPU cloud: ml/gpu-cloud.md
