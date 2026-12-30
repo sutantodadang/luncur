@@ -68,10 +68,18 @@ jobs:
           go-version-file: go.mod
       - name: Create kind cluster
         uses: helm/kind-action@v1
+      - name: Build native builder and load restricted Job fixture
+        run: |
+          bash build/native-builder/test-entrypoint.sh
+          docker build -t luncur-native-builder:ci build/native-builder
+          docker run --rm --entrypoint buildctl luncur-native-builder:ci --version
+          docker build -t luncur-native-builder:e2e e2e/fixtures/native-builder
+          kind load docker-image luncur-native-builder:e2e --name "$(kind get clusters)"
       - name: E2E
         run: go test -tags e2e ./e2e -v -timeout 10m
         env:
           KUBECONFIG: /home/runner/.kube/config
+          LUNCUR_NATIVE_BUILD_TEST_IMAGE: luncur-native-builder:e2e
 
   gateway-migration-e2e:
     name: Gateway migration (K3s)
