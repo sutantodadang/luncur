@@ -249,10 +249,15 @@ func (s *server) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) renderPage(w http.ResponseWriter, r *http.Request, page string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if m, ok := data.(map[string]any); ok {
+		m["PagePath"] = r.URL.Path
 		if u, ok := m["User"].(store.User); ok {
 			tree, err := s.uiTreeData(u, r.URL.Path)
 			if err != nil {
 				log.Printf("ui tree: %v", err)
+				if uiLiveRequest(r) {
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
+				}
 			} else {
 				m["Tree"] = tree
 			}
@@ -262,6 +267,10 @@ func (s *server) renderPage(w http.ResponseWriter, r *http.Request, page string,
 		if _, set := m["AIEnabled"]; !set {
 			m["AIEnabled"] = s.aiConfigured()
 		}
+	}
+	if uiLiveRequest(r) {
+		s.renderUILive(w, page, data)
+		return
 	}
 	if err := s.tmpl.ExecuteTemplate(w, page, data); err != nil {
 		log.Printf("render %s: %v", page, err)

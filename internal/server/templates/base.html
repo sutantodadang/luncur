@@ -7,7 +7,9 @@
 <title>luncur</title>
 <script>document.documentElement.dataset.theme = localStorage.getItem("luncur-theme") || "dark";</script>
 <link rel="stylesheet" href="/ui/static/app.css?v={{v}}">
+<link rel="stylesheet" href="/ui/static/responsive.css?v={{v}}">
 <script src="/ui/static/htmx.min.js?v={{v}}" defer></script>
+<script src="/ui/static/dashboard.js?v={{v}}" defer></script>
 </head>
 <body hx-boost="true" class="bg-bg text-ink min-h-screen antialiased font-sans">
 <div id="hx-bar"></div>
@@ -15,26 +17,15 @@
 {{end}}
 
 {{define "nav"}}
-<aside class="flex w-full flex-col gap-1 border-b border-line bg-side p-4 md:w-56 md:border-b-0 md:border-r">
+<aside id="workspace-nav" class="flex w-full flex-col gap-1 border-b border-line bg-side p-4 md:w-56 md:border-b-0 md:border-r">
   <div class="mb-4 flex items-baseline justify-between gap-2">
     <a href="/ui/" class="text-lg font-semibold text-inkhi">luncur<span class="text-signal">_</span></a>
     <span class="font-mono text-[11px] text-mut" title="luncur version">{{version}}</span>
+    <button type="button" class="btn-ghost mobile-nav-toggle" aria-expanded="false" aria-controls="workspace-menu">Menu</button>
   </div>
+  <div id="workspace-menu" class="workspace-menu">
   <p class="seclabel mb-1 px-3">Workspace</p>
-  <div class="tree mb-2 flex flex-col gap-0.5 overflow-y-auto">
-    {{range .Tree}}
-    <details class="tree-project"{{if .Open}} open{{end}}>
-      <summary class="tree-row"><a href="{{.URL}}" class="tree-link">{{.Name}}/</a></summary>
-      {{range .Envs}}
-      <div class="tree-row tree-indent-1"><a href="{{.URL}}" class="tree-link">{{.Name}}{{if .Preview}} <span class="tree-badge">preview</span>{{end}}/</a></div>
-      {{range .Apps}}
-      <a href="{{.URL}}" class="tree-row tree-indent-2 tree-app{{if .Active}} active{{end}}"><span class="tree-dot {{.DotClass}}"></span>{{.Name}}</a>
-      {{end}}
-      {{if .MoreCount}}<a href="{{.MoreURL}}" class="tree-row tree-indent-2 tree-more">+{{.MoreCount}} more</a>{{end}}
-      {{end}}
-    </details>
-    {{end}}
-  </div>
+  {{template "workspace-tree" .}}
   {{if .IsAdmin}}
   <p class="seclabel mt-2 mb-1 px-3">Server</p>
   <a href="/ui/nodes" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Nodes</a>
@@ -57,6 +48,7 @@
       <button type="submit" class="btn-ghost w-full">log out</button>
     </form>
   </div>
+  </div>
 </aside>
 <script>
 (function(){
@@ -74,8 +66,8 @@
   });
 })();
 </script>
-<main class="min-w-0 flex-1 p-4 md:p-8">
-<div class="mx-auto w-full max-w-6xl 2xl:max-w-[1600px]">
+<main class="dashboard-main min-w-0 flex-1 p-4 md:p-8">
+<div id="page-content" data-page-path="{{.PagePath}}" class="mx-auto w-full max-w-6xl 2xl:max-w-[1600px]">
 <div id="hx-err" hidden class="card mb-4 border-fail text-[13px]"></div>
 {{end}}
 
@@ -203,33 +195,13 @@ if(!window.__luncurUX){
     });
   });
 
-  // Preserve scroll on in-place actions: an action button (env set/unset,
-  // redeploy, scale, save health, ...) POSTs and the server redirects back to
-  // the SAME page. hx-boost then swaps the body and htmx scrolls to top —
-  // jarring when you clicked a control halfway down. Snapshot the scroll
-  // position before a boosted request and, if we land on the same URL,
-  // restore it. A real navigation to a different page keeps the top scroll.
-  // Snapshot on the boosted request (boosted is reliable on beforeRequest),
-  // then restore after settle IF we land on the same URL. Don't re-check
-  // boosted on afterSettle — htmx doesn't set it there, and the snapshot's
-  // existence already means this was a boosted action. rAF runs after htmx's
-  // own post-swap scroll-to-top, so our restore wins.
-  var scrollSnap = null;
-  document.body.addEventListener("htmx:beforeRequest", function(e){
-    if(e.detail.boosted){ scrollSnap = { path: location.pathname + location.search, y: window.scrollY }; }
-  });
-  document.body.addEventListener("htmx:afterSettle", function(){
-    var s = scrollSnap; scrollSnap = null;
-    if(s && (location.pathname + location.search) === s.path){
-      requestAnimationFrame(function(){ window.scrollTo(0, s.y); });
-    }
-  });
+
 }
 
 // Flash cookie ("luncur_flash", "<kind>|<msg>"): the server queues one toast
 // for the next page render; read + cleared on every run so boosted
 // redirects show it too.
-(function(){
+window.luncurConsumeFlash = function(){
   var m = document.cookie.match(/(?:^|; )luncur_flash=([^;]*)/);
   if(m){
     document.cookie = "luncur_flash=; Max-Age=0; path=/";
@@ -237,7 +209,8 @@ if(!window.__luncurUX){
     var kind = parts.shift();
     window.toast(parts.join("|"), kind);
   }
-})();
+};
+window.luncurConsumeFlash();
 </script>
 </body>
 </html>
@@ -250,3 +223,20 @@ if(!window.__luncurUX){
      never stops (same idiom as "statuschip" in app.html). Kind "err" colors
      Text fail-red; anything else stays terminal phosphor. */}}
 {{define "ticker-msg"}}<span id="ticker-msg" data-ts="{{.TSMillis}}" hx-get="/ui/ticker" hx-trigger="load, every 15s" hx-swap="outerHTML"><span class="text-termts">{{.TS}}</span> <span class="{{if eq .Kind "err"}}text-fail{{else}}text-termtext{{end}}">{{.Text}}</span></span>{{end}}
+
+{{define "workspace-tree"}}
+  <div data-live="workspace-tree" class="tree mb-2 flex flex-col gap-0.5 overflow-y-auto">
+    {{range .Tree}}
+    <details class="tree-project"{{if .Open}} open{{end}}>
+      <summary class="tree-row"><a href="{{.URL}}" class="tree-link">{{.Name}}/</a></summary>
+      {{range .Envs}}
+      <div class="tree-row tree-indent-1"><a href="{{.URL}}" class="tree-link">{{.Name}}{{if .Preview}} <span class="tree-badge">preview</span>{{end}}/</a></div>
+      {{range .Apps}}
+      <a href="{{.URL}}" class="tree-row tree-indent-2 tree-app{{if .Active}} active{{end}}"><span class="tree-dot {{.DotClass}}"></span>{{.Name}}</a>
+      {{end}}
+      {{if .MoreCount}}<a href="{{.MoreURL}}" class="tree-row tree-indent-2 tree-more">+{{.MoreCount}} more</a>{{end}}
+      {{end}}
+    </details>
+    {{end}}
+  </div>
+{{end}}

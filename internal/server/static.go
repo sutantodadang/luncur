@@ -28,7 +28,7 @@ var (
 func staticHash() string {
 	staticHashOnce.Do(func() {
 		hash := sha256.New()
-		for _, name := range []string{"app.css", "htmx.min.js", "settings-secrets.js"} {
+		for _, name := range []string{"app.css", "htmx.min.js", "settings-secrets.js", "responsive.css", "dashboard.js"} {
 			data, _ := fs.ReadFile(staticFS, "static/"+name)
 			hash.Write(data)
 		}

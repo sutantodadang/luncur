@@ -2,7 +2,7 @@
 {{template "head" .}}{{template "nav" .}}
 <h1 class="mb-4 text-xl font-semibold text-inkhi">Users</h1>
 <div class="card mb-6">
-<table class="tbl"><tr><th>Email</th><th>Role</th><th>Created</th><th>Tokens</th><th></th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Email</th><th>Role</th><th>Created</th><th>Tokens</th><th></th></tr>
 {{range .Users}}<tr>
   <td>{{.Email}}</td><td>{{.Role}}</td><td>{{.CreatedAt}}</td><td>{{.TokenCount}}</td>
   <td>
@@ -21,14 +21,14 @@
     {{end}}
   </td>
 </tr>{{end}}
-</table>
+</table></div>
 {{if .PwNote}}<p class="mt-3 text-sm text-mut">{{.PwNote}}</p>{{end}}
 <div class="cli-echo">$ <b>luncur user passwd &lt;email&gt;</b></div>
 </div>
 
 <div class="card">
 <h2>Invites</h2>
-<table class="tbl"><tr><th>Link</th><th>Role</th><th>Expires</th><th>Status</th><th></th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Link</th><th>Role</th><th>Expires</th><th>Status</th><th></th></tr>
 {{range .Invites}}<tr>
   <td><input class="input" readonly size="48" value="/ui/register?token={{.Token}}"></td>
   <td>{{.Role}}</td><td>{{.ExpiresAt}}</td>
@@ -41,7 +41,7 @@
     </form>
   {{end}}</td>
 </tr>{{end}}
-</table>
+</table></div>
 {{if .MailNote}}<p class="mt-3 text-sm text-mut"><em>{{.MailNote}}</em></p>{{end}}
 <form method="post" action="/ui/users/invite" class="mt-3 flex flex-wrap items-center gap-2">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">

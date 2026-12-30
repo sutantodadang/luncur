@@ -136,8 +136,8 @@ func TestUISweepCreateFormStartsSweepAndShowsOnPage(t *testing.T) {
 	if !strings.Contains(body, "luncur sweep start") {
 		t.Fatalf("app page missing sweep start CLI echo, got:\n%s", body)
 	}
-	if !strings.Contains(body, `hx-get="/ui/projects/ml/apps/train/sweeps/`+sweeps[0].ID+`/trials"`) {
-		t.Fatalf("app page missing 15s poll fragment for the running sweep, got:\n%s", body)
+	if !strings.Contains(body, `data-live="sweeps-live"`) || strings.Contains(body, `hx-get="/ui/projects/ml/apps/train/sweeps/`+sweeps[0].ID+`/trials"`) {
+		t.Fatalf("app page should refresh sweep trials in a single snapshot: %s", body)
 	}
 }
 

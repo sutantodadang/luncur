@@ -41,6 +41,20 @@ func TestUIStaticAssets(t *testing.T) {
 		t.Fatalf("htmx.min.js content-type: got %q", ct)
 	}
 
+	for _, asset := range []struct{ name, ct string }{
+		{"dashboard.js", "javascript"},
+		{"responsive.css", "text/css"},
+	} {
+		resp, err := http.Get(srv.URL + "/ui/static/" + asset.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), asset.ct) {
+			t.Fatalf("GET %s: %d, content type %q", asset.name, resp.StatusCode, resp.Header.Get("Content-Type"))
+		}
+	}
+
 	notFound, err := http.Get(srv.URL + "/ui/static/nope.css")
 	if err != nil {
 		t.Fatal(err)
