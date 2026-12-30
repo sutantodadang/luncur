@@ -163,7 +163,7 @@ func TestUIPipelineRunCreatesRunAndRedirectsWithPollingFragment(t *testing.T) {
 		t.Fatalf("run status = %q, want running", run.Status)
 	}
 
-	// Detail page embeds the current run's step table with the poll trigger.
+	// Detail page embeds the current run in the coherent page snapshot.
 	status, body := getUIPage(t, client, srv.URL, "/ui/projects/ml/pipelines/build", ck)
 	if status != http.StatusOK {
 		t.Fatalf("GET pipeline detail: want 200, got %d", status)
@@ -174,11 +174,11 @@ func TestUIPipelineRunCreatesRunAndRedirectsWithPollingFragment(t *testing.T) {
 	if !strings.Contains(body, `class="chip chip-warn">running`) {
 		t.Fatalf("detail page missing running step chip, got:\n%s", body)
 	}
-	if !strings.Contains(body, `hx-get="/ui/projects/ml/pipelines/build/runs/`+run.ID+`/steps"`) {
-		t.Fatalf("detail page missing 15s poll fragment for the running run, got:\n%s", body)
+	if !strings.Contains(body, `data-live="pipeline-runs-live"`) || strings.Contains(body, `hx-get="/ui/projects/ml/pipelines/build/runs/`+run.ID+`/steps"`) {
+		t.Fatalf("detail page should refresh run steps in a single snapshot: %s", body)
 	}
 
-	// The standalone fragment endpoint carries the same poll trigger...
+	// The legacy standalone fragment endpoint still carries its poll trigger...
 	fragURL := "/ui/projects/ml/pipelines/build/runs/" + run.ID + "/steps"
 	status, body = getUIPage(t, client, srv.URL, fragURL, ck)
 	if status != http.StatusOK {

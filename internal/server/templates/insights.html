@@ -26,7 +26,7 @@
 <div class="card mb-6">
 <h2>Apps</h2>
 {{if not .R.Apps}}<p class="text-sm text-mut">No apps yet.</p>{{else}}
-<table class="tbl"><tr><th>App</th><th>Pods</th><th>CPU req / p95</th><th>Memory req / peak</th><th>Recommended</th><th>Monthly</th><th></th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>App</th><th>Pods</th><th>CPU req / p95</th><th>Memory req / peak</th><th>Recommended</th><th>Monthly</th><th></th></tr>
 {{range .R.Apps}}<tr>
   <td class="font-mono text-xs"><a class="text-inkhi hover:text-signal" href="/ui/projects/{{.Project}}/apps/{{.App}}">{{.Project}}/{{.App}}</a>{{if ne .Env "production"}} <span class="text-mut">@{{.Env}}</span>{{end}}</td>
   <td class="font-mono text-xs">{{.Replicas}}</td>
@@ -37,7 +37,7 @@
   <td><span class="chip {{if eq .Flag "risk"}}chip-bad{{else if eq .Flag "over"}}chip-warn{{else if eq .Flag "ok"}}chip-ok{{else}}chip-muted{{end}}">{{if eq .Flag "over"}}over-provisioned{{else if eq .Flag "risk"}}at risk{{else if eq .Flag "nodata"}}collecting{{else}}right-sized{{end}}</span>
     {{if .ScaleCmd}}<div class="cli-echo">$ <b>{{.ScaleCmd}}</b></div>{{end}}</td>
 </tr>{{end}}
-</table>
+</table></div>
 <p class="mt-2 text-xs text-mut">Recommendation: CPU = highest hourly p95 &times; 1.2, memory = peak &times; 1.3, over the last 7 days (needs {{"6"}}+ hours of samples). Requests shown include workload defaults for apps that set none.</p>
 {{end}}
 </div>

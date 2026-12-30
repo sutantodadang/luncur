@@ -14,7 +14,11 @@
   {{end}}
 </div>
 {{if .Banner}}<p class="err mb-4">{{.Banner}}</p>{{end}}
-{{if not .Projects}}
+{{template "projects-live" .}}
+{{template "foot" .}}
+{{end}}
+
+{{define "projects-live"}}<div data-live="projects-live">{{if not .Projects}}
 <div class="card grid-tex text-center">
   <p class="mb-1 text-sm text-mut">No projects yet. Create one with <code>luncur project create</code>.</p>
   <div class="cli-echo">$ <b>luncur project create &lt;name&gt;</b></div>
@@ -33,5 +37,4 @@
 {{end}}
 </div>
 {{end}}
-{{template "foot" .}}
-{{end}}
+</div>{{end}}

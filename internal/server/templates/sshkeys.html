@@ -3,7 +3,7 @@
 <h1 class="mb-4 text-xl font-semibold text-inkhi">SSH keys</h1>
 <div class="card mb-6">
 {{if not .Keys}}<p class="mb-1 text-sm text-mut">no keys yet.</p><div class="cli-echo mb-2">$ <b>luncur ssh-key add &lt;path&gt;</b></div>{{end}}
-<table class="tbl"><tr><th>Name</th><th>Fingerprint</th><th>Added</th><th></th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Fingerprint</th><th>Added</th><th></th></tr>
 {{range .Keys}}<tr>
   <td>{{.Name}}</td>
   <td class="max-w-xs truncate" title="{{.PublicKey}}"><code>{{.Fingerprint}}</code></td>
@@ -16,7 +16,7 @@
     </form>
   </td>
 </tr>{{end}}
-</table>
+</table></div>
 </div>
 
 <div class="card">

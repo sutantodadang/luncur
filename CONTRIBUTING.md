@@ -83,3 +83,19 @@ say so in the PR and we'll talk before merging.
 
 Open a GitHub issue. For features, a sentence on the use case beats a long
 spec — scope discussions happen in the issue before any code.
+
+
+### Dashboard browser regression
+
+The UI serves the responsive stylesheet and live dashboard controller directly
+from the embedded static assets; no frontend build dependency is required for
+them. To test the real HTMX dashboard in Chromium (optional):
+
+```sh
+python3 -m pip install playwright
+python3 -m playwright install chromium
+LUNCUR_BROWSER_TEST=1 go test ./internal/server -run '^TestUIDashboardBrowser$' -count=1 -v
+```
+
+Set `LUNCUR_CHROMIUM` to use an existing Chromium executable. The test uses an
+isolated SQLite store and HTTP test server, not a running production cluster.

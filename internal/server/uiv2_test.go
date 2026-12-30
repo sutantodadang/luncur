@@ -32,8 +32,8 @@ func getUIPage(t *testing.T, client *http.Client, base, path string, ck *http.Co
 }
 
 // TestUIChipFragment exercises the polling fragment: no session redirects,
-// a building deploy carries the hx-trigger poll, and a live (terminal)
-// deploy does not.
+// it reports the latest deployment state. The page-level live snapshot
+// now owns polling, so neither state starts a separate HTMX timer.
 func TestUIChipFragment(t *testing.T) {
 	t.Parallel()
 	srv, st := testServer(t)
@@ -64,8 +64,8 @@ func TestUIChipFragment(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("building chip: want 200, got %d", status)
 	}
-	if !strings.Contains(body, "hx-trigger") {
-		t.Fatalf("building chip should carry hx-trigger, got: %s", body)
+	if !strings.Contains(body, "status-building") || strings.Contains(body, "hx-trigger") {
+		t.Fatalf("building chip should report building without its own poll: %s", body)
 	}
 
 	if _, err := st.CreateDeployment(id, "live", "img:v2", 0); err != nil {
@@ -75,8 +75,8 @@ func TestUIChipFragment(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("live chip: want 200, got %d", status)
 	}
-	if strings.Contains(body, "hx-trigger") {
-		t.Fatalf("live chip should not carry hx-trigger, got: %s", body)
+	if !strings.Contains(body, "status-live") || strings.Contains(body, "hx-trigger") {
+		t.Fatalf("live chip should report live without its own poll: %s", body)
 	}
 }
 
@@ -231,9 +231,8 @@ func TestUIEjectBanner(t *testing.T) {
 }
 
 // TestUIAppPageBuildLogFollow guards the app page's log script against the
-// nanoid regression: with a building deploy, the inline script must embed
-// the deploy id as a quoted string and gate the follow URL on a string
-// check — the old `latest > 0` never matched a nanoid id (string > 0 is
+// nanoid regression: with a building deploy, the live source region must
+// carry the deploy id as a string and gate the follow URL on a string check — the old `latest > 0` never matched a nanoid id (string > 0 is
 // always false in JS), so the log pane stayed blind during builds.
 func TestUIAppPageBuildLogFollow(t *testing.T) {
 	t.Parallel()
@@ -258,8 +257,8 @@ func TestUIAppPageBuildLogFollow(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("app page: want 200, got %d", status)
 	}
-	if !strings.Contains(body, `latest = "`+dep.ID+`"`) {
-		t.Fatalf("app page script should embed quoted deploy id %q", dep.ID)
+	if !strings.Contains(body, `data-status="building" data-deploy="`+dep.ID+`"`) {
+		t.Fatalf("app page should carry the quoted deploy id %q in its live source", dep.ID)
 	}
 	if !strings.Contains(body, `latest !== ""`) {
 		t.Fatal("app page script should gate log follow on a string check, not `latest > 0`")
