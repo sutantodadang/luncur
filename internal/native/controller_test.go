@@ -2,7 +2,9 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 	ktesting "k8s.io/client-go/testing"
 )
@@ -327,5 +330,119 @@ func TestNativeHashChecksLiveDrift(t *testing.T) {
 	}
 	if !patched {
 		t.Fatal("hash ignored live replica drift")
+	}
+}
+
+func TestNativeApplyMigratesOnlyOwnCreateManager(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		operation         metav1.ManagedFieldsOperationType
+		migrationConflict bool
+		applyConflict     bool
+	}{
+		{name: "create to apply", operation: metav1.ManagedFieldsOperationUpdate},
+		{name: "already applied", operation: metav1.ManagedFieldsOperationApply},
+		{name: "concurrent migration", operation: metav1.ManagedFieldsOperationUpdate, migrationConflict: true},
+		{name: "foreign SSA conflict", operation: metav1.ManagedFieldsOperationUpdate, applyConflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			app := testApp()
+			spec, err := decodeSpec(app, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			existing := renderDeployment(app, spec)
+			existing.SetResourceVersion("42")
+			own := metav1.ManagedFieldsEntry{
+				Manager: manager, Operation: tc.operation, APIVersion: "apps/v1", FieldsType: "FieldsV1",
+				FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:replicas":{}}}`),
+			}
+			foreign := metav1.ManagedFieldsEntry{
+				Manager: "another-controller", Operation: metav1.ManagedFieldsOperationApply, APIVersion: "apps/v1", FieldsType: "FieldsV1",
+				FieldsV1: metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:external":{}}}}`),
+			}
+			status := metav1.ManagedFieldsEntry{
+				Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: "apps/v1", FieldsType: "FieldsV1", Subresource: "status",
+				FieldsV1: metav1.NewFieldsV1(`{"f:status":{"f:replicas":{}}}`),
+			}
+			existing.SetManagedFields([]metav1.ManagedFieldsEntry{own, foreign, status})
+			client := testClient(app, existing)
+			c := testController(t, client, false)
+			replicas := int32(3)
+			spec.Replicas = &replicas
+			var patches []types.PatchType
+			rv := "42"
+			conflict := apierrors.NewConflict(deploymentGVR.GroupResource(), existing.GetName(), errors.New("concurrent field change"))
+			client.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+				a := action.(ktesting.PatchActionImpl)
+				patches = append(patches, a.GetPatchType())
+				if options := a.GetPatchOptions(); options.FieldManager != manager || options.Force != nil {
+					t.Fatalf("unsafe patch options: %+v", options)
+				}
+				switch a.GetPatchType() {
+				case types.JSONPatchType:
+					var ops []struct {
+						Op, Path string
+						Value    json.RawMessage
+					}
+					if err := json.Unmarshal(a.GetPatch(), &ops); err != nil {
+						t.Fatal(err)
+					}
+					if len(ops) != 2 || ops[0].Op != "replace" || ops[0].Path != "/metadata/managedFields" || ops[1].Op != "replace" || ops[1].Path != "/metadata/resourceVersion" || string(ops[1].Value) != `"42"` {
+						t.Fatalf("migration lacks resourceVersion protection or modifies other fields: %s", a.GetPatch())
+					}
+					var fields []metav1.ManagedFieldsEntry
+					if err := json.Unmarshal(ops[0].Value, &fields); err != nil {
+						t.Fatal(err)
+					}
+					own.Operation = metav1.ManagedFieldsOperationApply
+					if !reflect.DeepEqual(fields, []metav1.ManagedFieldsEntry{own, foreign, status}) {
+						t.Fatalf("migration did not preserve manager ownership: %s", a.GetPatch())
+					}
+					if tc.migrationConflict {
+						return true, nil, conflict
+					}
+					migrated := existing.DeepCopy()
+					migrated.SetManagedFields(fields)
+					rv = "43"
+					migrated.SetResourceVersion(rv)
+					return true, migrated, nil
+				case types.ApplyPatchType:
+					desired := &unstructured.Unstructured{}
+					if err := json.Unmarshal(a.GetPatch(), desired); err != nil {
+						t.Fatal(err)
+					}
+					if desired.GetResourceVersion() != rv || integer(desired.Object, "spec", "replicas") != 3 {
+						t.Fatalf("apply has stale resourceVersion or wrong replicas: %s", a.GetPatch())
+					}
+					if tc.applyConflict {
+						return true, nil, conflict
+					}
+					return true, desired, nil
+				default:
+					t.Fatalf("unexpected patch type: %s", a.GetPatchType())
+					return true, nil, nil
+				}
+			})
+			_, err = c.apply(ctx, deploymentGVR, app, renderDeployment(app, spec))
+			if tc.migrationConflict || tc.applyConflict {
+				if !apierrors.IsConflict(err) {
+					t.Fatalf("expected conflict to propagate, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			want := []types.PatchType{types.ApplyPatchType}
+			if tc.operation == metav1.ManagedFieldsOperationUpdate {
+				want = []types.PatchType{types.JSONPatchType, types.ApplyPatchType}
+			}
+			if tc.migrationConflict {
+				want = []types.PatchType{types.JSONPatchType}
+			}
+			if !reflect.DeepEqual(patches, want) {
+				t.Fatalf("patch sequence = %v, want %v", patches, want)
+			}
+		})
 	}
 }

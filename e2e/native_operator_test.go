@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
@@ -138,6 +139,11 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	}
 	stop()
 	stop = nil // mutate desired state while controller is offline
+	// A separate field manager must retain its fields through our first SSA update.
+	deployments := client.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).Namespace(ns)
+	if _, err = deployments.Patch(ctx, "native-web", types.MergePatchType, []byte(`{"metadata":{"labels":{"external.example.com/keep":"yes"}}}`), metav1.PatchOptions{FieldManager: "native-e2e-external"}); err != nil {
+		t.Fatal(err)
+	}
 	app, err = apps.Get(ctx, "web", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -150,4 +156,16 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	}
 	stop = start()
 	awaitReady(2)
+	dep, err := deployments.Get(ctx, "native-web", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dep.GetLabels()["external.example.com/keep"] != "yes" {
+		t.Fatal("operator removed the external manager's label")
+	}
+	for _, entry := range dep.GetManagedFields() {
+		if entry.Manager == "luncur-native" && entry.Operation == metav1.ManagedFieldsOperationUpdate && entry.Subresource == "" {
+			t.Fatal("operator retained conflicting create-time field ownership")
+		}
+	}
 }

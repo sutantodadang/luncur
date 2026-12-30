@@ -16,9 +16,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/dynamicinformer"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/csaupgrade"
 	"k8s.io/client-go/util/workqueue"
 )
 
@@ -253,6 +255,30 @@ func (c *Controller) apply(ctx context.Context, gvr schema.GroupVersionResource,
 	}
 	if existing.GetAnnotations()[Group+"/desired-hash"] == hash && containsDesired(existing.Object, desired.Object) {
 		return existing, nil
+	}
+	// A successful POST records an Update manager, not an Apply manager.
+	// Even with the same name these are separate owners in SSA. Migrate
+	// only our own create-time ownership before changing desired fields;
+	// the Kubernetes helper includes the observed resourceVersion in the
+	// patch, preserving other managers and rejecting concurrent writes.
+	for _, entry := range existing.GetManagedFields() {
+		if entry.Manager != manager || entry.Operation != metav1.ManagedFieldsOperationUpdate || entry.Subresource != "" {
+			continue
+		}
+		upgrade, upgradeErr := csaupgrade.UpgradeManagedFieldsPatch(existing, sets.New(manager), manager)
+		if upgradeErr != nil {
+			return nil, fmt.Errorf("prepare %s %s field ownership: %w", gvr.Resource, existing.GetName(), upgradeErr)
+		}
+		if len(upgrade) != 0 {
+			existing, err = r.Patch(ctx, desired.GetName(), types.JSONPatchType, upgrade, metav1.PatchOptions{FieldManager: manager})
+			if err != nil {
+				return nil, err
+			}
+			if !ownedBy(existing, app) || existing.GetDeletionTimestamp() != nil {
+				return nil, fmt.Errorf("ownership or lifecycle changed for %s %s during field migration", gvr.Resource, desired.GetName())
+			}
+		}
+		break
 	}
 	desired.SetResourceVersion(existing.GetResourceVersion())
 	payload, err = json.Marshal(desired.Object)
