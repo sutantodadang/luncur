@@ -121,3 +121,7 @@ This is not feature parity with the existing dashboard/CLI/server. The current s
 ## Optional native build pipeline
 
 For Git-to-image builds with independently provisioned BuildKit, see [native build pipeline](native-build.md). The base operator remains build-independent.
+
+## Native live dashboard
+
+The optional read-only [native live dashboard](native-dashboard.md) watches namespaced resources and streams updates to a responsive browser UI without a Luncur database.

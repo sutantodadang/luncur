@@ -48,6 +48,7 @@ nav:
   - Native runtime (experimental):
       - Operator: architecture/native-operator.md
       - Build pipeline: architecture/native-build.md
+      - Live dashboard: architecture/native-dashboard.md
   - AI assistant: ai/assistant.md
   - Machine learning:
       - GPU cloud: ml/gpu-cloud.md

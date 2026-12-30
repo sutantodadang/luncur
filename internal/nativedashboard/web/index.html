@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luncur — Native dashboard</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/dashboard.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="Luncur native dashboard">luncur<span>_</span></a>
+  <div class="top-title">Native control plane</div>
+  <div class="top-actions">
+    <span id="connection" class="chip neutral" role="status">Connecting</span>
+    <button id="theme" type="button" aria-label="Switch theme">Light theme</button>
+  </div>
+</header>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="section-label">Workspace</div>
+    <nav id="navigation" aria-label="Resource types">
+      <button class="nav-item active" data-kind="applications" type="button" aria-current="page"><span>Applications</span><span class="nav-count" id="count-applications">—</span></button>
+      <button class="nav-item" data-kind="deployments" type="button"><span>Deployments</span><span class="nav-count" id="count-deployments">—</span></button>
+      <button class="nav-item" data-kind="builds" type="button"><span>Builds</span><span class="nav-count" id="count-builds">—</span></button>
+      <button class="nav-item" data-kind="releases" type="button"><span>Releases</span><span class="nav-count" id="count-releases">—</span></button>
+    </nav>
+    <div class="sidebar-note">Read-only · Kubernetes API</div>
+  </aside>
+  <main>
+    <div class="breadcrumb" id="breadcrumb">Kubernetes / Applications</div>
+    <div class="title-row">
+      <div><h1 id="page-title">Applications</h1><p id="namespace" class="muted">Waiting for namespace…</p></div>
+      <span class="chip neutral" id="source-status">Syncing</span>
+    </div>
+    <div class="notice" id="connection-notice" role="status">Waiting for the first Kubernetes snapshot.</div>
+    <section class="source-grid" aria-label="Resource totals">
+      <div class="metric"><span class="section-label">Applications</span><strong id="metric-applications">—</strong><span class="metric-note" id="watch-applications">Syncing</span></div>
+      <div class="metric"><span class="section-label">Deployments</span><strong id="metric-deployments">—</strong><span class="metric-note" id="watch-deployments">Syncing</span></div>
+      <div class="metric"><span class="section-label">Builds</span><strong id="metric-builds">—</strong><span class="metric-note" id="watch-builds">Syncing</span></div>
+      <div class="metric"><span class="section-label">Releases</span><strong id="metric-releases">—</strong><span class="metric-note" id="watch-releases">Syncing</span></div>
+    </section>
+    <section class="panel" aria-labelledby="resources-heading">
+      <div class="panel-heading"><h2 id="resources-heading" class="section-label">Resources</h2><span id="result-count" class="mono muted">0 items</span></div>
+      <div class="filters">
+        <label for="search">Search<input id="search" type="search" placeholder="Name, image, commit, release…" autocomplete="off"></label>
+        <label for="phase">Status<select id="phase"><option value="">All statuses</option><option>Ready</option><option>Progressing</option><option>Suspended</option><option>Starting</option><option>Running</option><option>Succeeded</option><option>Failed</option><option>Recorded</option><option>Pending</option><option>Terminating</option></select></label>
+      </div>
+      <div class="table-head" aria-hidden="true"><span>Name</span><span>Status</span><span>Replicas / source</span><span>Image / revision</span></div>
+      <div id="rows" class="rows" aria-label="Resource list"></div>
+      <p id="empty" class="empty">Waiting for resources.</p>
+      <div class="pagination" id="pagination" hidden><button id="previous" type="button">Previous</button><span class="mono" id="page-info"></span><button id="next" type="button">Next</button></div>
+    </section>
+  </main>
+</div>
+<footer class="ticker"><span class="ticker-label">WATCH</span><span id="latest" role="status" aria-live="polite">Waiting for Kubernetes events.</span></footer>
+<template id="resource-template">
+  <article class="resource-row">
+    <div class="resource-name"><span class="mobile-label">Name</span><strong class="name mono"></strong><span class="resource-namespace mono muted"></span></div>
+    <div class="resource-phase"><span class="mobile-label">Status</span><span class="chip neutral phase"></span></div>
+    <div class="resource-summary"><span class="mobile-label">Replicas / source</span><span class="summary mono"></span><span class="created muted mono"></span></div>
+    <div class="resource-image"><span class="mobile-label">Image / revision</span><span class="image mono"></span><span class="revision muted mono"></span></div>
+    <details class="resource-cli"><summary>CLI command</summary><div class="command-line"><code class="command"></code><button class="copy" type="button">Copy</button></div></details>
+  </article>
+</template>
+</body>
+</html>
