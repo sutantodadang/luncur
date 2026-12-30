@@ -36,7 +36,7 @@ func releaseForAction(ctx context.Context, client dynamic.Interface, namespace, 
 	}
 	ref := ReleaseRef{Name: name, UID: release.GetUID()}
 	if !ref.valid() || release.GetDeletionTimestamp() != nil {
-		return nil, spec, fmt.Errorf("Release must have a UID and must not be terminating")
+		return nil, spec, fmt.Errorf("release must have a UID and must not be terminating")
 	}
 	spec, err = decodeRelease(release)
 	return release, spec, err
@@ -78,7 +78,7 @@ func PromoteRelease(ctx context.Context, client dynamic.Interface, namespace, ap
 		return ReleaseRef{}, err
 	}
 	if app.GetUID() == "" || app.GetResourceVersion() == "" || app.GetDeletionTimestamp() != nil {
-		return ReleaseRef{}, fmt.Errorf("Application must be persisted and must not be terminating")
+		return ReleaseRef{}, fmt.Errorf("application must be persisted and must not be terminating")
 	}
 	_, hasImage, err := unstructured.NestedFieldNoCopy(app.Object, "spec", "image")
 	if err != nil {
