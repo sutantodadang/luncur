@@ -1,7 +1,6 @@
 package nativedashboard
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	authnv1 "k8s.io/api/authentication/v1"
-	authzv1 "k8s.io/api/authorization/v1"
 	"testing"
 )
 
@@ -71,30 +68,52 @@ func TestNativeDashboardBrowser(t *testing.T) {
 func browserTeamFixture(t *testing.T) *httptest.Server {
 	t.Helper()
 	var revoked atomic.Bool
+	d := testTeamDashboard()
+	for _, r := range d.scope {
+		d.hub.updateSource(r.source.Kind, boolPtr(true), boolPtr(true), boolPtr(false))
+	}
+	f := newMutationFixture()
+	f.changed = func(app map[string]any) {
+		spec := app["spec"].(map[string]any)
+		n, ok := spec["replicas"].(float64)
+		if !ok {
+			n = 1
+		}
+		img, _ := spec["image"].(string)
+		// Simulate an authoritative watch status delta after the fixture API
+		// accepts the patch. The real controller + Watch run in Kind CI.
+		d.hub.upsert(row{Key: "applications/apps/private", Kind: applications, Namespace: "apps", Name: "private", UID: "uid", Phase: "Ready",
+			Image: img, ReplicasKnown: true, Desired: int64(n), Available: int64(n)})
+	}
+	f.changed(f.app)
+	d.hub.upsert(row{Key: "releases/apps/v1", Kind: releases, Namespace: "apps", Name: "v1", UID: "release-uid", Phase: "Recorded",
+		Image: "registry.example.com/app@sha256:" + strings.Repeat("a", 64)})
+	fake := f.handler(t)
 	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.Header.Get("Authorization") != "Bearer browser-user" {
-			w.WriteHeader(http.StatusUnauthorized)
+		if revoked.Load() {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		switch r.URL.Path {
-		case "/apis/authentication.k8s.io/v1/selfsubjectreviews":
-			_ = json.NewEncoder(w).Encode(authnv1.SelfSubjectReview{Status: authnv1.SelfSubjectReviewStatus{UserInfo: authnv1.UserInfo{Username: "browser-user", Groups: []string{"system:authenticated"}}}})
-		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
-			_ = json.NewEncoder(w).Encode(authzv1.SelfSubjectAccessReview{Status: authzv1.SubjectAccessReviewStatus{Allowed: !revoked.Load()}})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
+		fake.ServeHTTP(w, r)
 	}))
-	d := testTeamDashboard()
 	srv := httptest.NewUnstartedServer(nil)
-	handler, err := d.TeamHandler("https://"+srv.Listener.Addr().String(), testConfig(api))
+	handler, err := d.TeamMutationHandler("https://"+srv.Listener.Addr().String(), testConfig(api))
 	if err != nil {
 		_ = srv.Listener.Close()
 		api.Close()
 		t.Fatal(err)
 	}
 	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/__test/external-change" {
+			f.mu.Lock()
+			f.version++
+			f.app["metadata"].(map[string]any)["resourceVersion"] = fmt.Sprint(f.version)
+			f.app["spec"].(map[string]any)["image"] = "registry.example.com/app:external"
+			f.changed(f.app)
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/__test/revoke" {
 			revoked.Store(true)
 			w.WriteHeader(http.StatusNoContent)

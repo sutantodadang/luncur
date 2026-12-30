@@ -630,3 +630,113 @@ p {
     scroll-behavior: auto !important;
   }
 }
+
+/* Native team editor: bounded dialog independent of live row rendering. */
+.resource-actions {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.resource-actions .resource-cli {
+  flex: 1;
+}
+.edit-app {
+  min-height: 32px;
+  font-size: 12px;
+}
+#mutation-dialog {
+  width: min(560px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  margin: auto;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px;
+}
+#mutation-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+.editor-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.editor-header h2 {
+  color: var(--heading);
+  font-size: 20px;
+  margin: 0;
+}
+.editor-header p,
+.editor-preview {
+  overflow-wrap: anywhere;
+  margin: 6px 0 12px;
+}
+#mutation-form,
+.mutation-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+#mutation-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+#mutation-form input,
+#mutation-form select,
+#mutation-form textarea {
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+}
+#mutation-form textarea {
+  font-family: var(--mono);
+  resize: vertical;
+}
+#mutation-form textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.mutation-fields p {
+  margin: 0;
+  font-size: 12px;
+}
+.editor-preview {
+  font-size: 12px;
+}
+.editor-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.editor-footer .primary {
+  background: var(--accent);
+  color: #0a0a0b;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+@media (max-width: 700px) {
+  .resource-row .resource-actions {
+    grid-column: 1/-1;
+  }
+  .edit-app,
+  #mutation-dialog button {
+    min-height: 44px;
+  }
+  #mutation-dialog {
+    padding: 12px;
+  }
+}

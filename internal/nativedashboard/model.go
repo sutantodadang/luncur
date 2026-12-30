@@ -1,5 +1,5 @@
-// Package nativedashboard implements the optional, read-only native dashboard.
-// Only bounded projections of namespaced Kubernetes objects reach the browser.
+// Package nativedashboard implements the optional native dashboard.
+// Only bounded projections reach SSE clients; explicit edit details use user RBAC.
 package nativedashboard
 
 import (

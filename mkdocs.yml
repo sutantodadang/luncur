@@ -50,6 +50,7 @@ nav:
       - Build pipeline: architecture/native-build.md
       - Live dashboard: architecture/native-dashboard.md
       - Dashboard team access: architecture/native-dashboard-team.md
+      - Dashboard mutations: architecture/native-dashboard-mutations.md
   - AI assistant: ai/assistant.md
   - Machine learning:
       - GPU cloud: ml/gpu-cloud.md

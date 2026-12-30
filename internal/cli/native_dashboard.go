@@ -23,14 +23,17 @@ func nativeDashboardCmd() *cobra.Command {
 	var config nativedashboard.Config
 	var port int
 	var kubeconfig, kubeContext, teamURL, certFile, keyFile string
-	var inCluster bool
-	cmd := &cobra.Command{Use: "native-dashboard", Short: "Run the read-only native Kubernetes dashboard (local or authenticated TLS)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var inCluster, enableMutations bool
+	cmd := &cobra.Command{Use: "native-dashboard", Short: "Run the native Kubernetes dashboard (local or authenticated TLS)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := config.Validate(); err != nil {
 			return err
 		}
 		address, err := nativedashboard.ListenAddress(port)
 		if err != nil {
 			return err
+		}
+		if enableMutations && teamURL == "" {
+			return fmt.Errorf("--enable-mutations requires --team-url and authenticated TLS")
 		}
 		var tlsConfig *tls.Config
 		if teamURL != "" {
@@ -74,7 +77,11 @@ func nativeDashboardCmd() *cobra.Command {
 		handler := d.Handler()
 		maxHeaderBytes := 8 << 10
 		if tlsConfig != nil {
-			handler, err = d.TeamHandler(teamURL, cfg)
+			if enableMutations {
+				handler, err = d.TeamMutationHandler(teamURL, cfg)
+			} else {
+				handler, err = d.TeamHandler(teamURL, cfg)
+			}
 			if err != nil {
 				return err
 			}
@@ -101,7 +108,11 @@ func nativeDashboardCmd() *cobra.Command {
 		done := make(chan error, 1)
 		if tlsConfig != nil {
 			go func() { done <- srv.ServeTLS(listener, "", "") }()
-			fmt.Fprintf(cmd.OutOrStdout(), "Native dashboard: %s (read-only, Kubernetes bearer authorization, TLS listener %s)\n", teamURL, listener.Addr())
+			mode := "read-only"
+			if enableMutations {
+				mode = "user-authorized Application mutations"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Native dashboard: %s (%s, Kubernetes bearer authorization, TLS listener %s)\n", teamURL, mode, listener.Addr())
 		} else {
 			go func() { done <- srv.Serve(listener) }()
 			fmt.Fprintf(cmd.OutOrStdout(), "Native dashboard: http://%s (read-only, loopback only)\n", listener.Addr())
@@ -132,6 +143,7 @@ func nativeDashboardCmd() *cobra.Command {
 	flags.StringVar(&config.BuildNamespace, "build-namespace", "", "Optional Build namespace; omit if native builds are disabled")
 	flags.IntVar(&port, "port", 8080, "HTTP loopback or authenticated HTTPS port")
 	flags.StringVar(&teamURL, "team-url", "", "Opt in to Kubernetes bearer authorization at this public HTTPS origin")
+	flags.BoolVar(&enableMutations, "enable-mutations", false, "Enable user-authorized Application mutations in team TLS mode")
 	flags.StringVar(&certFile, "tls-cert-file", "", "TLS certificate chain for team mode")
 	flags.StringVar(&keyFile, "tls-key-file", "", "TLS private key for team mode")
 	flags.IntVar(&config.MaxClients, "max-clients", 128, "Maximum concurrent event streams per dashboard process")
