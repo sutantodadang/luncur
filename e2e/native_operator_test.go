@@ -131,6 +131,7 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	dashboard := startDashboard(t, ctx, client, ns)
 	dashboard.await(t, "applications", "web", "Ready", 1)
 	dashboard.await(t, "deployments", "native-web", "Ready", 1)
+	exerciseNativeDashboardTeam(t, ctx, cfg, client, ns)
 	services := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "services"}).Namespace(ns)
 	old, err := services.Get(ctx, "native-web", metav1.GetOptions{})
 	if err != nil {

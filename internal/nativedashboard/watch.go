@@ -60,6 +60,7 @@ type Dashboard struct {
 	informers     []cache.SharedIndexInformer
 	registrations []cache.ResourceEventHandlerRegistration
 	kinds         []string
+	scope         []resource
 }
 
 // New constructs the read-only dashboard; Run starts the watches.
@@ -75,7 +76,7 @@ func New(client dynamic.Interface, cfg Config) (*Dashboard, error) {
 	for _, r := range res {
 		sources = append(sources, r.source)
 	}
-	d := &Dashboard{hub: newHub(sources, cfg.MaxClients)}
+	d := &Dashboard{hub: newHub(sources, cfg.MaxClients), scope: res}
 	for _, r := range res {
 		i, reg, err := d.informer(client, r)
 		if err != nil {

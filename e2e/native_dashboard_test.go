@@ -13,8 +13,14 @@ import (
 	"time"
 
 	"github.com/sutantodadang/luncur/internal/nativedashboard"
+	authnv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 type dashboardRow struct {
@@ -119,4 +125,128 @@ func (s *dashboardStream) await(t *testing.T, kind, name, phase string, replicas
 			s.rows[r.Kind+"/"+r.Name] = r
 		}
 	}
+}
+
+// The test uses an actual API-server authenticated bearer token rather than
+// external OIDC credentials. The gateway integration is separately documented;
+// no real issuer or internet-dependent login is required by Kind CI.
+func exerciseNativeDashboardTeam(t *testing.T, ctx context.Context, cfg *rest.Config, reader dynamic.Interface, ns string) {
+	t.Helper()
+	kube, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := "dashboard-viewer"
+	if _, err := kube.RbacV1().Roles(ns).Create(ctx, &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: role},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{"luncur.dev"}, Resources: []string{"applications", "releases"}, Verbs: []string{"list", "watch"}},
+			{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"list", "watch"}},
+		},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	issue := func(name string) string {
+		t.Helper()
+		sas := kube.CoreV1().ServiceAccounts(ns)
+		if _, err := sas.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		lifetime := int64(600)
+		token, err := sas.CreateToken(ctx, name, &authnv1.TokenRequest{Spec: authnv1.TokenRequestSpec{ExpirationSeconds: &lifetime}}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token.Status.Token
+	}
+	allowed, denied := issue("dashboard-allowed"), issue("dashboard-denied")
+	bindings := kube.RbacV1().RoleBindings(ns)
+	if _, err := bindings.Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: role},
+		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: role},
+		Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Name: "dashboard-allowed", Namespace: ns}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := nativedashboard.New(reader, nativedashboard.Config{Namespace: ns, MaxClients: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); d.Run(run) }()
+	defer func() { stop(); <-done }()
+	const host = "dashboard.example.com"
+	handler, err := d.TeamHandler("https://"+host, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(handler)
+	defer srv.Close()
+	request := func(ctx context.Context, path, token string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Host = host
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return srv.Client().Do(req)
+	}
+	status := func(ctx context.Context, path, token string, want int) (bool, error) {
+		resp, err := request(ctx, path, token)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == want, nil
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		return status(ctx, "/readyz", "", http.StatusNoContent)
+	}); err != nil {
+		t.Fatal("team watch readiness:", err)
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		return status(ctx, "/", allowed, http.StatusOK)
+	}); err != nil {
+		t.Fatal("role binding did not grant team access:", err)
+	}
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{"", 401}, {denied, 403}} {
+		ok, err := status(ctx, "/events", tc.token, tc.want)
+		if err != nil || !ok {
+			t.Fatalf("unauthorized SSE not rejected: expected %d: %v", tc.want, err)
+		}
+	}
+	streamCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	resp, err := request(streamCtx, "/events", allowed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("authorized stream %d", resp.StatusCode)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 4096), 4<<20)
+	stream := &dashboardStream{scanner: scanner, rows: make(map[string]dashboardRow)}
+	stream.await(t, "applications", "web", "Ready", 1)
+	if err := bindings.Delete(ctx, role, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+		return status(ctx, "/", allowed, http.StatusForbidden)
+	}); err != nil {
+		t.Fatal("RBAC revocation did not propagate:", err)
+	}
+	for scanner.Scan() {
+		if scanner.Text() == "event: access-lost" {
+			return
+		}
+	}
+	t.Fatalf("live stream did not revoke access: %v", scanner.Err())
 }

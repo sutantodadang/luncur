@@ -1,0 +1,60 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - team-service.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: luncur-native-dashboard
+      namespace: luncur-native-system
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --team-url=https://dashboard.example.invalid
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --tls-cert-file=/tls/tls.crt
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --tls-key-file=/tls/tls.key
+      - op: replace
+        path: /spec/template/spec/containers/0/ports/0/name
+        value: https
+      - op: replace
+        path: /spec/template/spec/containers/0/readinessProbe
+        value:
+          httpGet:
+            scheme: HTTPS
+            port: https
+            path: /readyz
+            httpHeaders:
+              - name: Host
+                value: dashboard.example.invalid
+          periodSeconds: 10
+          timeoutSeconds: 3
+      - op: replace
+        path: /spec/template/spec/containers/0/livenessProbe
+        value:
+          httpGet:
+            scheme: HTTPS
+            port: https
+            path: /healthz
+            httpHeaders:
+              - name: Host
+                value: dashboard.example.invalid
+          periodSeconds: 20
+          timeoutSeconds: 3
+          initialDelaySeconds: 5
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          - name: tls
+            mountPath: /tls
+            readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes
+        value:
+          - name: tls
+            secret:
+              secretName: luncur-dashboard-tls

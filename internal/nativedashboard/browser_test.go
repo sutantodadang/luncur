@@ -1,12 +1,17 @@
 package nativedashboard
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
+
+	authnv1 "k8s.io/api/authentication/v1"
+	authzv1 "k8s.io/api/authorization/v1"
 	"testing"
 )
 
@@ -54,10 +59,52 @@ func TestNativeDashboardBrowser(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer h.close()
-	cmd := exec.CommandContext(t.Context(), "python3", "testdata/dashboard_browser.py", srv.URL)
+	team := browserTeamFixture(t)
+	cmd := exec.CommandContext(t.Context(), "python3", "testdata/dashboard_browser.py", srv.URL, team.URL)
 	result, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("Chromium regression: %v\n%s", err, result)
 	}
 	t.Logf("%s", result)
+}
+
+func browserTeamFixture(t *testing.T) *httptest.Server {
+	t.Helper()
+	var revoked atomic.Bool
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer browser-user" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/apis/authentication.k8s.io/v1/selfsubjectreviews":
+			_ = json.NewEncoder(w).Encode(authnv1.SelfSubjectReview{Status: authnv1.SelfSubjectReviewStatus{UserInfo: authnv1.UserInfo{Username: "browser-user", Groups: []string{"system:authenticated"}}}})
+		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			_ = json.NewEncoder(w).Encode(authzv1.SelfSubjectAccessReview{Status: authzv1.SubjectAccessReviewStatus{Allowed: !revoked.Load()}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	d := testTeamDashboard()
+	srv := httptest.NewUnstartedServer(nil)
+	handler, err := d.TeamHandler("https://"+srv.Listener.Addr().String(), testConfig(api))
+	if err != nil {
+		_ = srv.Listener.Close()
+		api.Close()
+		t.Fatal(err)
+	}
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/__test/revoke" {
+			revoked.Store(true)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// The test fixture simulates the gateway injecting the user's ID token.
+		r.Header.Set("Authorization", "Bearer browser-user")
+		handler.ServeHTTP(w, r)
+	})
+	srv.StartTLS()
+	t.Cleanup(func() { d.hub.close(); srv.Close(); api.Close() })
+	return srv
 }

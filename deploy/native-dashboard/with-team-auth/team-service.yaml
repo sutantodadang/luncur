@@ -1,0 +1,48 @@
+# Internal TLS upstream only. Configure an OIDC gateway separately; there is
+# deliberately no public ingress, external IP, or LoadBalancer.
+apiVersion: v1
+kind: Service
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-native-system
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: luncur-native-dashboard
+  ports:
+    - name: https
+      port: 8080
+      targetPort: https
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: luncur-native-dashboard-identity-gateway
+  namespace: luncur-native-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: luncur-native-dashboard
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: luncur-identity
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: oauth2-proxy
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-native-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: luncur-native-dashboard

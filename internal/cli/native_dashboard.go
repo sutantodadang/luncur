@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -21,15 +22,32 @@ import (
 func nativeDashboardCmd() *cobra.Command {
 	var config nativedashboard.Config
 	var port int
-	var kubeconfig, kubeContext string
+	var kubeconfig, kubeContext, teamURL, certFile, keyFile string
 	var inCluster bool
-	cmd := &cobra.Command{Use: "native-dashboard", Short: "Run the read-only native Kubernetes dashboard on loopback", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "native-dashboard", Short: "Run the read-only native Kubernetes dashboard (local or authenticated TLS)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := config.Validate(); err != nil {
 			return err
 		}
 		address, err := nativedashboard.ListenAddress(port)
 		if err != nil {
 			return err
+		}
+		var tlsConfig *tls.Config
+		if teamURL != "" {
+			if _, err := nativedashboard.TeamOrigin(teamURL); err != nil {
+				return err
+			}
+			if certFile == "" || keyFile == "" {
+				return fmt.Errorf("--team-url requires --tls-cert-file and --tls-key-file")
+			}
+			certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+			if err != nil {
+				return fmt.Errorf("team dashboard TLS: %w", err)
+			}
+			tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
+			address = fmt.Sprintf("0.0.0.0:%d", port)
+		} else if certFile != "" || keyFile != "" {
+			return fmt.Errorf("--tls-cert-file and --tls-key-file require --team-url (local mode stays loopback-only)")
 		}
 		if inCluster && (kubeconfig != "" || kubeContext != "") {
 			return fmt.Errorf("--in-cluster cannot be combined with kubeconfig or context")
@@ -53,6 +71,15 @@ func nativeDashboardCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		handler := d.Handler()
+		maxHeaderBytes := 8 << 10
+		if tlsConfig != nil {
+			handler, err = d.TeamHandler(teamURL, cfg)
+			if err != nil {
+				return err
+			}
+			maxHeaderBytes = 32 << 10
+		}
 		listener, err := net.Listen("tcp4", address)
 		if err != nil {
 			return err
@@ -64,15 +91,21 @@ func nativeDashboardCmd() *cobra.Command {
 		watchDone := make(chan struct{})
 		go func() { defer close(watchDone); d.Run(watchCtx) }()
 		srv := &http.Server{
-			Handler:           d.Handler(),
+			Handler:           handler,
+			TLSConfig:         tlsConfig,
 			BaseContext:       func(net.Listener) context.Context { return watchCtx },
-			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10,
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeaderBytes,
 			// A fixed WriteTimeout would close healthy long-lived SSE streams.
 			// The streaming handler uses a per-write deadline instead.
 		}
 		done := make(chan error, 1)
-		go func() { done <- srv.Serve(listener) }()
-		fmt.Fprintf(cmd.OutOrStdout(), "Native dashboard: http://%s (read-only, loopback only)\n", listener.Addr())
+		if tlsConfig != nil {
+			go func() { done <- srv.ServeTLS(listener, "", "") }()
+			fmt.Fprintf(cmd.OutOrStdout(), "Native dashboard: %s (read-only, Kubernetes bearer authorization, TLS listener %s)\n", teamURL, listener.Addr())
+		} else {
+			go func() { done <- srv.Serve(listener) }()
+			fmt.Fprintf(cmd.OutOrStdout(), "Native dashboard: http://%s (read-only, loopback only)\n", listener.Addr())
+		}
 		select {
 		case err = <-done:
 		case <-ctx.Done():
@@ -97,10 +130,13 @@ func nativeDashboardCmd() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVarP(&config.Namespace, "namespace", "n", "luncur-apps", "Application, Release and Deployment namespace")
 	flags.StringVar(&config.BuildNamespace, "build-namespace", "", "Optional Build namespace; omit if native builds are disabled")
-	flags.IntVar(&port, "port", 8080, "Loopback HTTP port")
+	flags.IntVar(&port, "port", 8080, "HTTP loopback or authenticated HTTPS port")
+	flags.StringVar(&teamURL, "team-url", "", "Opt in to Kubernetes bearer authorization at this public HTTPS origin")
+	flags.StringVar(&certFile, "tls-cert-file", "", "TLS certificate chain for team mode")
+	flags.StringVar(&keyFile, "tls-key-file", "", "TLS private key for team mode")
 	flags.IntVar(&config.MaxClients, "max-clients", 128, "Maximum concurrent event streams per dashboard process")
 	flags.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig path (standard loading rules by default)")
 	flags.StringVar(&kubeContext, "context", "", "Kubernetes context (default current)")
-	flags.BoolVar(&inCluster, "in-cluster", false, "Use the pod's service account; access via kubectl port-forward only")
+	flags.BoolVar(&inCluster, "in-cluster", false, "Use the pod's service account for shared watches")
 	return cmd
 }
