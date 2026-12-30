@@ -10,6 +10,17 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
+# Bound active release metadata in the sample namespace. Archive old release
+# specifications outside etcd before deleting them; tune per namespace.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: luncur-native-release-limit
+  namespace: luncur-apps
+spec:
+  hard:
+    count/releases.luncur.dev: "200"
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -51,7 +62,7 @@ metadata:
   namespace: luncur-apps
 rules:
   - apiGroups: [luncur.dev]
-    resources: [applications]
+    resources: [applications, releases]
     verbs: [get, list, watch]
   - apiGroups: [luncur.dev]
     resources: [applications/status]

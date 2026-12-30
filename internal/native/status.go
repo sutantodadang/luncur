@@ -12,6 +12,13 @@ import (
 type state struct {
 	phase, reason, message string
 	desired, ready         int64
+	image                  string
+	release                *ReleaseRef
+}
+
+func (st state) resolved(s Spec) state {
+	st.image, st.release = s.Image, s.ReleaseRef
+	return st
 }
 
 func integer(obj map[string]any, path ...string) int64 {
@@ -120,6 +127,12 @@ func (c *Controller) setStatus(ctx context.Context, app *unstructured.Unstructur
 		}
 	}
 	status := map[string]any{"phase": st.phase, "observedGeneration": app.GetGeneration(), "desiredReplicas": st.desired, "availableReplicas": st.ready, "conditions": []any{map[string]any{"type": "Ready", "status": ready, "reason": st.reason, "message": st.message, "observedGeneration": app.GetGeneration(), "lastTransitionTime": transition}}}
+	if st.image != "" {
+		status["resolvedImage"] = st.image
+	}
+	if st.release != nil {
+		status["releaseRef"] = map[string]any{"name": st.release.Name, "uid": string(st.release.UID)}
+	}
 	old, _, _ := unstructured.NestedMap(app.Object, "status")
 	if reflect.DeepEqual(old, status) {
 		return nil

@@ -50,12 +50,30 @@ func (c *Controller) Run(ctx context.Context) error {
 	// Only cache our children, not every workload in a busy namespace.
 	children := dynamicinformer.NewFilteredDynamicSharedInformerFactory(c.client, 0, c.namespace, func(o *metav1.ListOptions) { o.LabelSelector = managedLabel + "=" + manager })
 	ai := apps.ForResource(ApplicationGVR).Informer()
+	if err := ai.AddIndexers(cache.Indexers{releaseIndex: indexReleaseReference}); err != nil {
+		return err
+	}
+	releases := apps.ForResource(ReleaseGVR).Informer()
+	enqueueRelease := func(obj any) { c.enqueueRelease(ai.GetIndexer(), obj) }
+	if _, err := releases.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc: enqueueRelease,
+		UpdateFunc: func(old, new any) {
+			a, ok := old.(*unstructured.Unstructured)
+			b, ok2 := new.(*unstructured.Unstructured)
+			if ok && ok2 && (a.GetUID() != b.GetUID() || a.GetGeneration() != b.GetGeneration() || !reflect.DeepEqual(a.GetDeletionTimestamp(), b.GetDeletionTimestamp())) {
+				enqueueRelease(b)
+			}
+		},
+		DeleteFunc: enqueueRelease,
+	}); err != nil {
+		return err
+	}
 	if _, err := ai.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: c.enqueueApp,
 		UpdateFunc: func(old, new any) {
 			a, ok := old.(*unstructured.Unstructured)
 			b, ok2 := new.(*unstructured.Unstructured)
-			if ok && ok2 && (a.GetGeneration() != b.GetGeneration() || !reflect.DeepEqual(a.GetDeletionTimestamp(), b.GetDeletionTimestamp())) {
+			if ok && ok2 && (a.GetUID() != b.GetUID() || a.GetGeneration() != b.GetGeneration() || !reflect.DeepEqual(a.GetDeletionTimestamp(), b.GetDeletionTimestamp())) {
 				c.enqueueApp(b)
 			}
 		},
@@ -66,7 +84,7 @@ func (c *Controller) Run(ctx context.Context) error {
 	if c.routes {
 		gvrs = append(gvrs, routeGVR)
 	}
-	synced := []cache.InformerSynced{ai.HasSynced}
+	synced := []cache.InformerSynced{ai.HasSynced, releases.HasSynced}
 	for _, gvr := range gvrs {
 		inf := children.ForResource(gvr).Informer()
 		if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: c.enqueueChild, UpdateFunc: func(old, new any) { c.enqueueChild(old); c.enqueueChild(new) }, DeleteFunc: c.enqueueChild}); err != nil {
@@ -164,18 +182,25 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 	if err != nil {
 		return c.setStatus(ctx, app, state{phase: "Failed", reason: "InvalidSpec", message: err.Error()})
 	}
+	if spec.ReleaseRef != nil {
+		image, failure, resolveErr := c.resolveRelease(ctx, *spec.ReleaseRef)
+		if image == "" {
+			return errors.Join(resolveErr, c.setStatus(ctx, app, failure))
+		}
+		spec.Image = image
+	}
 	st, err := c.reconcileChildren(ctx, app, spec)
 	if errors.Is(err, errRemovalPending) {
-		return errors.Join(err, c.setStatus(ctx, app, state{phase: "Progressing", reason: "RemovalPending", message: "Waiting for previously managed resource to be removed"}))
+		return errors.Join(err, c.setStatus(ctx, app, state{phase: "Progressing", reason: "RemovalPending", message: "Waiting for previously managed resource to be removed"}.resolved(spec)))
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return err
 		}
-		statusErr := c.setStatus(ctx, app, state{phase: "Failed", reason: "ReconcileError", message: "Unable to reconcile owned resources; inspect operator logs"})
+		statusErr := c.setStatus(ctx, app, state{phase: "Failed", reason: "ReconcileError", message: "Unable to reconcile owned resources; inspect operator logs"}.resolved(spec))
 		return errors.Join(err, statusErr)
 	}
-	return c.setStatus(ctx, app, st)
+	return c.setStatus(ctx, app, st.resolved(spec))
 }
 
 func (c *Controller) reconcileChildren(ctx context.Context, app *unstructured.Unstructured, s Spec) (state, error) {
