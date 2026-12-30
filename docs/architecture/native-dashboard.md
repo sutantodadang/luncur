@@ -30,7 +30,7 @@ kubectl -n luncur-native-system port-forward deploy/luncur-native-dashboard 8080
 
 The sample Deployment has two independent replicas and namespace-scoped read-only Roles. It intentionally has **no Service or Ingress**, listens inside the pod on loopback only, denies ordinary ingress when the cluster enforces NetworkPolicy, and rejects non-loopback Host headers and cross-origin requests. Port-forward access depends on Kubernetes RBAC for the pod and port-forward subresource. A port-forward session is tied to one pod; reconnect the tunnel if that pod disappears. On a local kubeconfig launch, other local processes able to access loopback can read the dashboard. Treat it as an operator's private tool, not a multi-user authenticated service.
 
-Do not expose it through an unauthenticated proxy, public tunnel, or ingress. Mobile access requires a secure local tunnel with a loopback endpoint; the responsive layout itself works independently of device width. Browser-level OIDC, per-user authorization, and multi-tenant write access are future work.
+Do not expose it through an unauthenticated proxy, public tunnel, or ingress. Mobile access requires a secure local tunnel with a loopback endpoint; the responsive layout itself works independently of device width. For authenticated team access, use the separate [OIDC gateway and Kubernetes RBAC mode](native-dashboard-team.md). The original loopback deployment is not a public service.
 
 ## Live behavior and scale
 
@@ -40,7 +40,7 @@ Each browser opens one server-sent event (SSE) connection. An atomic initial sna
 
 Each replica limits simultaneous SSE clients (default 128, configurable with `--max-clients`, up to 1024), uses 64 delta slots per client, and disconnects slow consumers instead of blocking Kubernetes watches. Per-write deadlines limit stuck connections. Watch/cache size scales with namespace resource count, not connected browsers; use namespace quotas and appropriate pod resource limits for large teams. Readiness requires all configured sources to be initially synchronized and connected; the UI can still show partially available sources in local mode. This implementation has no measured throughput or availability SLA yet.
 
-The initial dashboard is read-only by design. It shows the equivalent Kubernetes inspection command on every resource row and updates automatically after changes made with kubectl or native release/build commands. It does not replace the legacy panel or provide raw env editing, build submission, promotion, log querying or destructive actions. Such operations require a separate authenticated and authorized API design; audit/log retention remains in external collectors.
+The initial dashboard is read-only by design. It shows the equivalent Kubernetes inspection command on every resource row and updates automatically after changes made with kubectl or native release/build commands. It does not replace the legacy panel or provide raw env editing, build submission, promotion, log querying or destructive actions. The optional [team mode](native-dashboard-team.md) authorizes read access only; mutations still require a separate authenticated and authorized API design; audit/log retention remains in external collectors.
 
 ## Validate
 

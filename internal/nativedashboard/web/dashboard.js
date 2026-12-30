@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
+  const teamMode = document.documentElement.dataset.teamMode === 'true';
   const kinds = ['applications', 'deployments', 'builds', 'releases'];
   const names = {applications: 'Applications', deployments: 'Deployments', builds: 'Builds', releases: 'Releases'};
   const resources = {applications: 'applications.luncur.dev', deployments: 'deployments.apps', builds: 'builds.luncur.dev', releases: 'releases.luncur.dev'};
@@ -38,7 +39,13 @@
     connected = false;
     chip($('connection'), 'Reconnecting');
     if (stream) { stream.close(); stream = null; }
-    schedule();
+    if (teamMode) {
+      // A disconnected team session may have lost authorization. Remove
+      // resource names, counts, details and ticker immediately, also on BFCache.
+      data.clear(); sources.clear(); initialized = false; page = 0;
+      message('Access or connection lost · data cleared');
+      render();
+    } else schedule();
     // Explicit retry handles HTTP 503/closed EventSource as well as network errors.
     if (!reconnectTimer && !stopped) {
       reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, reconnectDelay + Math.floor(Math.random() * 400));
@@ -82,6 +89,7 @@
       sources.set(src.kind, src); message(names[src.kind] + ' · ' + src.state); schedule();
     });
     handle('heartbeat', () => {});
+    handle('access-lost', () => { if (teamMode) disconnect(); });
     current.onerror = () => { if (stream === current) disconnect(); };
   }
 
@@ -150,7 +158,7 @@
     const stale = !connected || !src || src.state !== 'Watching';
     notice.hidden = !stale;
     if (stale) {
-      notice.textContent = !connected ? (initialized ? 'Connection lost. Showing last known data; reconnecting automatically.' : 'Waiting for the first Kubernetes snapshot.') :
+      notice.textContent = !connected ? (teamMode ? 'Waiting for authorized connection. If access is lost, reload to sign in again or check namespace permissions.' : initialized ? 'Connection lost. Showing last known data; reconnecting automatically.' : 'Waiting for the first Kubernetes snapshot.') :
         !src ? 'This resource watch is not configured. Start the dashboard with --build-namespace to include Builds.' :
         'Kubernetes watch ' + src.state.toLowerCase() + '. Last known data may be incomplete or stale. Check namespace, CRD and RBAC.';
     }
@@ -191,7 +199,7 @@
   }
   try { theme(localStorage.getItem('luncur-native-theme') === 'light' ? 'light' : 'dark'); } catch (_) { theme('dark'); }
   $('theme').addEventListener('click', () => theme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
-  window.addEventListener('pagehide', () => { stopped = true; if (stream) stream.close(); if (reconnectTimer) clearTimeout(reconnectTimer); reconnectTimer = null; });
+  window.addEventListener('pagehide', () => { stopped = true; if (stream) stream.close(); if (reconnectTimer) clearTimeout(reconnectTimer); reconnectTimer = null; if (teamMode) disconnect(); });
   window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; disconnect(); } });
   // Only checks the browser connection, never polls the Kubernetes API.
   const checkStream = () => { if (!stopped && connected && !document.hidden && Date.now() - lastSeen > 45000) disconnect(); };

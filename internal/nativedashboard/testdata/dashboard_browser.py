@@ -85,5 +85,22 @@ with sync_playwright() as p:
     page.locator("#theme").click()
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
     assert not errors, errors
+    # The test gateway injects Authorization (not JavaScript). A permission
+    # revocation on the real team handler must clear even previously open rows.
+    team_url = sys.argv[2]
+    team = browser.new_page(viewport={"width": 390, "height": 844}, ignore_https_errors=True)
+    team.on("pageerror", lambda error: errors.append(str(error)))
+    team.goto(team_url, wait_until="domcontentloaded")
+    expect(team.locator("html")).to_have_attribute("data-team-mode", "true")
+    expect(team.locator("#connection")).to_have_text("Connected")
+    expect(team.locator("#rows .name")).to_have_text("private")
+    team.locator("#rows summary").click()
+    assert team.request.post(team_url + "/__test/revoke").ok
+    expect(team.locator("#rows .resource-row")).to_have_count(0, timeout=45000)
+    expect(team.locator("#metric-applications")).to_have_text("—")
+    expect(team.locator("#connection-notice")).to_contain_text("authorized connection")
+    expect(team.locator("#latest")).to_contain_text("data cleared")
+    assert "private" not in team.locator("body").inner_text()
+    assert not errors, errors
     browser.close()
-print("Native dashboard Chromium: live deltas, scroll/focus/disclosure, reconnect, stale sources, pagination, and mobile widths passed")
+print("Native dashboard Chromium: live deltas, scroll/focus/disclosure, reconnect, stale sources, pagination, mobile widths, and team access revocation passed")

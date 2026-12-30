@@ -14,6 +14,10 @@ func TestNativeDashboardFlags(t *testing.T) {
 		{[]string{"native-dashboard", "--port=0"}, "dashboard port"},
 		{[]string{"native-dashboard", "--max-clients=0"}, "maximum clients"},
 		{[]string{"native-dashboard", "--in-cluster", "--context=other"}, "--in-cluster cannot"},
+		{[]string{"native-dashboard", "--team-url=http://dashboard.example.com"}, "canonical HTTPS"},
+		{[]string{"native-dashboard", "--team-url=https://dashboard.example.com"}, "requires --tls-cert-file"},
+		{[]string{"native-dashboard", "--tls-cert-file=x"}, "require --team-url"},
+		{[]string{"native-dashboard", "--team-url=https://dashboard.example.com", "--tls-cert-file=missing", "--tls-key-file=missing"}, "team dashboard TLS"},
 	} {
 		cmd := newRoot()
 		cmd.SetArgs(tc.args)

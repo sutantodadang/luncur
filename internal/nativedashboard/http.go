@@ -1,15 +1,19 @@
 package nativedashboard
 
 import (
+	"bytes"
+	"context"
 	"embed"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	staticassets "github.com/sutantodadang/luncur/internal/server/static"
+	"k8s.io/client-go/rest"
 )
 
 //go:embed web/*
@@ -18,9 +22,42 @@ var web embed.FS
 // Handler serves an embedded, read-only dashboard and SSE over a loopback
 // listener. Reject non-loopback Hosts to prevent DNS-rebinding access.
 func (d *Dashboard) Handler() http.Handler {
+	return d.handler(nil, nil)
+}
+
+// TeamHandler authenticates requests via the Kubernetes API, authorizes the
+// entire shared watch scope and renews authorization on long-lived streams.
+// Use only on a TLS listener and preserve the public Host through the gateway.
+func (d *Dashboard) TeamHandler(publicURL string, cfg *rest.Config) (http.Handler, error) {
+	origin, err := TeamOrigin(publicURL)
+	if err != nil {
+		return nil, err
+	}
+	access, err := newTeamAccess(cfg, d.scope)
+	if err != nil {
+		return nil, err
+	}
+	return d.handler(origin, access), nil
+}
+
+func (d *Dashboard) handler(origin *url.URL, access *teamAccess) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		serveAsset(w, "web/index.html", "text/html; charset=utf-8")
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if access == nil {
+			serveAsset(w, "web/index.html", "text/html; charset=utf-8")
+			return
+		}
+		if status := access.authorize(r.Context(), bearer(r)); status != http.StatusOK {
+			denyAccess(w, status)
+			return
+		}
+		data, err := web.ReadFile("web/index.html")
+		if err != nil {
+			http.Error(w, "asset unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(bytes.Replace(data, []byte(`data-theme="dark"`), []byte(`data-theme="dark" data-team-mode="true"`), 1))
 	})
 	mux.HandleFunc("GET /assets/style.css", func(w http.ResponseWriter, _ *http.Request) {
 		serveAsset(w, "web/style.css", "text/css; charset=utf-8")
@@ -29,7 +66,19 @@ func (d *Dashboard) Handler() http.Handler {
 		serveAsset(w, "web/dashboard.js", "text/javascript; charset=utf-8")
 	})
 	mux.HandleFunc("GET /assets/{font}", font)
-	mux.HandleFunc("GET /events", d.events)
+	mux.HandleFunc("GET /events", func(w http.ResponseWriter, r *http.Request) {
+		if access == nil {
+			d.events(w, r)
+			return
+		}
+		token := bearer(r)
+		check := func(ctx context.Context) int { return access.authorize(ctx, token) }
+		if status := check(r.Context()); status != http.StatusOK {
+			denyAccess(w, status)
+			return
+		}
+		d.streamAuthorized(w, r, 15*time.Second, 10*time.Second, accessLease, check)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
 		if !d.hub.ready() {
@@ -45,9 +94,20 @@ func (d *Dashboard) Handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		if !loopbackHost(r.Host) || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host) ||
-			r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Sec-Fetch-Site") == "same-site" {
-			http.Error(w, "dashboard requires a same-origin loopback request", http.StatusForbidden)
+		expectedOrigin := "http://" + r.Host
+		validHost := loopbackHost(r.Host)
+		if origin != nil {
+			expectedOrigin = origin.String()
+			validHost = r.TLS != nil && r.Host == origin.Host
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		crossSite := r.Header.Get("Sec-Fetch-Site") == "cross-site" || r.Header.Get("Sec-Fetch-Site") == "same-site"
+		// An OIDC gateway may redirect a top-level document navigation from
+		// the IdP. Permit only the read-only shell, never a cross-site SSE.
+		teamNavigation := origin != nil && r.Method == http.MethodGet && r.URL.Path == "/" &&
+			r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Mode") == "navigate" && r.Header.Get("Sec-Fetch-Dest") == "document"
+		if !validHost || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != expectedOrigin) || (crossSite && !teamNavigation) {
+			http.Error(w, "dashboard requires a same-origin request on its configured listener", http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -92,6 +152,10 @@ func (d *Dashboard) events(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) stream(w http.ResponseWriter, r *http.Request, heartbeat, writeTimeout time.Duration) {
+	d.streamAuthorized(w, r, heartbeat, writeTimeout, 0, nil)
+}
+
+func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, heartbeat, writeTimeout, lease time.Duration, check func(context.Context) int) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -143,6 +207,30 @@ func (d *Dashboard) stream(w http.ResponseWriter, r *http.Request, heartbeat, wr
 	}
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
+	var authTimer *time.Timer
+	var authDue <-chan time.Time
+	var expires time.Time
+	if check != nil {
+		expires = time.Now().Add(lease)
+		authTimer = time.NewTimer(lease)
+		defer authTimer.Stop()
+		authDue = authTimer.C
+	}
+	// Check before every outgoing delta as well as on the timer so a busy
+	// stream cannot indefinitely postpone revocation. During reviews no
+	// resource data is sent; failures (including API outage) close the stream.
+	renew := func() bool {
+		if check == nil || time.Now().Before(expires) {
+			return true
+		}
+		if check(r.Context()) != http.StatusOK {
+			_ = write("event: access-lost\ndata: {}\n\n")
+			return false
+		}
+		expires = time.Now().Add(lease)
+		authTimer.Reset(lease)
+		return true
+	}
 	for {
 		// Prefer eviction/cancellation to draining the bounded backlog.
 		select {
@@ -157,11 +245,21 @@ func (d *Dashboard) stream(w http.ResponseWriter, r *http.Request, heartbeat, wr
 			return
 		case <-r.Context().Done():
 			return
+		case <-authDue:
+			if !renew() {
+				return
+			}
 		case e := <-sub.events:
+			if !renew() || r.Context().Err() != nil {
+				return
+			}
 			if err = send(e); err != nil {
 				return
 			}
 		case <-ticker.C:
+			if !renew() {
+				return
+			}
 			if err = write("event: heartbeat\ndata: {}\n\n"); err != nil {
 				return
 			}
@@ -170,7 +268,7 @@ func (d *Dashboard) stream(w http.ResponseWriter, r *http.Request, heartbeat, wr
 }
 
 // ListenAddress validates the local TCP port and returns a loopback address.
-// No bind-all option is intentionally provided until per-user auth exists.
+// Team mode uses a separate explicit TLS listener.
 func ListenAddress(port int) (string, error) {
 	if port < 1 || port > 65535 {
 		return "", fmt.Errorf("dashboard port must be between 1 and 65535")
