@@ -9,12 +9,12 @@ rules:
   - level: Metadata
     resources:
       - group: luncur.dev
-        resources: [applications, releases]
+        resources: [applications, releases, builds]
     # Include reads and denied requests for auditing; status churn is excluded.
   - level: None
     resources:
       - group: luncur.dev
-        resources: [applications/status]
+        resources: [applications/status, builds/status]
   - level: Metadata
-    namespaces: [luncur-apps, luncur-native-system]
+    namespaces: [luncur-apps, luncur-native-system, luncur-builds]
   - level: None

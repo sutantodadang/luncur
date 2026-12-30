@@ -1,0 +1,12 @@
+# Replace the URL and commit with a public repository containing a Dockerfile.
+apiVersion: luncur.dev/v1alpha1
+kind: Build
+metadata:
+  name: hello-build
+  namespace: luncur-builds
+spec:
+  gitURL: https://github.com/example/hello
+  commit: "0123456789abcdef0123456789abcdef01234567"
+  repository: hello
+  context: "."
+  timeoutSeconds: 900

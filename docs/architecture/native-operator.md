@@ -117,3 +117,7 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 ## Deliberate scope of the first native runtime
 
 This is not feature parity with the existing dashboard/CLI/server. The current slices are prebuilt-image web/worker applications, immutable image Releases with explicit promotion/rollback and archival export, native rolling updates/scaling, optional routes, status and restart-safe reconciliation. `kubectl` is the authenticated client; no new open HTTP endpoint is exposed. The existing UI and API continue using the legacy path. Future slices need a declarative Build pipeline, authenticated SSE dashboard using Kubernetes authorization, organization/approval policy, stateful add-ons, migrations and performance/failover measurements. Do not advertise this as an enterprise SLA or move existing production apps without a tested migration plan. Argo/GitOps tools can operate these CRDs via the Kubernetes API today.
+
+## Optional native build pipeline
+
+For Git-to-image builds with independently provisioned BuildKit, see [native build pipeline](native-build.md). The base operator remains build-independent.

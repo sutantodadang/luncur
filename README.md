@@ -50,7 +50,7 @@ Changed your mind? **Adopt** it back. No lock-in in either direction.
 
 ## Experimental Kubernetes-native operator
 
-A new opt-in runtime reconciles namespaced Application CRDs into standard Kubernetes workloads without a Luncur database. Immutable digest-pinned Release CRDs support explicit image promotion/rollback and exportable metadata for external archival. See [native operator quickstart and scope](docs/architecture/native-operator.md). Existing `luncur up` and `serve` are unchanged.
+A new opt-in runtime reconciles namespaced Application CRDs into standard Kubernetes workloads without a Luncur database. Immutable digest-pinned Release CRDs support explicit image promotion/rollback and exportable metadata for external archival. The optional [native Build pipeline](docs/architecture/native-build.md) uses restricted Kubernetes Jobs and a separately provisioned mTLS BuildKit backend to publish digest-pinned images for explicit promotion. See [native operator quickstart and scope](docs/architecture/native-operator.md). Existing `luncur up` and `serve` are unchanged.
 
 ## ✨ Features
 

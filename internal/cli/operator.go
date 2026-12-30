@@ -59,46 +59,7 @@ func operatorCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		// Unique identity on process restart, even if the pod/hostname is reused.
-		host, err := os.Hostname()
-		if err != nil {
-			return err
-		}
-		lock := &resourcelock.LeaseLock{LeaseMeta: metav1.ObjectMeta{Namespace: leaseNamespace, Name: leaseName}, Client: leases, LockConfig: resourcelock.ResourceLockConfig{Identity: host + "_" + string(uuid.NewUUID())}}
-		// An exit after loss of leadership forces a fresh informer/controller on
-		// restart. Do not release immediately: an API call may still be in flight.
-		electionCtx, cancelElection := context.WithCancel(ctx)
-		defer cancelElection()
-		result := make(chan error, 1)
-		started := make(chan struct{})
-		elector, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{Lock: lock, LeaseDuration: 15 * time.Second, RenewDeadline: 10 * time.Second, RetryPeriod: 2 * time.Second, ReleaseOnCancel: false, Name: "luncur-native", Callbacks: leaderelection.LeaderCallbacks{
-			OnStartedLeading: func(leaderCtx context.Context) { close(started); result <- ctrl.Run(leaderCtx); cancelElection() },
-			OnStoppedLeading: func() {},
-		}})
-		if err != nil {
-			return err
-		}
-		elector.Run(electionCtx)
-		shouldWait := elector.IsLeader()
-		select {
-		case <-started:
-			shouldWait = true
-		default:
-		}
-		if shouldWait {
-			select {
-			case err := <-result:
-				if err != nil {
-					return err
-				}
-			case <-time.After(35 * time.Second):
-				return fmt.Errorf("native controller did not stop after lease ended")
-			}
-		}
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("native operator lost leadership")
+		return runNativeLeader(ctx, leases, leaseNamespace, leaseName, ctrl.Run)
 	}}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Application namespace to reconcile (required; never all namespaces)")
 	cmd.Flags().StringVar(&leaseNamespace, "lease-namespace", "luncur-native-system", "Namespace of the coordination Lease")
@@ -107,4 +68,48 @@ func operatorCmd() *cobra.Command {
 	cmd.Flags().IntVar(&workers, "workers", 2, "Maximum parallel application reconciliations")
 	cmd.Flags().BoolVar(&gateway, "gateway", false, "Manage HTTPRoutes (requires Gateway API CRDs and RBAC)")
 	return cmd
+}
+
+// runNativeLeader shares the same failover and shutdown contract across native controllers.
+func runNativeLeader(ctx context.Context, leases coordination.CoordinationV1Interface, leaseNamespace, leaseName string, run func(context.Context) error) error {
+	// Unique identity on process restart, even if the pod/hostname is reused.
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	lock := &resourcelock.LeaseLock{LeaseMeta: metav1.ObjectMeta{Namespace: leaseNamespace, Name: leaseName}, Client: leases, LockConfig: resourcelock.ResourceLockConfig{Identity: host + "_" + string(uuid.NewUUID())}}
+	// An exit after loss of leadership forces a fresh informer/controller on
+	// restart. Do not release immediately: an API call may still be in flight.
+	electionCtx, cancelElection := context.WithCancel(ctx)
+	defer cancelElection()
+	result := make(chan error, 1)
+	started := make(chan struct{})
+	elector, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{Lock: lock, LeaseDuration: 15 * time.Second, RenewDeadline: 10 * time.Second, RetryPeriod: 2 * time.Second, ReleaseOnCancel: false, Name: leaseName, Callbacks: leaderelection.LeaderCallbacks{
+		OnStartedLeading: func(leaderCtx context.Context) { close(started); result <- run(leaderCtx); cancelElection() },
+		OnStoppedLeading: func() {},
+	}})
+	if err != nil {
+		return err
+	}
+	elector.Run(electionCtx)
+	shouldWait := elector.IsLeader()
+	select {
+	case <-started:
+		shouldWait = true
+	default:
+	}
+	if shouldWait {
+		select {
+		case err := <-result:
+			if err != nil {
+				return err
+			}
+		case <-time.After(35 * time.Second):
+			return fmt.Errorf("native controller did not stop after lease ended")
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	return fmt.Errorf("native operator lost leadership")
 }
