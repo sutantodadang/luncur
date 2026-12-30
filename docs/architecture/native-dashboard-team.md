@@ -172,6 +172,4 @@ high-traffic or HA SLA is asserted without benchmarks. Reader and team-mode
 RBAC checks use independent credentials and TLS transports. The gateway/IdP and
 Kubernetes are external availability dependencies.
 
-The native dashboard remains read-only. Mutations, secret access, and audit
-retention APIs require a separate design; do not use the watch-reader identity
-to perform actions on a user's behalf.
+The native dashboard remains read-only by default. For explicit Application edits, see [native dashboard mutations](native-dashboard-mutations.md). The watch-reader identity never performs actions on a user's behalf. Secret value access and audit retention remain separate.

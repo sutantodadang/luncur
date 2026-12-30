@@ -92,15 +92,76 @@ with sync_playwright() as p:
     team.on("pageerror", lambda error: errors.append(str(error)))
     team.goto(team_url, wait_until="domcontentloaded")
     expect(team.locator("html")).to_have_attribute("data-team-mode", "true")
+    expect(team.locator("html")).to_have_attribute("data-mutations", "true")
     expect(team.locator("#connection")).to_have_text("Connected")
     expect(team.locator("#rows .name")).to_have_text("private")
     team.locator("#rows summary").click()
+    manage = team.locator("#rows .edit-app")
+    manage.scroll_into_view_if_needed()
+    team.evaluate("""() => {
+        window.__teamRow = document.querySelector('#rows .resource-row');
+        document.querySelector('#rows .edit-app').addEventListener('click', () => { window.__teamScroll = window.scrollY; }, {capture: true, once: true});
+        window.__teamDocument = 'preserved';
+    }""")
+    manage.click()
+    expect(team.locator("#mutation-form")).to_be_visible()
+    team.locator("#mutation-replicas").fill("2")
+    assert team.request.post(team_url + "/__test/external-change").ok
+    expect(team.locator("#rows .image")).to_have_text("registry.example.com/app:external")
+    expect(team.locator("#mutation-replicas")).to_have_value("2")
+    team.locator("#mutation-apply").click()
+    expect(team.locator("#mutation-status")).to_contain_text("resource changed")
+    expect(team.locator("#mutation-replicas")).to_have_value("2")
+    expect(team.locator("#mutation-apply")).to_be_disabled()
+    team.locator("#mutation-reload").click()
+    expect(team.locator("#mutation-form")).to_be_visible()
+    team.locator("#mutation-replicas").fill("3")
+    team.locator("#mutation-apply").click()
+    expect(team.locator("#mutation-dialog")).not_to_be_visible()
+    expect(team.locator("#rows .summary")).to_have_text("3 / 3 available")
+    expect(team.locator("#rows details")).to_have_attribute("open", "")
+    preserved = team.evaluate("""() => ({
+        document: window.__teamDocument === 'preserved',
+        row: window.__teamRow === document.querySelector('#rows .resource-row'),
+        before: window.__teamScroll, after: window.scrollY,
+        max: document.documentElement.scrollHeight - window.innerHeight
+    })""")
+    assert preserved["document"] and preserved["row"] and abs(min(preserved["before"], preserved["max"]) - preserved["after"]) <= 2, f"mutation reset row or scroll: {preserved}"
+    manage.click()
+    expect(team.locator("#mutation-form")).to_be_visible()
+    team.locator("#mutation-action").select_option("environment")
+    team.locator("#mutation-configmaps").fill("new-config")
+    team.locator("#mutation-secrets").fill("new-secret-ref")
+    team.locator("#mutation-apply").click()
+    expect(team.locator("#mutation-dialog")).not_to_be_visible()
+    manage.click()
+    expect(team.locator("#mutation-form")).to_be_visible()
+    team.locator("#mutation-action").select_option("environment")
+    expect(team.locator("#mutation-configmaps")).to_have_value("new-config")
+    expect(team.locator("#mutation-secrets")).to_have_value("new-secret-ref")
+    team.locator("#mutation-action").select_option("release")
+    team.locator("#mutation-release").fill("v1")
+    expect(team.locator("#mutation-preview")).to_contain_text("v1")
+    team.locator("#mutation-apply").click()
+    expect(team.locator("#mutation-dialog")).not_to_be_visible()
+    manage.click()
+    expect(team.locator("#mutation-form")).to_be_visible()
+    team.locator("#mutation-action").select_option("environment")
+    expect(team.locator("#mutation-secrets")).to_have_value("new-secret-ref")
+    for width in (320, 390, 768):
+        team.set_viewport_size({"width": width, "height": 844})
+        assert team.evaluate("document.querySelector('#mutation-dialog').scrollWidth <= document.querySelector('#mutation-dialog').clientWidth + 1"), f"editor overflow at {width}px"
+    if os.getenv("LUNCUR_DASHBOARD_SCREENSHOT"):
+        team.set_viewport_size({"width": 390, "height": 844})
+        team.screenshot(path=os.environ["LUNCUR_DASHBOARD_SCREENSHOT"] + "-mutation-mobile.png")
     assert team.request.post(team_url + "/__test/revoke").ok
     expect(team.locator("#rows .resource-row")).to_have_count(0, timeout=45000)
     expect(team.locator("#metric-applications")).to_have_text("—")
+    expect(team.locator("#mutation-dialog")).not_to_be_visible()
+    expect(team.locator("#mutation-secrets")).to_have_value("")
     expect(team.locator("#connection-notice")).to_contain_text("authorized connection")
     expect(team.locator("#latest")).to_contain_text("data cleared")
     assert "private" not in team.locator("body").inner_text()
     assert not errors, errors
     browser.close()
-print("Native dashboard Chromium: live deltas, scroll/focus/disclosure, reconnect, stale sources, pagination, mobile widths, and team access revocation passed")
+print("Native dashboard Chromium: live deltas, scroll/focus/disclosure, reconnect, stale sources, pagination, mobile widths, guarded mutations, conflict preservation and team access revocation passed")

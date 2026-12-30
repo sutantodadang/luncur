@@ -1,6 +1,6 @@
 # Native live dashboard (experimental)
 
-The native dashboard is a separate, optional **read-only** view of the Kubernetes-native runtime. It does not start the legacy Luncur HTTP server, open SQLite/PostgreSQL, or depend on Redis. Install the [native operator](native-operator.md) first. [Native Builds](native-build.md) are optional.
+The native dashboard is a separate, optional **read-only by default** view of the Kubernetes-native runtime. It does not start the legacy Luncur HTTP server, open SQLite/PostgreSQL, or depend on Redis. Install the [native operator](native-operator.md) first. [Native Builds](native-build.md) are optional.
 
 ## Launch locally
 
@@ -40,7 +40,7 @@ Each browser opens one server-sent event (SSE) connection. An atomic initial sna
 
 Each replica limits simultaneous SSE clients (default 128, configurable with `--max-clients`, up to 1024), uses 64 delta slots per client, and disconnects slow consumers instead of blocking Kubernetes watches. Per-write deadlines limit stuck connections. Watch/cache size scales with namespace resource count, not connected browsers; use namespace quotas and appropriate pod resource limits for large teams. Readiness requires all configured sources to be initially synchronized and connected; the UI can still show partially available sources in local mode. This implementation has no measured throughput or availability SLA yet.
 
-The initial dashboard is read-only by design. It shows the equivalent Kubernetes inspection command on every resource row and updates automatically after changes made with kubectl or native release/build commands. It does not replace the legacy panel or provide raw env editing, build submission, promotion, log querying or destructive actions. The optional [team mode](native-dashboard-team.md) authorizes read access only; mutations still require a separate authenticated and authorized API design; audit/log retention remains in external collectors.
+The initial dashboard is read-only by design. It shows the equivalent Kubernetes inspection command on every resource row and updates automatically after changes made with kubectl or native release/build commands. The default read-only mode does not replace the legacy panel or provide raw env editing, build submission, promotion, log querying or destructive actions. The optional [team mode](native-dashboard-team.md) authorizes read access by default, with [explicit authenticated Application mutations](native-dashboard-mutations.md) available separately. Audit/log retention remains in external collectors.
 
 ## Validate
 

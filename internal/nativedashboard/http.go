@@ -22,13 +22,23 @@ var web embed.FS
 // Handler serves an embedded, read-only dashboard and SSE over a loopback
 // listener. Reject non-loopback Hosts to prevent DNS-rebinding access.
 func (d *Dashboard) Handler() http.Handler {
-	return d.handler(nil, nil)
+	return d.handler(nil, nil, nil)
 }
 
 // TeamHandler authenticates requests via the Kubernetes API, authorizes the
 // entire shared watch scope and renews authorization on long-lived streams.
 // Use only on a TLS listener and preserve the public Host through the gateway.
 func (d *Dashboard) TeamHandler(publicURL string, cfg *rest.Config) (http.Handler, error) {
+	return d.teamHandler(publicURL, cfg, false)
+}
+
+// TeamMutationHandler explicitly enables the narrow Application mutation API.
+// It uses the caller's Kubernetes bearer token, never the watch reader.
+func (d *Dashboard) TeamMutationHandler(publicURL string, cfg *rest.Config) (http.Handler, error) {
+	return d.teamHandler(publicURL, cfg, true)
+}
+
+func (d *Dashboard) teamHandler(publicURL string, cfg *rest.Config, enableMutations bool) (http.Handler, error) {
 	origin, err := TeamOrigin(publicURL)
 	if err != nil {
 		return nil, err
@@ -37,10 +47,17 @@ func (d *Dashboard) TeamHandler(publicURL string, cfg *rest.Config) (http.Handle
 	if err != nil {
 		return nil, err
 	}
-	return d.handler(origin, access), nil
+	var mutationAPI *mutations
+	if enableMutations {
+		mutationAPI, err = newMutations(access, origin.String())
+		if err != nil {
+			return nil, err
+		}
+	}
+	return d.handler(origin, access, mutationAPI), nil
 }
 
-func (d *Dashboard) handler(origin *url.URL, access *teamAccess) http.Handler {
+func (d *Dashboard) handler(origin *url.URL, access *teamAccess, mutationAPI *mutations) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		if access == nil {
@@ -57,11 +74,22 @@ func (d *Dashboard) handler(origin *url.URL, access *teamAccess) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(bytes.Replace(data, []byte(`data-theme="dark"`), []byte(`data-theme="dark" data-team-mode="true"`), 1))
+		attrs := `data-theme="dark" data-team-mode="true"`
+		if mutationAPI != nil {
+			attrs += ` data-mutations="true"`
+		}
+		_, _ = w.Write(bytes.Replace(data, []byte(`data-theme="dark"`), []byte(attrs), 1))
 	})
 	mux.HandleFunc("GET /assets/style.css", func(w http.ResponseWriter, _ *http.Request) {
 		serveAsset(w, "web/style.css", "text/css; charset=utf-8")
 	})
+	mux.HandleFunc("GET /assets/mutations.js", func(w http.ResponseWriter, _ *http.Request) {
+		serveAsset(w, "web/mutations.js", "text/javascript; charset=utf-8")
+	})
+	if mutationAPI != nil {
+		mux.HandleFunc("GET /api/applications/{name}/mutation", mutationAPI.serve)
+		mux.HandleFunc("POST /api/applications/{name}/mutation", mutationAPI.serve)
+	}
 	mux.HandleFunc("GET /assets/dashboard.js", func(w http.ResponseWriter, _ *http.Request) {
 		serveAsset(w, "web/dashboard.js", "text/javascript; charset=utf-8")
 	})

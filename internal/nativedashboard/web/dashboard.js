@@ -2,6 +2,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const teamMode = document.documentElement.dataset.teamMode === 'true';
+  const mutationsEnabled = teamMode && document.documentElement.dataset.mutations === 'true';
   const kinds = ['applications', 'deployments', 'builds', 'releases'];
   const names = {applications: 'Applications', deployments: 'Deployments', builds: 'Builds', releases: 'Releases'};
   const resources = {applications: 'applications.luncur.dev', deployments: 'deployments.apps', builds: 'builds.luncur.dev', releases: 'releases.luncur.dev'};
@@ -23,6 +24,14 @@
     requestAnimationFrame(() => { pendingRender = false; render(); });
   }
   function message(text) { $('latest').textContent = text; }
+  const editor = mutationsEnabled ? window.createNativeMutationEditor({
+    row: key => data.get(key),
+    releases: namespace => [...data.values()].filter(r => r.kind === 'releases' && r.namespace === namespace && r.phase !== 'Terminating'),
+    available: key => connected && sources.get('applications')?.state === 'Watching' && data.has(key),
+    accepted: row => message(row.namespace + '/' + row.name + ' · Desired state accepted; watching rollout'),
+    unauthorized: () => disconnect()
+  }) : null;
+  if (editor) $('dashboard-mode').textContent = 'Team mode · Kubernetes RBAC';
   function validRow(row) {
     return row && kinds.includes(row.kind) && typeof row.key === 'string' && typeof row.uid === 'string' &&
       typeof row.name === 'string' && typeof row.namespace === 'string';
@@ -42,6 +51,7 @@
     if (teamMode) {
       // A disconnected team session may have lost authorization. Remove
       // resource names, counts, details and ticker immediately, also on BFCache.
+      if (editor) editor.clear();
       data.clear(); sources.clear(); initialized = false; page = 0;
       message('Access or connection lost · data cleared');
       render();
@@ -111,6 +121,7 @@
   function createRow(key) {
     const node = $('resource-template').content.firstElementChild.cloneNode(true);
     node.dataset.key = key;
+    if (editor) node.querySelector('.edit-app').addEventListener('click', event => editor.open(key, event.currentTarget));
     node.querySelector('.copy').addEventListener('click', async () => {
       const button = node.querySelector('.copy');
       try {
@@ -137,6 +148,9 @@
     put(node, '.image', row.image || (row.release ? 'Release ' + row.release : '—'));
     put(node, '.revision', row.revision || (row.owner ? 'App ' + row.owner : row.release ? 'Release ' + row.release : '—'));
     put(node, '.command', '$ kubectl -n ' + row.namespace + ' get ' + resources[row.kind] + ' ' + row.name + ' -o yaml');
+    const edit = node.querySelector('.edit-app');
+    edit.hidden = !editor || row.kind !== 'applications';
+    edit.disabled = !editor || !connected || sources.get('applications')?.state !== 'Watching' || row.phase === 'Terminating';
   }
   function render() {
     const counts = Object.fromEntries(kinds.map(k => [k, 0]));

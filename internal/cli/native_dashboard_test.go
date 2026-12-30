@@ -10,6 +10,7 @@ func TestNativeDashboardFlags(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"native-dashboard", "--enable-mutations"}, "requires --team-url"},
 		{[]string{"native-dashboard", "--namespace="}, "valid application namespace"},
 		{[]string{"native-dashboard", "--port=0"}, "dashboard port"},
 		{[]string{"native-dashboard", "--max-clients=0"}, "maximum clients"},
