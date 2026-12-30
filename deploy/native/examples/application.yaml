@@ -1,0 +1,13 @@
+apiVersion: luncur.dev/v1alpha1
+kind: Application
+metadata:
+  name: hello
+  namespace: luncur-apps
+spec:
+  image: nginxinc/nginx-unprivileged:1.28-alpine
+  kind: web
+  port: 8080
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+    limits: {memory: 128Mi}

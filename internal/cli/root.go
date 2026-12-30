@@ -26,6 +26,7 @@ func newRoot() *cobra.Command {
 	root.AddCommand(whoamiCmd())
 	root.AddCommand(userCmd())
 	root.AddCommand(serveCmd())
+	root.AddCommand(operatorCmd())
 	root.AddCommand(projectCmd())
 	root.AddCommand(appCmd())
 	root.AddCommand(deployCmd())
