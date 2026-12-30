@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - build-reader.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: luncur-native-dashboard
+      namespace: luncur-native-system
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --build-namespace=luncur-builds

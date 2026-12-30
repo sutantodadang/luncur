@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-//go:embed static/*
+//go:embed static/*.css static/*.js static/*.woff2
 var staticFS embed.FS
 
 // staticHashOnce/staticHashVal cache the cache-buster below across calls —

@@ -128,6 +128,9 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 		}
 	}
 	awaitReady(1)
+	dashboard := startDashboard(t, ctx, client, ns)
+	dashboard.await(t, "applications", "web", "Ready", 1)
+	dashboard.await(t, "deployments", "native-web", "Ready", 1)
 	services := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "services"}).Namespace(ns)
 	old, err := services.Get(ctx, "native-web", metav1.GetOptions{})
 	if err != nil {
@@ -161,6 +164,8 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	}
 	stop = start()
 	awaitReady(2)
+	dashboard.await(t, "applications", "web", "Ready", 2)
+	dashboard.await(t, "deployments", "native-web", "Ready", 2)
 	dep, err := deployments.Get(ctx, "native-web", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)

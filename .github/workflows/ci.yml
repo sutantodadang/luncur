@@ -80,6 +80,18 @@ jobs:
         env:
           KUBECONFIG: /home/runner/.kube/config
           LUNCUR_NATIVE_BUILD_TEST_IMAGE: luncur-native-builder:e2e
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Native dashboard browser regression
+        run: |
+          python -m pip install playwright==1.62.0
+          if ! command -v chromium && ! command -v google-chrome && ! command -v chromium-browser; then
+            python -m playwright install --with-deps chromium
+          fi
+          go test ./internal/nativedashboard -run '^TestNativeDashboardBrowser$' -count=1 -v
+        env:
+          LUNCUR_BROWSER_TEST: "1"
 
   gateway-migration-e2e:
     name: Gateway migration (K3s)
