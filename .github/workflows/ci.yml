@@ -1,8 +1,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # Validate changes before merge; do not repeat CI on main after merge.
   pull_request:
 
 jobs:
