@@ -84,7 +84,14 @@ func TestNativeRetentionCollectorValidate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network=none", "-e", "LUNCUR_RETENTION_TOKEN=fixture", "-e", "TEST_CONFIG="+string(raw), image, "validate", "--config=env:TEST_CONFIG")
+		// Production explicitly provisions a writable persistent directory.
+		// Model that requirement in validation with a disposable mount;
+		// the collector image runs as an unprivileged user.
+		dir := "/var/lib/luncur-retention/workloads/fixture"
+		if config.Audit {
+			dir = "/var/lib/luncur-retention/audit"
+		}
+		cmd := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--network=none", "--tmpfs", dir+":rw,mode=1777", "-e", "LUNCUR_RETENTION_TOKEN=fixture", "-e", "TEST_CONFIG="+string(raw), image, "validate", "--config=env:TEST_CONFIG")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("collector configuration: %v: %s", err, out)
 		}
