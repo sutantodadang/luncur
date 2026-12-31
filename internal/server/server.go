@@ -29,6 +29,7 @@ import (
 	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
 	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
+	authservices "github.com/sutantodadang/luncur/internal/auth/services"
 	backuprepositories "github.com/sutantodadang/luncur/internal/backup/repositories"
 	backuprouters "github.com/sutantodadang/luncur/internal/backup/routers"
 	backupservices "github.com/sutantodadang/luncur/internal/backup/services"
@@ -147,6 +148,7 @@ type server struct {
 	audit          auditservices.AuditService
 	sshkeys        sshkeysservices.SSHKeyService
 	tokens         tokensservices.TokenService
+	auth           authservices.Service
 	doctor         doctorservices.DoctorService
 	backup         backupservices.BackupService
 	invites        invitesservices.InviteService
@@ -397,6 +399,7 @@ func newServer(d Deps) *server {
 		loginLimiter:    newRateLimiter(time.Now),
 		statusLimiter:   newRateLimiterWithLimit(time.Now, statusLimit),
 	}
+	s.auth = s.newAuthService(d.Store)
 	if d.Store != nil {
 		s.backup = backupservices.NewBackupManagementService(backupservices.Dependencies{
 			Repository: backuprepositories.NewSQLiteBackupRepository(d.Store.DB()),
@@ -529,7 +532,7 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /v1/login", s.rateLimited(s.handleLogin))
+	mux.HandleFunc("POST /v1/login", s.handleLogin)
 	mux.HandleFunc("POST /v1/projects", s.adminOnly(s.handleCreateProject))
 	mux.HandleFunc("GET /v1/projects", s.authed(s.handleListProjects))
 	mux.HandleFunc("PUT /v1/projects/{project}", s.adminOnly(s.handleRenameProject))
