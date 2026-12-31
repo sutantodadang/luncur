@@ -75,11 +75,18 @@ jobs:
           docker run --rm --entrypoint buildctl luncur-native-builder:ci --version
           docker build -t luncur-native-builder:e2e e2e/fixtures/native-builder
           kind load docker-image luncur-native-builder:e2e --name "$(kind get clusters)"
+      - name: Build and load native HA binary fixture
+        run: |
+          mkdir -p /tmp/luncur-native-ha
+          CGO_ENABLED=0 go build -trimpath -o /tmp/luncur-native-ha/luncur ./cmd/luncur
+          docker build -t luncur-native:ha-e2e -f e2e/fixtures/native-operator/Dockerfile /tmp/luncur-native-ha
+          kind load docker-image luncur-native:ha-e2e --name "$(kind get clusters)"
       - name: E2E
         run: go test -tags e2e ./e2e -v -timeout 10m
         env:
           KUBECONFIG: /home/runner/.kube/config
           LUNCUR_NATIVE_BUILD_TEST_IMAGE: luncur-native-builder:e2e
+          LUNCUR_NATIVE_HA_TEST_IMAGE: luncur-native:ha-e2e
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
