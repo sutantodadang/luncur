@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -265,7 +266,9 @@ func exerciseNativeExistingPVC(t *testing.T, ctx context.Context, kube kubernete
 func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kubernetes.Interface, client dynamic.Interface, source, target string) {
 	t.Helper()
 	req := nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: "report", WorkloadKind: "cron", ReleaseName: "report-v1"}
-	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: source, Image: "registry.invalid/report@sha256:" + strings.Repeat("a", 64), Kind: "cron", Schedule: "0 0 1 7 *", Security: "restricted", CPUMilli: 100, MemoryMB: 128}, nil)
+	future := time.Now().UTC().AddDate(0, 0, 14)
+	schedule := fmt.Sprintf("0 0 %d %d *", future.Day(), future.Month())
+	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: source, Image: "registry.invalid/report@sha256:" + strings.Repeat("a", 64), Kind: "cron", Schedule: schedule, Security: "restricted", CPUMilli: 100, MemoryMB: 128}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +312,7 @@ func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kuberne
 		if e != nil {
 			return false, e
 		}
-		if c.Spec.Suspend == nil || !*c.Spec.Suspend || c.Spec.Schedule != "0 0 1 7 *" || c.Spec.ConcurrencyPolicy != batchv1.ForbidConcurrent {
+		if c.Spec.Suspend == nil || !*c.Spec.Suspend || c.Spec.Schedule != schedule || c.Spec.ConcurrencyPolicy != batchv1.ForbidConcurrent {
 			t.Fatal("unsafe or lossy scheduled stage")
 		}
 		return true, nil
@@ -336,7 +339,31 @@ func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kuberne
 	if err != nil || !unchanged.Staged || !unchanged.ScheduleSuspended {
 		t.Fatalf("cron dry-run wrote: %+v %v", unchanged, err)
 	}
-	if err = s.Rollback(ctx, target, req.Name, st.UID); err != nil {
-		t.Fatal(err)
+	// Exercise the real cutover after preflight. The fixture's future-only
+	// schedule prevents a test Job from running; verify the persisted
+	// Application, controller-owned CronJob, unchanged source and inability
+	// to mistake an active migration for an abandonable stage.
+	active, err := s.Activate(ctx, p, st.UID, false, false)
+	if err != nil || active.Staged || active.ScheduleSuspended || !active.Scheduled || active.UID != st.UID {
+		t.Fatalf("cron activation: %+v %v", active, err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		c, e := kube.BatchV1().CronJobs(target).Get(ctx, "native-report", metav1.GetOptions{})
+		if e != nil {
+			return false, e
+		}
+		return c.Spec.Suspend != nil && !*c.Spec.Suspend && c.Spec.Schedule == sourceCron.Spec.Schedule, nil
+	}); err != nil {
+		t.Fatal("native schedule not activated:", err)
+	}
+	legacy, err := kube.BatchV1().CronJobs(source).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil || legacy.UID != sourceCron.UID || legacy.Spec.Suspend == nil || !*legacy.Spec.Suspend {
+		t.Fatalf("legacy schedule was modified by migration: %v", err)
+	}
+	if err = s.Rollback(ctx, target, req.Name, st.UID); err == nil {
+		t.Fatal("rollback must refuse an activated scheduled workload")
+	}
+	if _, err = client.Resource(native.ReleaseGVR).Namespace(target).Get(ctx, req.ReleaseName, metav1.GetOptions{}); err != nil {
+		t.Fatal("migration affected independently published Release:", err)
 	}
 }
