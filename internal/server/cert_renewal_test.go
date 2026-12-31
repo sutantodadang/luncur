@@ -95,9 +95,14 @@ func TestDoctorWarnsAboutExpiringAppAndPanel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := srv.checkCertificates(context.Background())
-	if check.Status != "warn" || !strings.Contains(check.Detail, d.Hostname) || !strings.Contains(check.Detail, "panel.example.org") || !strings.Contains(check.Detail, "expir") {
-		t.Fatalf("missing expiry warning: %+v", check)
+	var status, detail string
+	for _, c := range srv.doctor.Run(context.Background()) {
+		if c.Name == "certificates" {
+			status, detail = c.Status, c.Detail
+		}
+	}
+	if status != "warn" || !strings.Contains(detail, d.Hostname) || !strings.Contains(detail, "panel.example.org") || !strings.Contains(detail, "expir") {
+		t.Fatalf("missing expiry warning: status=%s detail=%s", status, detail)
 	}
 }
 

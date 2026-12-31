@@ -49,7 +49,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	settingsrouters.RegisterSettingSecretRoute(mux, s.settingSecrets, isUISealedSetting, s.uiAdminPage)
 	mux.HandleFunc("POST /ui/settings/update", s.uiPage(s.handleUISettingsUpdate))
 	mux.HandleFunc("POST /ui/registry-gc", s.uiPage(s.handleUIRegistryGC))
-	mux.HandleFunc("GET /ui/doctor", s.uiPage(s.handleUIDoctor))
 	mux.HandleFunc("GET /ui/assistant", s.uiPage(s.handleUIAssistant))
 	mux.HandleFunc("POST /ui/assistant", s.uiPage(s.handleUIAssistantAsk))
 	mux.HandleFunc("POST /ui/ai/generate", s.uiPage(s.handleUIAIGenerate))

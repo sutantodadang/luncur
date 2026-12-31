@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 
+	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 )
 
@@ -47,8 +48,8 @@ func readySeimbangPod(name string) *corev1.Pod {
 }
 
 type doctorResponse struct {
-	ServerVersion string        `json:"server_version"`
-	Checks        []doctorCheck `json:"checks"`
+	ServerVersion string                 `json:"server_version"`
+	Checks        []doctorservices.Check `json:"checks"`
 }
 
 func doctorChecks(t *testing.T, resp *http.Response) doctorResponse {
@@ -61,7 +62,7 @@ func doctorChecks(t *testing.T, resp *http.Response) doctorResponse {
 	return out
 }
 
-func checkByName(t *testing.T, checks []doctorCheck, name string) doctorCheck {
+func checkByName(t *testing.T, checks []doctorservices.Check, name string) doctorservices.Check {
 	t.Helper()
 	for _, c := range checks {
 		if c.Name == name {
@@ -69,7 +70,7 @@ func checkByName(t *testing.T, checks []doctorCheck, name string) doctorCheck {
 		}
 	}
 	t.Fatalf("no check named %q in %+v", name, checks)
-	return doctorCheck{}
+	return doctorservices.Check{}
 }
 
 // TestDoctorAllHealthy seeds every dependency doctor probes as healthy: a

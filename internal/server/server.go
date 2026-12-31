@@ -22,6 +22,9 @@ import (
 	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/build"
 	"github.com/sutantodadang/luncur/internal/dns"
+	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
+	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
+	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/secret"
@@ -77,6 +80,7 @@ type server struct {
 	audit          auditservices.AuditService
 	sshkeys        sshkeysservices.SSHKeyService
 	tokens         tokensservices.TokenService
+	doctor         doctorservices.DoctorService
 
 	src             *build.Source
 	builderImage    string
@@ -237,6 +241,18 @@ func newServer(d Deps) *server {
 		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
 		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
 	}
+	var doctorService doctorservices.DoctorService
+	if d.Store != nil {
+		var kubeDep doctorservices.Kubernetes
+		if d.Kube != nil {
+			kubeDep = d.Kube
+		}
+		doctorService = doctorservices.NewCheckService(
+			doctorrepositories.NewStoreDoctorRepository(d.Store),
+			kubeDep,
+			doctorrepositories.NewRegistryDoctorRepository(registryHost),
+		)
+	}
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
@@ -244,6 +260,7 @@ func newServer(d Deps) *server {
 		audit:           auditService,
 		sshkeys:         sshKeyService,
 		tokens:          tokenService,
+		doctor:          doctorService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -464,7 +481,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/settings/{key}", s.adminOnly(s.handleGetSetting))
 	mux.HandleFunc("PUT /v1/settings/{key}", s.adminOnly(s.handleSetSetting))
 	mux.HandleFunc("POST /v1/registry/gc", s.adminOnly(s.handleRegistryGC))
-	mux.HandleFunc("GET /v1/doctor", s.adminOnly(s.handleDoctor))
 	mux.HandleFunc("GET /v1/ai/status", s.authed(s.handleAIStatus))
 	mux.HandleFunc("POST /v1/ai/explain", s.authed(s.handleAIExplain))
 	mux.HandleFunc("POST /v1/ai/chat", s.authed(s.handleAIChat))
@@ -519,6 +535,15 @@ func (s *server) handler() http.Handler {
 		RenderPage: s.renderPage,
 		CSRF:       s.csrf,
 		Flash:      flash,
+	})
+	doctorrouters.RegisterRoutes(mux, doctorrouters.Dependencies{
+		Service:    s.doctor,
+		Version:    s.version,
+		AdminOnly:  s.adminOnly,
+		UIPage:     s.uiPage,
+		UIAdmin:    s.uiAdmin,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
 	})
 	s.uiRoutes(mux)
 
