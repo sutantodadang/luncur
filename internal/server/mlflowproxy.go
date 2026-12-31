@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"net/http"
 
 	mlflowproxyrepositories "github.com/sutantodadang/luncur/internal/mlflowproxy/repositories"
 	mlflowproxyrouters "github.com/sutantodadang/luncur/internal/mlflowproxy/routers"
@@ -28,9 +27,4 @@ func (s *server) mlflowProxyRouter() *mlflowproxyrouters.Router {
 		Service: svc,
 		UIUser:  s.uiUser,
 	})
-}
-
-// handleUIMlflow is kept as a thin compatibility wrapper for the router.
-func (s *server) handleUIMlflow(w http.ResponseWriter, r *http.Request, u store.User) {
-	s.mlflowProxyRouter().Handle(w, r, u)
 }
