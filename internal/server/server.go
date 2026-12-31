@@ -69,6 +69,9 @@ import (
 	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
 	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
 	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
+	webhookrepositories "github.com/sutantodadang/luncur/internal/webhooks/repositories"
+	webhookrouters "github.com/sutantodadang/luncur/internal/webhooks/routers"
+	webhookservices "github.com/sutantodadang/luncur/internal/webhooks/services"
 )
 
 //go:embed templates/*.html
@@ -124,6 +127,7 @@ type server struct {
 	cron           cronservices.CronService
 	notifications  notificationservices.Service
 	templates      templateservices.TemplateService
+	webhooks       webhookservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -391,6 +395,7 @@ func newServer(d Deps) *server {
 	}
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
+		s.webhooks = s.newWebhookService(d.Store)
 	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
@@ -538,9 +543,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/promote", s.authed(s.handleRolloutAction("promote")))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/abort", s.authed(s.handleRolloutAction("abort")))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/policy", s.authed(s.handlePutPolicy))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/webhook", s.authed(s.handleWebhookEnable))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/webhook", s.authed(s.handleWebhookShow))
-	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/webhook", s.authed(s.handleWebhookDisable))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollback", s.authed(s.handleRollback))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/env", s.authed(s.handleGetEnv))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env", s.authed(s.handleSetEnv))
@@ -601,10 +603,6 @@ func (s *server) handler() http.Handler {
 		mux.Handle("GET "+acme.ChallengePath+"{token}", s.certs.Challenges())
 	}
 
-	// Webhook trigger: unauthenticated by design (HMAC/token verification
-	// IS the auth) — a git provider hits this directly, so it must not sit
-	// behind s.authed's bearer-token check.
-	mux.HandleFunc("POST /hooks/apps/{project}/{app}", s.handleWebhookTrigger)
 	// Pipeline webhook trigger: same unauthenticated-by-design convention as
 	// the app deploy hook above — no additional rate-limit middleware wraps
 	// either route (auditMiddleware, applied to the whole mux below, is it).
@@ -862,6 +860,72 @@ func (s *server) handler() http.Handler {
 				return false
 			}
 			return true
+		},
+		Flash: flash,
+	})
+	webhookrouters.RegisterRoutes(mux, webhookrouters.Dependencies{
+		Service: s.webhooks,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (webhookrouters.Resolved, bool) {
+			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return webhookrouters.Resolved{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return webhookrouters.Resolved{}, false
+			}
+			return webhookResolved(p, a), true
+		},
+		ResolveRead: func(w http.ResponseWriter, r *http.Request, u store.User) (webhookrouters.Resolved, bool) {
+			p, env, ok := s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return webhookrouters.Resolved{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return webhookrouters.Resolved{}, false
+			}
+			return webhookResolved(p, a), true
+		},
+		ResolveUI: func(w http.ResponseWriter, r *http.Request, u store.User) (webhookrouters.Resolved, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return webhookrouters.Resolved{}, false
+			}
+			a, ok := s.uiApp(w, r, p)
+			if !ok {
+				return webhookrouters.Resolved{}, false
+			}
+			return webhookResolved(p, a), true
+		},
+		RenderEnable: func(w http.ResponseWriter, r *http.Request, u store.User, p webhookrepositories.Project, a webhookrepositories.App, secret string) {
+			sp, err := s.st.GetProjectByID(p.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			sa, err := s.st.GetAppByID(a.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			sa.WebhookSecret = []byte("x")
+			s.renderAppDetail(w, r, u, sp, sa, tabShip, map[string]any{"WebhookSecretOnce": secret})
+		},
+		RedirectDisable: func(w http.ResponseWriter, r *http.Request, p webhookrepositories.Project, a webhookrepositories.App) {
+			sp, err := s.st.GetProjectByID(p.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			sa, err := s.st.GetAppByID(a.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			uiRedirect(w, r, sp, sa, tabShip)
 		},
 		Flash: flash,
 	})

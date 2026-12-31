@@ -14,67 +14,6 @@ import (
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
-// handleUIWebhookEnable is enableWebhook's UI twin: same core, but renders
-// the app page directly (never redirects) so the freshly generated secret
-// rides along on this one response — it must never be persisted in
-// plaintext or appear in a URL/query string.
-func (s *server) handleUIWebhookEnable(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if a.Ejected {
-		http.Error(w, errAppEjected.Error(), http.StatusConflict)
-		return
-	}
-
-	secretHex, err := s.enableWebhook(a)
-	if err != nil {
-		switch {
-		case errors.Is(err, errNotGitApp):
-			http.Error(w, errNotGitApp.Error(), http.StatusBadRequest)
-		case errors.Is(err, errSealerUnavailable):
-			http.Error(w, errSealerUnavailable.Error(), http.StatusServiceUnavailable)
-		default:
-			log.Printf("ui enable webhook: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-		}
-		return
-	}
-	a.WebhookSecret = []byte("x") // renderAppDetail only checks non-nil-ness
-
-	s.renderAppDetail(w, r, u, p, a, tabShip, map[string]any{"WebhookSecretOnce": secretHex})
-}
-
-// handleUIWebhookDisable is disableWebhook's UI twin: clear the secret,
-// then redirect back — nothing sensitive to show, so a normal redirect
-// (unlike enable) is fine here.
-func (s *server) handleUIWebhookDisable(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if a.Ejected {
-		http.Error(w, errAppEjected.Error(), http.StatusConflict)
-		return
-	}
-	if err := s.st.SetWebhookSecret(a.ID, nil); err != nil {
-		log.Printf("ui disable webhook: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	flash(w, "ok", "webhook disabled")
-	uiRedirect(w, r, p, a, tabShip)
-}
-
 func (s *server) handleUIScale(w http.ResponseWriter, r *http.Request, u store.User) {
 	p, ok := s.uiProjectWrite(w, r, u)
 	if !ok {
