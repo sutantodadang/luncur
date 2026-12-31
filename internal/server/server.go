@@ -82,6 +82,8 @@ import (
 	uptimerepositories "github.com/sutantodadang/luncur/internal/uptime/repositories"
 	uptimerouters "github.com/sutantodadang/luncur/internal/uptime/routers"
 	uptimeservices "github.com/sutantodadang/luncur/internal/uptime/services"
+	usersrouters "github.com/sutantodadang/luncur/internal/users/routers"
+	usersservices "github.com/sutantodadang/luncur/internal/users/services"
 	webhookrepositories "github.com/sutantodadang/luncur/internal/webhooks/repositories"
 	webhookrouters "github.com/sutantodadang/luncur/internal/webhooks/routers"
 	webhookservices "github.com/sutantodadang/luncur/internal/webhooks/services"
@@ -147,6 +149,7 @@ type server struct {
 	gateway        gatewayservices.Service
 	hardeningSvc   hardeningservices.Service
 	logs           logsservices.Service
+	users          usersservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -421,6 +424,7 @@ func newServer(d Deps) *server {
 		s.rollbacks = s.newRollbackService(d.Store)
 		s.uptime = s.newUptimeService(d.Store)
 		s.addonRestore = s.newAddonRestoreService(d.Store)
+		s.users = s.newUsersService(d.Store)
 	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
@@ -498,10 +502,6 @@ func (s *server) handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /v1/login", s.rateLimited(s.handleLogin))
-	mux.HandleFunc("GET /v1/me", s.authed(s.handleMe))
-	mux.HandleFunc("POST /v1/users", s.adminOnly(s.handleCreateUser))
-	mux.HandleFunc("GET /v1/users", s.adminOnly(s.handleListUsers))
-	mux.HandleFunc("DELETE /v1/users/{id}", s.adminOnly(s.handleDeleteUser))
 	mux.HandleFunc("POST /v1/projects", s.adminOnly(s.handleCreateProject))
 	mux.HandleFunc("GET /v1/projects", s.authed(s.handleListProjects))
 	mux.HandleFunc("PUT /v1/projects/{project}", s.adminOnly(s.handleRenameProject))
@@ -1121,6 +1121,17 @@ func (s *server) handler() http.Handler {
 		SSEStart:  sseStart,
 		SSEData:   sseData,
 		SSEEnd:    sseEnd,
+	})
+	usersrouters.RegisterRoutes(mux, usersrouters.Dependencies{
+		Service:     s.users,
+		Authed:      s.authed,
+		AdminOnly:   s.adminOnly,
+		UIPage:      s.uiPage,
+		UIAdmin:     s.uiAdmin,
+		ListInvites: s.listInviteRows,
+		RenderPage:  func(w http.ResponseWriter, r *http.Request, name string, data any) { s.renderPage(w, r, name, data) },
+		CSRF:        func(w http.ResponseWriter, r *http.Request) string { return s.csrf(w, r) },
+		Flash:       flash,
 	})
 	s.uiRoutes(mux)
 
