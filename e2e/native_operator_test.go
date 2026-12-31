@@ -101,6 +101,7 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 			}
 		}
 	}
+	t.Run("release-admission", func(t *testing.T) { exerciseNativeReleasePolicy(t, cfg, client) })
 	stop := start()
 	defer func() {
 		if stop != nil {

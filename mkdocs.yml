@@ -48,6 +48,7 @@ nav:
   - Native runtime (experimental):
       - Operator: architecture/native-operator.md
       - Build pipeline: architecture/native-build.md
+      - Protected release gate: architecture/native-release-policy.md
       - Live dashboard: architecture/native-dashboard.md
       - Dashboard team access: architecture/native-dashboard-team.md
       - Dashboard mutations: architecture/native-dashboard-mutations.md
