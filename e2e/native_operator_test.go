@@ -223,6 +223,34 @@ func exerciseNativeReleases(t *testing.T, ctx context.Context, client dynamic.In
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Native manual Jobs use the real API admission and require a matching
+	// immutable Release. The dry-run must not leave a Job behind.
+	jobOptions := native.ManualJobOptions{
+		Namespace: ns, Name: "manual-run", Release: native.ReleaseRef{Name: a.GetName(), UID: a.GetUID()},
+		ActiveDeadlineSeconds: 1, TTLSeconds: 3600,
+	}
+	jobResource := client.Resource(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}).Namespace(ns)
+	result, err := native.RunManualJob(ctx, client, jobOptions)
+	if err != nil || !result.DryRun {
+		t.Fatalf("manual Job server dry-run: %+v, %v", result, err)
+	}
+	if _, err := jobResource.Get(ctx, jobOptions.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("dry-run persisted a Job: %v", err)
+	}
+	// Use a synthetic image and one-second deadline; we only validate Job
+	// admission/creation and collision safety, not execution of that image.
+	jobOptions.Apply = true
+	result, err = native.RunManualJob(ctx, client, jobOptions)
+	if err != nil || result.DryRun || result.UID == "" {
+		t.Fatalf("manual Job create: %+v, %v", result, err)
+	}
+	if _, err := native.RunManualJob(ctx, client, jobOptions); !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("manual Job collision should fail: %v", err)
+	}
+	if err := jobResource.Delete(ctx, jobOptions.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
 	b, err := releases.Create(ctx, makeRelease("version-b", image("b")), metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
