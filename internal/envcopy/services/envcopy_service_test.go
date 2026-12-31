@@ -13,9 +13,6 @@ type fakeEnvCopyRepo struct {
 	sourceApps []repositories.App
 	targetApps map[string]repositories.App
 	vars       map[int64]map[string][]byte
-	created    int
-	updated    int
-	cloned     int
 }
 
 func (f *fakeEnvCopyRepo) GetEnvironment(_ context.Context, _ int64, name string) (repositories.Environment, error) {
