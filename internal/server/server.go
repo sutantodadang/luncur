@@ -248,14 +248,6 @@ type server struct {
 	// in memory only — StartRegistryGC uses it to decide when to run again.
 	lastRegistryGC time.Time
 
-	// gpuIdleSince tracks, per GPU instance label, when its node was last
-	// seen idle (no GPU pod scheduled on it). In-memory, loop-local state
-	// for runGPUIdleLoop — written only by that single goroutine.
-	gpuIdleSince map[string]time.Time
-	// gpuStuckReported dedupes reportStuckGPUPods notifications (same
-	// single-goroutine ownership as gpuIdleSince).
-	gpuStuckReported map[string]bool
-
 	// sweepMLflowDown tracks, per sweep id, whether its mlflow addon has
 	// already been found unreachable this sweep's lifetime — once set, the
 	// loop stops retrying mlflow and reads log-line metrics instead.
