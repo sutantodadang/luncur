@@ -1,4 +1,4 @@
-package cli
+package domain
 
 import (
 	"fmt"
@@ -7,7 +7,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func domainCmd() *cobra.Command {
+// NewCommand builds the `luncur domain` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "domain",
 		Short: "Manage custom domains for an app",
@@ -19,12 +20,7 @@ func domainCmd() *cobra.Command {
 		Short: "Attach a custom domain to an app",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			c.SetEnv(addEnv)
-			d, err := c.AddDomain(addProject, args[0], args[1])
+			d, err := svc.Add(addProject, addEnv, args[0], args[1])
 			if err != nil {
 				return err
 			}
@@ -45,12 +41,7 @@ func domainCmd() *cobra.Command {
 		Short: "List an app's custom domains",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			c.SetEnv(listEnv)
-			domains, err := c.ListDomains(listProject, args[0])
+			domains, err := svc.List(listProject, listEnv, args[0])
 			if err != nil {
 				return err
 			}
@@ -72,12 +63,7 @@ func domainCmd() *cobra.Command {
 		Short: "Detach a custom domain from an app",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			c.SetEnv(removeEnv)
-			return c.DeleteDomain(removeProject, args[0], args[1])
+			return svc.Remove(removeProject, removeEnv, args[0], args[1])
 		},
 	}
 	remove.Flags().StringVar(&removeProject, "project", "", "project name")
@@ -90,12 +76,7 @@ func domainCmd() *cobra.Command {
 		Short: "Retry certificate issuance for a domain",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			c.SetEnv(retryEnv)
-			return c.RetryDomain(retryProject, args[0], args[1])
+			return svc.Retry(retryProject, retryEnv, args[0], args[1])
 		},
 	}
 	retry.Flags().StringVar(&retryProject, "project", "", "project name")
