@@ -353,7 +353,7 @@ func TestUIBackupsPage(t *testing.T) {
 	}
 	srv := newHTTPTest(t, Deps{Store: st, Sealer: sealer, DataDir: dataDir, SecretKeyPath: keyPath})
 
-	if _, err := st.CreateBackup(filepath.Join(dataDir, "luncur-20260101-000000.tar.gz"), 500, false); err != nil {
+	if _, err := testBackups(st).Create(context.Background(), filepath.Join(dataDir, "luncur-20260101-000000.tar.gz"), 500, false); err != nil {
 		t.Fatal(err)
 	}
 

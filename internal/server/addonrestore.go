@@ -1,52 +1,12 @@
 package server
 
 import (
-	"bytes"
-	"context"
-	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/sutantodadang/luncur/internal/store"
 )
-
-// errRestoreUnsupported: addon type has no logical dump to restore.
-var errRestoreUnsupported = errors.New("addon-data restore is only supported for postgres and redis")
-
-// restoreAddon streams a logical dump back into an addon's pod via
-// pods/exec — the inverse of dumpAddon. Credentials are read from the pod's
-// own environment, never placed on the command line or logged. postgres
-// runs pg_restore --clean; redis overwrites dump.rdb and forces a reload.
-func (s *server) restoreAddon(ctx context.Context, ad store.Addon, dump []byte) error {
-	ns, err := s.addonNamespace(ad)
-	if err != nil {
-		return err
-	}
-	pod := "addon-" + ad.Name + "-0"
-	var cmd []string
-	switch ad.Type {
-	case "postgres":
-		cmd = []string{"sh", "-c", `PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner`}
-	case "redis":
-		// ponytail: assumes RDB persistence (no AOF) — luncur's redis addon
-		// has none, so overwriting dump.rdb then forcing DEBUG RELOAD is a
-		// faithful restore of the dumped dataset.
-		cmd = []string{"sh", "-c", `cat > /data/dump.rdb && redis-cli -a "$REDIS_PASSWORD" --no-auth-warning DEBUG RELOAD NOSAVE`}
-	default:
-		return errRestoreUnsupported
-	}
-	dctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	var errBuf bytes.Buffer
-	if err := s.execer.ExecPod(dctx, ns, pod, ad.Type, cmd, bytes.NewReader(dump), io.Discard, &errBuf); err != nil {
-		return fmt.Errorf("%v: %s", err, strings.TrimSpace(errBuf.String()))
-	}
-	return nil
-}
 
 // handleRestoreAddon restores a postgres/redis addon's logical dump,
 // uploaded as multipart field "dump" — the exact inverse of the backup
