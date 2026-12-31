@@ -44,6 +44,8 @@ import (
 	domainservices "github.com/sutantodadang/luncur/internal/domains/services"
 	envcopyrouters "github.com/sutantodadang/luncur/internal/envcopy/routers"
 	envcopyservices "github.com/sutantodadang/luncur/internal/envcopy/services"
+	forwardrouters "github.com/sutantodadang/luncur/internal/forward/routers"
+	forwardservices "github.com/sutantodadang/luncur/internal/forward/services"
 	gatewayservices "github.com/sutantodadang/luncur/internal/gateway/services"
 	gpuquotarepositories "github.com/sutantodadang/luncur/internal/gpuquota/repositories"
 	gpuquotarouters "github.com/sutantodadang/luncur/internal/gpuquota/routers"
@@ -161,6 +163,7 @@ type server struct {
 	users          usersservices.Service
 	envCopy        envcopyservices.Service
 	preview        previewservices.Service
+	forward        forwardservices.Service
 	gpuQuota       gpuquotaservices.Service
 	domains        domainservices.Service
 
@@ -466,6 +469,7 @@ func newServer(d Deps) *server {
 	}
 	s.fwdDial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 	s.fwdProxyTargetFn = fwdProxyTarget
+	s.forward = s.newForwardService(d.Store)
 
 	if d.DataDir != "" {
 		src, err := build.NewSource(d.DataDir)
@@ -579,7 +583,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleDeleteOverride))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/raw", s.authed(s.handleRawManifest))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/metrics/history", s.authed(s.handleAppMetricsHistory))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/forward", s.authed(s.handleForwardApp))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleAddVolume))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleListVolumes))
 	routeEnv(mux, "PATCH /v1/projects/{project}/apps/{app}/volumes/{name}", s.authed(s.handleUpdateVolume))
@@ -1199,6 +1202,20 @@ func (s *server) handler() http.Handler {
 			uiRedirect(w, r, p, a, tabWire)
 		},
 	})
+	forwardRouter := forwardrouters.NewRouter(forwardrouters.Dependencies{
+		Service: s.forward,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveEnv: func(w http.ResponseWriter, r *http.Request, u store.User) (store.Project, store.Environment, bool) {
+			return s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+		},
+		ResolveApp: func(w http.ResponseWriter, p store.Project, env store.Environment, name string) (store.App, bool) {
+			return s.requireApp(w, p, env, name)
+		},
+		ResolveUIProject: s.uiProject,
+		ResolveUIApp:     s.uiApp,
+	})
+	forwardRouter.RegisterRoutes(mux)
 	s.uiRoutes(mux)
 
 	// Fallback for unmatched paths keeps every response envelope-compliant
@@ -1220,8 +1237,8 @@ func (s *server) handler() http.Handler {
 	// chain below.
 	h := auditrouters.Middleware(s.audit, mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p, a, ok := s.forwardAppFromHost(r.Host); ok {
-			s.handleForwardHost(w, r, p, a)
+		if p, a, ok := s.forward.ResolveForwardHost(r.Context(), r.Host); ok {
+			forwardRouter.HandleForwardHost(w, r, p, a)
 			return
 		}
 		h.ServeHTTP(w, r)
