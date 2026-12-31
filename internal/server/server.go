@@ -98,6 +98,7 @@ import (
 	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
 	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
 	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
+	uiliveservices "github.com/sutantodadang/luncur/internal/uilive/services"
 	uptimerepositories "github.com/sutantodadang/luncur/internal/uptime/repositories"
 	uptimerouters "github.com/sutantodadang/luncur/internal/uptime/routers"
 	uptimeservices "github.com/sutantodadang/luncur/internal/uptime/services"
@@ -175,6 +176,7 @@ type server struct {
 	forward        forwardservices.Service
 	mlflowProxy    mlflowproxyservices.Service
 	staticUI       staticuiservices.Service
+	uiLive         uiliveservices.Service
 	gpuQuota       gpuquotaservices.Service
 	domains        domainservices.Service
 	netpolicy      netpolservices.Service
@@ -483,6 +485,7 @@ func newServer(d Deps) *server {
 	s.forward = s.newForwardService(d.Store)
 	s.mlflowProxy = s.newMLflowProxyService(d.Store)
 	s.staticUI = defaultUIStatic
+	s.uiLive = defaultUILive
 
 	if d.DataDir != "" {
 		src, err := build.NewSource(d.DataDir)
