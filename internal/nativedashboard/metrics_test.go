@@ -63,7 +63,7 @@ func TestNativeDashboardMetrics(t *testing.T) {
 		t.Fatalf("expected upsert, got %+v", e)
 	}
 	text := ""
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	var rec *httptest.ResponseRecorder
 	for {
 		rec = httptest.NewRecorder()
@@ -72,7 +72,8 @@ func TestNativeDashboardMetrics(t *testing.T) {
 			t.Fatalf("metrics status %d", rec.Code)
 		}
 		text = rec.Body.String()
-		if strings.Contains(text, "luncur_sse_events_sent_total 1") {
+		if strings.Contains(text, "luncur_sse_events_sent_total 1") &&
+			strings.Contains(text, `luncur_http_requests_total{method="GET",route="GET /{$}",status="2xx"} 1`) {
 			break
 		}
 		if time.Now().After(deadline) {

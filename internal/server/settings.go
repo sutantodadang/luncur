@@ -289,8 +289,3 @@ func (s *server) handleSetSetting(w http.ResponseWriter, r *http.Request, _ stor
 func (s *server) sealedSetting(key string) (string, error) {
 	return s.settingSecrets.ReadSecret(key)
 }
-
-// s3SecretKey unseals the backup_s3_secret_key setting.
-func (s *server) s3SecretKey() (string, error) {
-	return s.sealedSetting("backup_s3_secret_key")
-}
