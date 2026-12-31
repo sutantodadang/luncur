@@ -29,7 +29,7 @@ func (s *server) handleUIUsers(w http.ResponseWriter, r *http.Request, u store.U
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	invites, err := s.st.ListInvites()
+	invites, err := s.invites.List(r.Context())
 	if err != nil {
 		log.Printf("ui invites: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -187,53 +187,6 @@ func (s *server) handleUIAccountEmail(w http.ResponseWriter, r *http.Request, u 
 	}
 	flash(w, "ok", "email changed")
 	http.Redirect(w, r, "/ui/account?ok=email", http.StatusSeeOther)
-}
-
-func (s *server) handleUIInviteCreate(w http.ResponseWriter, r *http.Request, u store.User) {
-	if !s.uiAdmin(w, u) {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	role := r.PostFormValue("role")
-	if role == "" {
-		role = "member"
-	}
-	inv, err := s.st.CreateInvite(role, u.ID)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	dest := "/ui/users"
-	if email := strings.TrimSpace(r.PostFormValue("email")); email != "" {
-		if err := s.emailInvite(r, email, inv); err != nil {
-			log.Printf("ui invite email to %s: %v", email, err)
-			dest += "?mail=failed"
-		} else {
-			dest += "?mail=sent"
-		}
-	}
-	flash(w, "ok", "invite created")
-	http.Redirect(w, r, dest, http.StatusSeeOther)
-}
-
-func (s *server) handleUIInviteRevoke(w http.ResponseWriter, r *http.Request, u store.User) {
-	if !s.uiAdmin(w, u) {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	if err := s.st.RevokeInvite(r.PostFormValue("token")); err != nil && !errors.Is(err, store.ErrNotFound) {
-		log.Printf("ui revoke invite: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	flash(w, "ok", "invite revoked")
-	http.Redirect(w, r, "/ui/users", http.StatusSeeOther)
 }
 
 func (s *server) handleUIUserDelete(w http.ResponseWriter, r *http.Request, u store.User) {

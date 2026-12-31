@@ -34,8 +34,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	// belongs here.
 	mux.HandleFunc("GET /ui/ticker", s.uiPage(s.handleUITicker))
 	mux.HandleFunc("GET /ui/transcript", s.uiPage(s.handleUITranscript))
-	mux.HandleFunc("POST /ui/users/invite", s.uiPage(s.handleUIInviteCreate))
-	mux.HandleFunc("POST /ui/users/invite/revoke", s.uiPage(s.handleUIInviteRevoke))
 	mux.HandleFunc("POST /ui/users/delete", s.uiPage(s.handleUIUserDelete))
 	mux.HandleFunc("POST /ui/users/password", s.uiPage(s.handleUIUserPassword))
 	mux.HandleFunc("GET /ui/account", s.uiPage(s.handleUIAccount))

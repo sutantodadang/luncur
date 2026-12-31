@@ -1153,7 +1153,7 @@ func TestUIRegisterFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, err := st.CreateInvite("member", admin.ID)
+	inv, err := testInviteService(st).Create(context.Background(), "member", admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1762,7 +1762,7 @@ func TestUIInviteEmailNote(t *testing.T) {
 	if got := resp.Header.Get("Location"); got != "/ui/users?mail=failed" {
 		t.Fatalf("redirect = %q, want /ui/users?mail=failed", got)
 	}
-	invs, err := st.ListInvites()
+	invs, err := testInviteService(st).List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

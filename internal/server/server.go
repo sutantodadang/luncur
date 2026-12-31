@@ -28,6 +28,9 @@ import (
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
 	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
+	invitesrepositories "github.com/sutantodadang/luncur/internal/invites/repositories"
+	invitesrouters "github.com/sutantodadang/luncur/internal/invites/routers"
+	invitesservices "github.com/sutantodadang/luncur/internal/invites/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/secret"
@@ -85,6 +88,7 @@ type server struct {
 	tokens         tokensservices.TokenService
 	doctor         doctorservices.DoctorService
 	backup         backupservices.BackupService
+	invites        invitesservices.InviteService
 
 	src             *build.Source
 	builderImage    string
@@ -241,9 +245,11 @@ func newServer(d Deps) *server {
 	}
 	var sshKeyService sshkeysservices.SSHKeyService
 	var tokenService tokensservices.TokenService
+	var inviteService invitesservices.InviteService
 	if d.Store != nil {
 		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
 		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
+		inviteService = invitesservices.NewInviteManagementService(invitesrepositories.NewSQLiteInviteRepository(d.Store.DB()))
 	}
 	var doctorService doctorservices.DoctorService
 	if d.Store != nil {
@@ -265,6 +271,7 @@ func newServer(d Deps) *server {
 		sshkeys:         sshKeyService,
 		tokens:          tokenService,
 		doctor:          doctorService,
+		invites:         inviteService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -372,9 +379,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/users", s.adminOnly(s.handleCreateUser))
 	mux.HandleFunc("GET /v1/users", s.adminOnly(s.handleListUsers))
 	mux.HandleFunc("DELETE /v1/users/{id}", s.adminOnly(s.handleDeleteUser))
-	mux.HandleFunc("POST /v1/invites", s.adminOnly(s.handleCreateInvite))
-	mux.HandleFunc("GET /v1/invites", s.adminOnly(s.handleListInvites))
-	mux.HandleFunc("DELETE /v1/invites/{token}", s.adminOnly(s.handleRevokeInvite))
 	mux.HandleFunc("POST /v1/projects", s.adminOnly(s.handleCreateProject))
 	mux.HandleFunc("GET /v1/projects", s.authed(s.handleListProjects))
 	mux.HandleFunc("PUT /v1/projects/{project}", s.adminOnly(s.handleRenameProject))
@@ -570,6 +574,16 @@ func (s *server) handler() http.Handler {
 		RenderPage: s.renderPage,
 		CSRF:       s.csrf,
 		Flash:      flash,
+	})
+	invitesrouters.RegisterRoutes(mux, invitesrouters.Dependencies{
+		Service:   s.invites,
+		AdminOnly: s.adminOnly,
+		UIPage:    s.uiPage,
+		UIAdmin:   s.uiAdmin,
+		Flash:     flash,
+		EmailInvite: func(r *http.Request, addr string, inv invitesrepositories.Invite) error {
+			return s.emailInvite(r, addr, inv)
+		},
 	})
 	s.uiRoutes(mux)
 
