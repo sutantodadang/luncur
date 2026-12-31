@@ -16,7 +16,6 @@ type fakeService struct {
 	err          error
 	role, email  string
 	listCalled   bool
-	revokeToken  string
 	created      bool
 	revokeCalled bool
 }

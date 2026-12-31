@@ -8,7 +8,6 @@ import (
 )
 
 type fakeClient struct {
-	project      string
 	info         client.InviteInfo
 	list         []client.InviteInfo
 	err          error
