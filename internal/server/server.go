@@ -20,6 +20,9 @@ import (
 	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
 	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
+	backuprepositories "github.com/sutantodadang/luncur/internal/backup/repositories"
+	backuprouters "github.com/sutantodadang/luncur/internal/backup/routers"
+	backupservices "github.com/sutantodadang/luncur/internal/backup/services"
 	"github.com/sutantodadang/luncur/internal/build"
 	"github.com/sutantodadang/luncur/internal/dns"
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
@@ -81,6 +84,7 @@ type server struct {
 	sshkeys        sshkeysservices.SSHKeyService
 	tokens         tokensservices.TokenService
 	doctor         doctorservices.DoctorService
+	backup         backupservices.BackupService
 
 	src             *build.Source
 	builderImage    string
@@ -277,6 +281,22 @@ func newServer(d Deps) *server {
 		mon:             newMonitor(),
 		loginLimiter:    newRateLimiter(time.Now),
 		statusLimiter:   &rateLimiter{hits: map[string]int{}, now: time.Now, limit: statusLimit},
+	}
+	if d.Store != nil {
+		s.backup = backupservices.NewBackupManagementService(backupservices.Dependencies{
+			Repository: backuprepositories.NewSQLiteBackupRepository(d.Store.DB()),
+			Data:       backuprepositories.NewStoreBackupDataRepository(d.Store),
+			Pod: func() backupservices.PodExecutor {
+				if s.execer != nil {
+					return s.execer
+				}
+				return nil
+			},
+			Secrets:       s.settingSecrets,
+			DataDir:       d.DataDir,
+			SecretKeyPath: d.SecretKeyPath,
+			Now:           func() time.Time { return s.nowFn() },
+		})
 	}
 	if d.Kube != nil {
 		s.execer = d.Kube
@@ -475,9 +495,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "GET /v1/projects/{project}/addons/{name}/url", s.authed(s.handleAddonURL))
 	mux.HandleFunc("POST /v1/system/update", s.adminOnly(s.handleSystemUpdate))
 	mux.HandleFunc("POST /v1/system/argo-install", s.adminOnly(s.handleArgoInstall))
-	mux.HandleFunc("POST /v1/backups", s.adminOnly(s.handleCreateBackup))
-	mux.HandleFunc("GET /v1/backups", s.adminOnly(s.handleListBackups))
-	mux.HandleFunc("POST /v1/backups/prune", s.adminOnly(s.handlePruneBackups))
 	mux.HandleFunc("GET /v1/settings/{key}", s.adminOnly(s.handleGetSetting))
 	mux.HandleFunc("PUT /v1/settings/{key}", s.adminOnly(s.handleSetSetting))
 	mux.HandleFunc("POST /v1/registry/gc", s.adminOnly(s.handleRegistryGC))
@@ -544,6 +561,15 @@ func (s *server) handler() http.Handler {
 		UIAdmin:    s.uiAdmin,
 		RenderPage: s.renderPage,
 		CSRF:       s.csrf,
+	})
+	backuprouters.RegisterRoutes(mux, backuprouters.Dependencies{
+		Service:    s.backup,
+		AdminOnly:  s.adminOnly,
+		UIPage:     s.uiPage,
+		UIAdmin:    s.uiAdmin,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+		Flash:      flash,
 	})
 	s.uiRoutes(mux)
 
