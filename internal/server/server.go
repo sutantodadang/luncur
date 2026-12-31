@@ -33,6 +33,7 @@ import (
 	backuprepositories "github.com/sutantodadang/luncur/internal/backup/repositories"
 	backuprouters "github.com/sutantodadang/luncur/internal/backup/routers"
 	backupservices "github.com/sutantodadang/luncur/internal/backup/services"
+	backupscheduleservices "github.com/sutantodadang/luncur/internal/backupschedule/services"
 	"github.com/sutantodadang/luncur/internal/build"
 	cronrepositories "github.com/sutantodadang/luncur/internal/cron/repositories"
 	cronrouters "github.com/sutantodadang/luncur/internal/cron/routers"
@@ -156,6 +157,7 @@ type server struct {
 	auth           authservices.Service
 	doctor         doctorservices.DoctorService
 	backup         backupservices.BackupService
+	backupSchedule backupscheduleservices.Service
 	invites        invitesservices.InviteService
 	statusPages    statuspagesservices.StatusPageService
 	appMetrics     appmetricsservices.MetricsService
@@ -429,6 +431,7 @@ func newServer(d Deps) *server {
 			SecretKeyPath: d.SecretKeyPath,
 			Now:           func() time.Time { return s.nowFn() },
 		})
+		s.backupSchedule = s.newBackupScheduleService()
 		s.cron = cronservices.NewControlService(
 			cronrepositories.NewStoreCronRepository(d.Store, d.Kube),
 			func(ctx context.Context, app cronrepositories.App, suspend bool) error {
