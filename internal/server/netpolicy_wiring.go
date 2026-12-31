@@ -49,13 +49,6 @@ func (s *server) ensureEnvNamespace(ctx context.Context, env store.Environment) 
 	})
 }
 
-func (s *server) applyEnvQuotas(ctx context.Context, env store.Environment) error {
-	return s.netpolicyService().ApplyEnvQuotas(ctx, netpolicyrepositories.Environment{
-		ProjectID: env.ProjectID,
-		Namespace: env.Namespace,
-	})
-}
-
 func (s *server) networkIsolationChanged(ctx context.Context) error {
 	return s.netpolicyService().NetworkIsolationChanged(ctx)
 }

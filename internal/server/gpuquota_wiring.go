@@ -28,10 +28,6 @@ func (s *server) validateGPUBudget(p store.Project, addGPUs int64) error {
 	return s.gpuQuota.ValidateGPUBudget(context.Background(), quotaProject(p), addGPUs)
 }
 
-func (s *server) projectEnvNamespaces(p store.Project) ([]string, error) {
-	return s.gpuQuota.ProjectEnvNamespaces(context.Background(), quotaProject(p))
-}
-
 func (s *server) syncGPUQuotaIn(ctx context.Context, ns string, n int64, create bool) error {
 	return s.gpuQuota.SyncGPUQuotaIn(ctx, ns, n, create)
 }
