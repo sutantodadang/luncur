@@ -68,6 +68,13 @@ jobs:
           go-version-file: go.mod
       - name: Create kind cluster
         uses: helm/kind-action@v1
+      # The quota controller discovers new CRDs periodically, independently
+      # of the API server's Established condition. Install native CRDs early
+      # on this disposable cluster so tests exercise real quota enforcement.
+      - name: Establish native application CRDs
+        run: |
+          kubectl apply -f deploy/native/application-crd.yaml -f deploy/native/release-crd.yaml
+          kubectl wait --for=condition=Established --timeout=60s crd/applications.luncur.dev crd/releases.luncur.dev
       - name: Build native builder and load restricted Job fixture
         run: |
           bash build/native-builder/test-entrypoint.sh
