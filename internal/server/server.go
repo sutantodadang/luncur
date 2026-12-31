@@ -41,6 +41,7 @@ import (
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
 	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
 	gatewayservices "github.com/sutantodadang/luncur/internal/gateway/services"
+	hardeningservices "github.com/sutantodadang/luncur/internal/hardening/services"
 	healthrepositories "github.com/sutantodadang/luncur/internal/health/repositories"
 	healthrouters "github.com/sutantodadang/luncur/internal/health/routers"
 	healthservices "github.com/sutantodadang/luncur/internal/health/services"
@@ -142,6 +143,7 @@ type server struct {
 	uptime         uptimeservices.Service
 	addonRestore   addonrestoreservices.Service
 	gateway        gatewayservices.Service
+	hardeningSvc   hardeningservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -408,6 +410,7 @@ func newServer(d Deps) *server {
 		s.execer = d.Kube
 	}
 	s.gateway = s.newGatewayService(d.Store, d.Kube)
+	s.hardeningSvc = s.newHardeningService(d.Store, d.Kube)
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
