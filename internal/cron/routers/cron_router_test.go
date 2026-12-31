@@ -13,8 +13,7 @@ import (
 )
 
 type fakeCronService struct {
-	triggered bool
-	err       error
+	err error
 }
 
 func (f *fakeCronService) SetSuspended(context.Context, repositories.App, bool) error { return f.err }
