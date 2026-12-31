@@ -27,6 +27,9 @@ import (
 	"github.com/sutantodadang/luncur/internal/secret"
 	"github.com/sutantodadang/luncur/internal/settings/repositories"
 	"github.com/sutantodadang/luncur/internal/settings/services"
+	sshkeysrepositories "github.com/sutantodadang/luncur/internal/sshkeys/repositories"
+	sshkeysrouters "github.com/sutantodadang/luncur/internal/sshkeys/routers"
+	sshkeysservices "github.com/sutantodadang/luncur/internal/sshkeys/services"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -69,6 +72,7 @@ type server struct {
 	externalIP     string
 	settingSecrets services.SettingSecretReader
 	audit          auditservices.AuditService
+	sshkeys        sshkeysservices.SSHKeyService
 
 	src             *build.Source
 	builderImage    string
@@ -223,11 +227,16 @@ func newServer(d Deps) *server {
 	if auditService != nil && d.AuditExporter != nil {
 		auditService = auditservices.NewExportingAuditService(auditService, d.AuditExporter, auditservices.ExportOptions{})
 	}
+	var sshKeyService sshkeysservices.SSHKeyService
+	if d.Store != nil {
+		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
+	}
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
 		settingSecrets:  services.NewSettingSecretService(repositories.NewSettingSecretRepository(d.Store), d.Sealer),
 		audit:           auditService,
+		sshkeys:         sshKeyService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -316,9 +325,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("PUT /v1/me/password", s.authed(s.handleChangePassword))
 	mux.HandleFunc("PUT /v1/me/email", s.authed(s.handleChangeEmail))
 	mux.HandleFunc("PUT /v1/users/{id}/password", s.adminOnly(s.handleAdminSetPassword))
-	mux.HandleFunc("POST /v1/ssh-keys", s.authed(s.handleAddSSHKey))
-	mux.HandleFunc("GET /v1/ssh-keys", s.authed(s.handleListSSHKeys))
-	mux.HandleFunc("DELETE /v1/ssh-keys/{id}", s.authed(s.handleDeleteSSHKey))
 	mux.HandleFunc("POST /v1/users", s.adminOnly(s.handleCreateUser))
 	mux.HandleFunc("GET /v1/users", s.adminOnly(s.handleListUsers))
 	mux.HandleFunc("DELETE /v1/users/{id}", s.adminOnly(s.handleDeleteUser))
@@ -492,6 +498,14 @@ func (s *server) handler() http.Handler {
 		UIAdmin:    s.uiAdmin,
 		RenderPage: s.renderPage,
 		CSRF:       s.csrf,
+	})
+	sshkeysrouters.RegisterRoutes(mux, sshkeysrouters.Dependencies{
+		Service:    s.sshkeys,
+		Authed:     s.authed,
+		UIPage:     s.uiPage,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+		Flash:      flash,
 	})
 	s.uiRoutes(mux)
 

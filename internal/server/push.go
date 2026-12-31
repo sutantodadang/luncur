@@ -18,7 +18,14 @@ import (
 type PushBackend struct{ s *server }
 
 func (b *PushBackend) Authorize(fingerprint string) (store.User, error) {
-	return b.s.st.UserForSSHFingerprint(fingerprint)
+	if b.s.sshkeys == nil {
+		return store.User{}, store.ErrAuthFailed
+	}
+	u, err := b.s.sshkeys.UserForFingerprint(context.Background(), fingerprint)
+	if err != nil {
+		return store.User{}, store.ErrAuthFailed
+	}
+	return store.User{ID: u.ID, Email: u.Email, Role: u.Role}, nil
 }
 
 // Branch validates access and returns the deploy branch: the app's
