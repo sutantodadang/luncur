@@ -19,6 +19,9 @@ import (
 	accountrouters "github.com/sutantodadang/luncur/internal/account/routers"
 	accountservices "github.com/sutantodadang/luncur/internal/account/services"
 	"github.com/sutantodadang/luncur/internal/acme"
+	addonrestorerepositories "github.com/sutantodadang/luncur/internal/addonrestore/repositories"
+	addonrestorerouters "github.com/sutantodadang/luncur/internal/addonrestore/routers"
+	addonrestoreservices "github.com/sutantodadang/luncur/internal/addonrestore/services"
 	"github.com/sutantodadang/luncur/internal/ai"
 	appmetricsrepositories "github.com/sutantodadang/luncur/internal/appmetrics/repositories"
 	appmetricsrouters "github.com/sutantodadang/luncur/internal/appmetrics/routers"
@@ -136,6 +139,7 @@ type server struct {
 	webhooks       webhookservices.Service
 	rollbacks      rollbackservices.Service
 	uptime         uptimeservices.Service
+	addonRestore   addonrestoreservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -406,6 +410,7 @@ func newServer(d Deps) *server {
 		s.webhooks = s.newWebhookService(d.Store)
 		s.rollbacks = s.newRollbackService(d.Store)
 		s.uptime = s.newUptimeService(d.Store)
+		s.addonRestore = s.newAddonRestoreService(d.Store)
 	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
@@ -578,7 +583,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "POST /v1/projects/{project}/addons/{name}/detach", s.authed(s.handleDetachAddon))
 	routeEnv(mux, "DELETE /v1/projects/{project}/addons/{name}", s.authed(s.handleDeleteAddon))
 	routeEnv(mux, "POST /v1/projects/{project}/addons/{name}/upgrade", s.authed(s.handleUpgradeAddon))
-	routeEnv(mux, "POST /v1/projects/{project}/addons/{name}/restore", s.authed(s.handleRestoreAddon))
 	routeEnv(mux, "GET /v1/projects/{project}/addons/{name}/url", s.authed(s.handleAddonURL))
 	mux.HandleFunc("POST /v1/system/argo-install", s.adminOnly(s.handleArgoInstall))
 	mux.HandleFunc("GET /v1/settings/{key}", s.adminOnly(s.handleGetSetting))
@@ -1077,6 +1081,18 @@ func (s *server) handler() http.Handler {
 			http.Redirect(w, r, "/ui/projects/"+p.Name, http.StatusSeeOther)
 		},
 		InvalidateStatus: s.invalidateStatus,
+	})
+	addonrestorerouters.RegisterRoutes(mux, addonrestorerouters.Dependencies{
+		Service: s.addonRestore,
+		Authed:  s.authed,
+		ResolveProjectWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (addonrestorerepositories.Project, bool) {
+			p, ok := s.requireProjectWrite(w, u, r.PathValue("project"))
+			if !ok {
+				return addonrestorerepositories.Project{}, false
+			}
+			return addonrestorerepositories.Project{ID: p.ID, Name: p.Name}, true
+		},
+		CheckKube: s.requireKube,
 	})
 	s.uiRoutes(mux)
 
