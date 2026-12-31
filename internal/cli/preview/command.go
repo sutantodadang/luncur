@@ -1,4 +1,4 @@
-package cli
+package preview
 
 import (
 	"fmt"
@@ -8,13 +8,10 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// previewCmd is the `luncur preview` group: list, manually create, and
-// remove a project's preview environments — the CLI twin of the previews
-// REST API (Task 16). Distinct from `luncur envs`, which manages a
-// project's standing environments; a preview environment is ephemeral and
-// branch-scoped, normally created/torn down by the project webhook
-// (routeBranch, preview.go) rather than by hand.
-func previewCmd() *cobra.Command {
+// NewCommand builds the `luncur preview` command tree. It is the CLI twin of
+// the previews REST API: preview environments are ephemeral and branch-scoped,
+// distinct from `luncur envs` which manages standing environments.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "preview",
 		Short: "Manage a project's preview environments",
@@ -26,11 +23,7 @@ func previewCmd() *cobra.Command {
 		Short: "List a project's preview environments",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			previews, err := c.ListPreviews(lsProject)
+			previews, err := svc.List(lsProject)
 			if err != nil {
 				return err
 			}
@@ -55,11 +48,7 @@ func previewCmd() *cobra.Command {
 		Short: "Manually create (or re-resolve) a preview environment for a branch",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			pv, err := c.CreatePreview(createProject, args[0], createFrom)
+			pv, err := svc.Create(createProject, args[0], createFrom)
 			if err != nil {
 				return err
 			}
@@ -77,11 +66,7 @@ func previewCmd() *cobra.Command {
 		Short: "Delete a preview environment",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			if err := c.DeletePreview(rmProject, args[0]); err != nil {
+			if err := svc.Remove(rmProject, args[0]); err != nil {
 				return err
 			}
 			cmd.Printf("removed %s\n", args[0])
