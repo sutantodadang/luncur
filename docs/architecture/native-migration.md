@@ -23,7 +23,7 @@ cutover. The plan is intentionally conservative.
 | Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API exists; migration never changes traffic. Review hostname/port mapping, DNS dependencies, TLS, ingress and NetworkPolicy manually. |
 | Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
 | Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Actual data copy, CSI backup/restore and addon-specific data remain external. |
-| Cron, ad-hoc Job, model/GPU and training | Not covered by this workflow; native Build Jobs are not general-purpose app Jobs. |
+| Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; ad-hoc Jobs, model/GPU and training remain unsupported, and Build Jobs are not general-purpose app Jobs. |
 | Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
 | Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; app-specific PDB/priority and project/environment mapping are not automatically migrated. |
 | Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion and promotion workflow are manual. |
@@ -83,12 +83,35 @@ Use the same `--image` argument for plan and apply when pinning an image.
 `plan` is read-only; apply re-reads live state and refuses a changed or blocked
 fingerprint. Apply always performs actual server-side dry-run admission before
 creating the Application, and uses create-only semantics. The result is a
-private Service for web workloads and a zero-replica Deployment. No route,
+private Service for web workloads and a zero-replica Deployment, or a suspended
+CronJob for scheduled workloads. No route,
 HPA, application Pod, PVC, Secret, or ConfigMap is created by the migration
 command. Native controller owns generated children; it never adopts unrelated
 objects. A custom admission webhook is trusted Kubernetes infrastructure; if it
 changes the proposed spec, the migration refuses to continue. Inspect any
 unexpected mutation immediately.
+
+## Scheduled workload migration
+
+For a legacy standard numeric five-field CronJob, use the same commands with
+`--workload-kind=cron` on **plan and apply**. The target Application is
+staged with `cron.suspended: true`, not a Deployment. No Job runs during
+staging. Schedule, image, supported resources, environment references and
+time zone are preserved; the native CronJob uses Forbid concurrency, a bounded
+missed-run deadline (60 seconds if the legacy value was absent), bounded
+history and two retries. Custom JobTemplate settings, GPU and volumes are
+blocked. Prior Job history is never copied.
+
+Before activation, suspend the source through its legacy owner and wait for
+all legacy scheduled/manual Jobs and non-terminal Pods to finish. Activation
+checks the source CronJob identity/suspend state and active Jobs/Pods, then
+unsuspends only the untouched target with the reviewed schedule. Kubernetes
+owns actual scheduling. A schedule marked Ready means configured, **not**
+that any particular execution succeeded. Freeze source triggers and check
+missed-run policy and duplicate-sensitive operations before cutover.
+Initially suspended source schedules remain suspended; enable manually after
+review. CronJob activation/abandonment is separate from migration of actual
+external data or job outputs.
 
 ## Existing PVC migration
 
@@ -132,8 +155,9 @@ luncur migrate native activate web -n acme-native --context=prod \
 ```
 
 The activation checks the original plan fingerprint, unchanged configuration,
-source/target identities, matching supported workload settings, zero source
-replicas, absent source HPA and no remaining source Pods. It restores the
+source/target identities and matching workload settings. Deployments require
+zero source replicas, absent source HPA and no source Pods; scheduled
+workloads require a suspended source and no active Jobs/Pods. It restores the
 reviewed replica count and HPA through a UID/resourceVersion-guarded patch,
 without public routing. Verify actual Ready/available replicas, image health,
 service dependencies, access policy, and source-to-target data integrity

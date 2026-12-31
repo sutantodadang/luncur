@@ -10,6 +10,7 @@ import (
 	"github.com/sutantodadang/luncur/internal/render"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -419,5 +420,71 @@ func TestMigrationRestoredPVC(t *testing.T) {
 	}
 	if _, err = kube.CoreV1().PersistentVolumeClaims(req.SourceNamespace).Get(ctx, old.Name, metav1.GetOptions{}); err != nil {
 		t.Fatal("source PVC deleted")
+	}
+}
+
+func TestMigrationScheduledWorkload(t *testing.T) {
+	req := Request{SourceNamespace: "legacy-cron", TargetNamespace: "native-cron", Name: "report", WorkloadKind: "cron"}
+	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: req.SourceNamespace, Image: "registry.invalid/report@sha256:" + strings.Repeat("a", 64), Kind: "cron", Schedule: "0 8 * * *", CPUMilli: 100, MemoryMB: 128, Security: "restricted", PriorityClass: render.PriorityClassBatch}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cj := &batchv1.CronJob{}
+	for _, obj := range raw.Objects {
+		if obj.Kind == "CronJob" {
+			if err = json.Unmarshal(obj.JSON, cj); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cj.UID, cj.ResourceVersion, cj.Generation = "legacy-cron-uid", "5", 1
+	p := translateCron(req, cj)
+	if len(p.Blockers) > 0 || p.Desired.Cron == nil || p.Desired.Cron.Schedule != "0 8 * * *" || p.Desired.Cron.Suspended {
+		t.Fatalf("cron plan: %+v", p)
+	}
+	kube := kubefake.NewSimpleClientset(cj, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: req.SourceNamespace, UID: "source-cron-ns"}}, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: req.TargetNamespace, UID: "target-cron-ns", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}})
+	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	dyn.PrependReactor("create", "applications", func(action ktesting.Action) (bool, runtime.Object, error) {
+		a := action.(ktesting.CreateActionImpl)
+		obj := a.GetObject().(*unstructured.Unstructured)
+		obj.SetUID("cron-app")
+		obj.SetGeneration(1)
+		obj.SetResourceVersion("8")
+		if len(a.GetCreateOptions().DryRun) > 0 {
+			return true, obj, nil
+		}
+		return false, nil, nil
+	})
+	s := Service{Kube: kube, Dynamic: dyn}
+	ctx := context.Background()
+	p, err = s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("plan: %v %v", err, p.Blockers)
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged || !st.Scheduled || !st.ScheduleSuspended {
+		t.Fatalf("cron stage: %+v %v", st, err)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil || !strings.Contains(err.Error(), "suspend source CronJob") {
+		t.Fatalf("live schedule could activate: %v", err)
+	}
+	suspend := true
+	cj.Spec.Suspend = &suspend
+	cj.Generation++
+	if _, err = kube.BatchV1().CronJobs(req.SourceNamespace).Update(ctx, cj, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "report-manual", Namespace: req.SourceNamespace, Labels: map[string]string{"app.kubernetes.io/name": req.Name}}}
+	if _, err = kube.BatchV1().Jobs(req.SourceNamespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil || !strings.Contains(err.Error(), "Job still active") {
+		t.Fatalf("active manual Job accepted: %v", err)
+	}
+	if err = s.Rollback(ctx, req.TargetNamespace, req.Name, st.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = kube.BatchV1().CronJobs(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal("legacy CronJob removed")
 	}
 }

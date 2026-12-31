@@ -13,6 +13,7 @@ import (
 	"github.com/sutantodadang/luncur/internal/nativemigration"
 	"github.com/sutantodadang/luncur/internal/render"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -198,6 +199,7 @@ func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Inte
 		t.Fatal("source config was deleted:", err)
 	}
 	exerciseNativeExistingPVC(t, ctx, kube, client, req.TargetNamespace)
+	exerciseNativeCronMigration(t, ctx, kube, client, req.SourceNamespace, req.TargetNamespace)
 }
 
 // The claim is deliberately Pending with no automatic provisioner; zero
@@ -257,5 +259,73 @@ func exerciseNativeExistingPVC(t *testing.T, ctx context.Context, kube kubernete
 	got, err := kube.CoreV1().PersistentVolumeClaims(ns).Get(ctx, claim.Name, metav1.GetOptions{})
 	if err != nil || got.UID != claim.UID || len(got.OwnerReferences) != 0 {
 		t.Fatalf("independent PVC changed: %v", err)
+	}
+}
+
+func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kubernetes.Interface, client dynamic.Interface, source, target string) {
+	t.Helper()
+	req := nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: "report", WorkloadKind: "cron"}
+	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: source, Image: "registry.invalid/report@sha256:" + strings.Repeat("a", 64), Kind: "cron", Schedule: "0 0 1 7 *", Security: "restricted", CPUMilli: 100, MemoryMB: 128}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cj batchv1.CronJob
+	for _, obj := range raw.Objects {
+		if obj.Kind == "CronJob" {
+			if err = json.Unmarshal(obj.JSON, &cj); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sourceCron, err := kube.BatchV1().CronJobs(source).Create(ctx, &cj, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := nativemigration.Service{Kube: kube, Dynamic: client}
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("real CronJob plan: %v %v", err, p.Blockers)
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged || !st.ScheduleSuspended {
+		t.Fatalf("cron stage: %+v %v", st, err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		c, e := kube.BatchV1().CronJobs(target).Get(ctx, "native-report", metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return false, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		if c.Spec.Suspend == nil || !*c.Spec.Suspend || c.Spec.Schedule != "0 0 1 7 *" || c.Spec.ConcurrencyPolicy != batchv1.ForbidConcurrent {
+			t.Fatal("unsafe or lossy scheduled stage")
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil {
+		t.Fatal("legacy schedule still enabled")
+	}
+	sourceCron, err = kube.BatchV1().CronJobs(source).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	suspend := true
+	sourceCron.Spec.Suspend = &suspend
+	if _, err = kube.BatchV1().CronJobs(source).Update(ctx, sourceCron, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.Activate(ctx, p, st.UID, true, false)
+	if err != nil || preview.ScheduleSuspended || !preview.Scheduled {
+		t.Fatalf("cron activation admission: %+v %v", preview, err)
+	}
+	unchanged, err := s.Status(ctx, target, req.Name)
+	if err != nil || !unchanged.Staged || !unchanged.ScheduleSuspended {
+		t.Fatalf("cron dry-run wrote: %+v %v", unchanged, err)
+	}
+	if err = s.Rollback(ctx, target, req.Name, st.UID); err != nil {
+		t.Fatal(err)
 	}
 }

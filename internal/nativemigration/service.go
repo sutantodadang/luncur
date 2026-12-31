@@ -10,6 +10,7 @@ import (
 
 	"github.com/sutantodadang/luncur/internal/native"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,33 +48,24 @@ func (s Service) inventory(ctx context.Context, req Request, checkTarget bool) (
 	if source.UID == "" || target.UID == "" || source.UID == target.UID || source.DeletionTimestamp != nil || target.DeletionTimestamp != nil {
 		return Plan{}, fmt.Errorf("distinct live namespaces required")
 	}
-	dep, err := s.Kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
-	if err != nil {
-		return Plan{}, fmt.Errorf("read source Deployment (cron, job and model workloads require manual migration): %w", err)
-	}
-	svc, err := s.Kube.CoreV1().Services(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		svc = nil
-	} else if err != nil {
-		return Plan{}, fmt.Errorf("read source Service: %w", err)
-	}
-	hpas, err := s.Kube.AutoscalingV2().HorizontalPodAutoscalers(req.SourceNamespace).List(ctx, metav1.ListOptions{Limit: 500})
-	if err != nil {
-		return Plan{}, fmt.Errorf("inspect source HPAs: %w", err)
-	}
-	if hpas.Continue != "" {
-		return Plan{}, fmt.Errorf("too many source HPAs; narrow migration namespace")
-	}
-	var hpa *autoscalingv2.HorizontalPodAutoscaler
-	for _, item := range hpas.Items {
-		if item.Spec.ScaleTargetRef.Kind == "Deployment" && item.Spec.ScaleTargetRef.Name == req.Name {
-			if hpa != nil {
-				return Plan{}, fmt.Errorf("multiple source HPAs target Deployment")
-			}
-			hpa = item.DeepCopy()
+	var p Plan
+	if req.WorkloadKind == "cron" {
+		cj, e := s.Kube.BatchV1().CronJobs(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+		if e != nil {
+			return Plan{}, fmt.Errorf("read source CronJob: %w", e)
+		}
+		p = translateCron(req, cj)
+		if _, e := s.Kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{}); e == nil {
+			p.block("same-name legacy Deployment exists; disambiguate before cron migration")
+		} else if !apierrors.IsNotFound(e) {
+			return Plan{}, e
+		}
+	} else {
+		p, err = s.deploymentPlan(ctx, req)
+		if err != nil {
+			return Plan{}, err
 		}
 	}
-	p := translate(req, dep, svc, hpa)
 	p.SourceNamespaceUID, p.TargetNamespaceUID = string(source.UID), string(target.UID)
 	if target.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
 		p.block("target namespace must enforce restricted Pod Security")
@@ -97,6 +89,36 @@ func (s Service) inventory(ctx context.Context, req Request, checkTarget bool) (
 		return Plan{}, err
 	}
 	return p, nil
+}
+
+func (s Service) deploymentPlan(ctx context.Context, req Request) (Plan, error) {
+	dep, err := s.Kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		return Plan{}, fmt.Errorf("read source Deployment (use --workload-kind=cron for a CronJob; job and model workloads require manual migration): %w", err)
+	}
+	svc, err := s.Kube.CoreV1().Services(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		svc = nil
+	} else if err != nil {
+		return Plan{}, fmt.Errorf("read source Service: %w", err)
+	}
+	hpas, err := s.Kube.AutoscalingV2().HorizontalPodAutoscalers(req.SourceNamespace).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil {
+		return Plan{}, fmt.Errorf("inspect source HPAs: %w", err)
+	}
+	if hpas.Continue != "" {
+		return Plan{}, fmt.Errorf("too many source HPAs; narrow migration namespace")
+	}
+	var hpa *autoscalingv2.HorizontalPodAutoscaler
+	for _, item := range hpas.Items {
+		if item.Spec.ScaleTargetRef.Kind == "Deployment" && item.Spec.ScaleTargetRef.Name == req.Name {
+			if hpa != nil {
+				return Plan{}, fmt.Errorf("multiple source HPAs target Deployment")
+			}
+			hpa = item.DeepCopy()
+		}
+	}
+	return translate(req, dep, svc, hpa), nil
 }
 
 // Compare explicitly provisioned destination configuration in memory. Only
@@ -203,6 +225,7 @@ func (s Service) checkDestination(ctx context.Context, p *Plan) error {
 		{schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Version: "v1", Resource: "services"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, "native-" + p.Request.Name},
+		{schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, "native-" + p.Request.Name},
 	} {
 		_, err := s.Dynamic.Resource(item.gvr).Namespace(p.Request.TargetNamespace).Get(ctx, item.name, metav1.GetOptions{})
@@ -219,6 +242,13 @@ func stageObject(p Plan) (*unstructured.Unstructured, error) {
 	desired := p.Desired
 	zero := int32(0)
 	desired.Replicas, desired.Scaling, desired.Route = &zero, nil, nil
+	if desired.Cron != nil {
+		one := int32(1)
+		desired.Replicas = &one
+		cron := *desired.Cron
+		cron.Suspended = true
+		desired.Cron = &cron
+	}
 	spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired)
 	if err != nil {
 		return nil, err
@@ -290,15 +320,17 @@ func (s Service) Apply(ctx context.Context, req Request, expected string, dryRun
 }
 
 type Status struct {
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	UID        string `json:"uid"`
-	PlanID     string `json:"planID"`
-	Source     string `json:"source"`
-	Generation int64  `json:"generation"`
-	Replicas   int64  `json:"replicas"`
-	Phase      string `json:"phase,omitempty"`
-	Staged     bool   `json:"staged"`
+	Namespace         string `json:"namespace"`
+	Name              string `json:"name"`
+	UID               string `json:"uid"`
+	PlanID            string `json:"planID"`
+	Source            string `json:"source"`
+	Generation        int64  `json:"generation"`
+	Replicas          int64  `json:"replicas"`
+	Phase             string `json:"phase,omitempty"`
+	Staged            bool   `json:"staged"`
+	Scheduled         bool   `json:"scheduled,omitempty"`
+	ScheduleSuspended bool   `json:"scheduleSuspended,omitempty"`
 }
 
 func status(a *unstructured.Unstructured) Status {
@@ -308,9 +340,13 @@ func status(a *unstructured.Unstructured) Status {
 	_, scaling, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "scaling")
 	_, route, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "route")
 	spec, _, _ := unstructured.NestedMap(a.Object, "spec")
+	kind, _, _ := unstructured.NestedString(a.Object, "spec", "kind")
+	scheduled := kind == "cron"
+	suspended, _, _ := unstructured.NestedBool(a.Object, "spec", "cron", "suspended")
+	inactive := (!scheduled && replicas == 0) || (scheduled && suspended && replicas == 1)
 	raw, err := json.Marshal(spec)
-	staged := err == nil && replicaErr == nil && hasReplicas && a.GetDeletionTimestamp() == nil && a.GetLabels()["app.kubernetes.io/managed-by"] == migrationManager && an["luncur.dev/migration-staged"] == "true" && an["luncur.dev/migration-staged-spec"] == digest(raw) && a.GetGeneration() == 1 && replicas == 0 && !scaling && !route
-	return Status{Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), Replicas: replicas, Phase: phase, Staged: staged}
+	staged := err == nil && replicaErr == nil && hasReplicas && a.GetDeletionTimestamp() == nil && a.GetLabels()["app.kubernetes.io/managed-by"] == migrationManager && an["luncur.dev/migration-staged"] == "true" && an["luncur.dev/migration-staged-spec"] == digest(raw) && a.GetGeneration() == 1 && inactive && !scaling && !route
+	return Status{Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), Replicas: replicas, Phase: phase, Staged: staged, Scheduled: scheduled, ScheduleSuspended: suspended}
 }
 
 func (s Service) Status(ctx context.Context, namespace, name string) (Status, error) {
@@ -381,7 +417,7 @@ func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string
 	if err := reviewed.seal(); err != nil || reviewed.ID != expectedID || len(reviewed.Blockers) > 0 {
 		return Status{}, fmt.Errorf("invalid or blocked reviewed plan")
 	}
-	if reviewed.Desired.Replicas == nil || (*reviewed.Desired.Replicas == 0 && reviewed.Desired.Scaling == nil) || reviewed.Desired.Route != nil {
+	if reviewed.Desired.Replicas == nil || (*reviewed.Desired.Replicas == 0 && reviewed.Desired.Scaling == nil) || reviewed.Desired.Route != nil || reviewed.Desired.Cron != nil && reviewed.Desired.Cron.Suspended {
 		return Status{}, fmt.Errorf("reviewed plan has no active workload or unexpectedly contains a route")
 	}
 	if len(reviewed.Desired.VolumeMounts) > 0 && (!reviewed.Request.RestoredVolumes || !volumesConfirmed) {
@@ -409,7 +445,11 @@ func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string
 	if len(current.Blockers) > 0 || current.SourceUID != reviewed.SourceUID || current.SourceNamespaceUID != reviewed.SourceNamespaceUID || current.TargetNamespaceUID != reviewed.TargetNamespaceUID || current.SourceImage != reviewed.SourceImage || current.SourceServiceVersion != reviewed.SourceServiceVersion || !reflect.DeepEqual(current.References, reviewed.References) || !reflect.DeepEqual(current.VolumeClaims, reviewed.VolumeClaims) {
 		return Status{}, fmt.Errorf("source, target or configuration changed; do not activate")
 	}
-	if current.Desired.Replicas == nil || *current.Desired.Replicas != 0 || current.Desired.Scaling != nil || current.SourceHPAVersion != "" {
+	if reviewed.Desired.Cron != nil {
+		if err := s.verifyCronStopped(ctx, req, reviewed.SourceUID); err != nil {
+			return Status{}, err
+		}
+	} else if current.Desired.Replicas == nil || *current.Desired.Replicas != 0 || current.Desired.Scaling != nil || current.SourceHPAVersion != "" {
 		return Status{}, fmt.Errorf("stop legacy scaling and remove its HPA through the legacy owner before activation")
 	}
 	// Scaling to zero and removing the HPA are the only intentional changes.
@@ -417,15 +457,22 @@ func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string
 	before, after := reviewed.Desired, current.Desired
 	before.Replicas, before.Scaling = nil, nil
 	after.Replicas, after.Scaling = nil, nil
+	if before.Cron != nil && after.Cron != nil {
+		a, b := *before.Cron, *after.Cron
+		a.Suspended, b.Suspended = false, false
+		before.Cron, after.Cron = &a, &b
+	}
 	if !reflect.DeepEqual(before, after) {
 		return Status{}, fmt.Errorf("legacy workload settings changed; re-plan migration")
 	}
-	pods, err := s.Kube.CoreV1().Pods(req.SourceNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name, Limit: 1})
-	if err != nil {
-		return Status{}, fmt.Errorf("inspect legacy Pods: %w", err)
-	}
-	if len(pods.Items) != 0 || pods.Continue != "" {
-		return Status{}, fmt.Errorf("legacy Pods still exist; wait for termination before activation")
+	if reviewed.Desired.Cron == nil {
+		pods, err := s.Kube.CoreV1().Pods(req.SourceNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name, Limit: 1})
+		if err != nil {
+			return Status{}, fmt.Errorf("inspect legacy Pods: %w", err)
+		}
+		if len(pods.Items) != 0 || pods.Continue != "" {
+			return Status{}, fmt.Errorf("legacy Pods still exist; wait for termination before activation")
+		}
 	}
 	// Recheck the stage payload against data in the reviewed plan rather than
 	// trusting only the annotational fingerprint on the live object.
@@ -527,4 +574,49 @@ func hasAccess(p *corev1.PersistentVolumeClaim, modes ...corev1.PersistentVolume
 		}
 	}
 	return false
+}
+
+func (s Service) verifyCronStopped(ctx context.Context, req Request, uid string) error {
+	cj, err := s.Kube.BatchV1().CronJobs(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if string(cj.UID) != uid || cj.Spec.Suspend == nil || !*cj.Spec.Suspend || len(cj.Status.Active) != 0 {
+		return fmt.Errorf("suspend source CronJob and wait for active Jobs before activation")
+	}
+	jobs, err := s.Kube.BatchV1().Jobs(req.SourceNamespace).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil {
+		return err
+	}
+	if jobs.Continue != "" {
+		return fmt.Errorf("too many source Jobs to verify quiescence")
+	}
+	for _, j := range jobs.Items {
+		owner := metav1.GetControllerOf(&j)
+		if j.Labels["app.kubernetes.io/name"] != req.Name && (owner == nil || string(owner.UID) != uid) {
+			continue
+		}
+		done := false
+		for _, c := range j.Status.Conditions {
+			if c.Status == corev1.ConditionTrue && (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) {
+				done = true
+			}
+		}
+		if !done || j.Status.Active != 0 {
+			return fmt.Errorf("legacy scheduled or manual Job still active")
+		}
+	}
+	pods, err := s.Kube.CoreV1().Pods(req.SourceNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name, Limit: 500})
+	if err != nil {
+		return err
+	}
+	if pods.Continue != "" {
+		return fmt.Errorf("too many source Pods to verify quiescence")
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			return fmt.Errorf("legacy CronJob Pod still active")
+		}
+	}
+	return nil
 }

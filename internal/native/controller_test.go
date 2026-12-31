@@ -22,7 +22,7 @@ func testApp() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": APIVersion, "kind": Kind, "metadata": map[string]any{"name": "demo", "namespace": "test-apps", "uid": "app-uid", "generation": int64(1)}, "spec": map[string]any{"image": "nginxinc/nginx-unprivileged:1.28-alpine", "port": int64(8080), "replicas": int64(2)}}}
 }
 func testClient(objects ...runtime.Object) *fake.FakeDynamicClient {
-	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", routeGVR: "HTTPRouteList"}, objects...)
+	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", cronGVR: "CronJobList", routeGVR: "HTTPRouteList"}, objects...)
 }
 func testController(t *testing.T, client *fake.FakeDynamicClient, routes bool) *Controller {
 	t.Helper()
@@ -526,5 +526,43 @@ func TestNativeExistingPVC(t *testing.T) {
 	ro := []VolumeMount{{Name: "data", ClaimName: "existing", MountPath: "/data", ReadOnly: true}}
 	if err = ValidateVolumeMounts(ro, 3, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNativeScheduledWorkload(t *testing.T) {
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, "cron", "spec", "kind")
+	unstructured.RemoveNestedField(app.Object, "spec", "port")
+	_ = unstructured.SetNestedField(app.Object, int64(1), "spec", "replicas")
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"schedule": "*/5 * * * *", "suspended": true, "timeZone": "Etc/UTC"}, "spec", "cron")
+	s, err := decodeSpec(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := renderCronJob(app, s)
+	if !ownedBy(job, app) || job.GetKind() != "CronJob" || stringField(job.Object, "spec", "concurrencyPolicy") != "Forbid" || integer(job.Object, "spec", "startingDeadlineSeconds") != 60 {
+		t.Fatalf("invalid CronJob: %+v", job.Object)
+	}
+	if got, _, _ := unstructured.NestedBool(job.Object, "spec", "suspend"); !got {
+		t.Fatal("staged schedule ran")
+	}
+	if stringField(job.Object, "spec", "jobTemplate", "spec", "template", "spec", "restartPolicy") != "OnFailure" {
+		t.Fatal("invalid Job restart policy")
+	}
+	client := testClient(app)
+	controller := testController(t, client, false)
+	if err = controller.reconcile(context.Background(), app.GetName()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Resource(cronGVR).Namespace(app.GetNamespace()).Get(context.Background(), "native-"+app.GetName(), metav1.GetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Resource(deploymentGVR).Namespace(app.GetNamespace()).Get(context.Background(), "native-"+app.GetName(), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("schedule created Deployment")
+	}
+	bad := app.DeepCopy()
+	_ = unstructured.SetNestedField(bad.Object, "@hourly", "spec", "cron", "schedule")
+	if _, err = decodeSpec(bad, false); err == nil {
+		t.Fatal("invalid schedule accepted")
 	}
 }

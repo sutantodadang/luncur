@@ -18,7 +18,7 @@ import (
 func migrateCmd() *cobra.Command {
 	root := &cobra.Command{Use: "migrate", Short: "Plan explicit runtime migrations"}
 	native := &cobra.Command{Use: "native", Short: "Stage a supported legacy workload in a separate native namespace"}
-	var source, target, kubeconfig, kubeContext, image, planID, uid, planFile string
+	var source, target, kubeconfig, kubeContext, image, planID, uid, planFile, workloadKind string
 	var activationDryRun, restoredVolumes, confirmVolumeRestore bool
 	var dryRun bool
 	native.PersistentFlags().StringVar(&source, "source-namespace", "", "Legacy workload namespace (plan/apply)")
@@ -26,6 +26,7 @@ func migrateCmd() *cobra.Command {
 	native.PersistentFlags().StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig path (standard loading rules by default)")
 	native.PersistentFlags().StringVar(&kubeContext, "context", "", "Kubernetes context (current context by default)")
 	native.PersistentFlags().StringVar(&image, "image", "", "Independently verified digest-pinned source image (plan/apply)")
+	native.PersistentFlags().StringVar(&workloadKind, "workload-kind", "", "Source workload kind (deployment or cron)")
 	native.PersistentFlags().BoolVar(&restoredVolumes, "restored-volumes", false, "Plan/apply independently restored, same-name target PVCs")
 	connect := func() (nativemigration.Service, error) {
 		loading := clientcmd.NewDefaultClientConfigLoadingRules()
@@ -43,7 +44,7 @@ func migrateCmd() *cobra.Command {
 		return nativemigration.Service{Kube: typed, Dynamic: dyn}, err
 	}
 	request := func(name string) nativemigration.Request {
-		return nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: name, Image: image, RestoredVolumes: restoredVolumes}
+		return nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: name, Image: image, RestoredVolumes: restoredVolumes, WorkloadKind: workloadKind}
 	}
 	printJSON := func(cmd *cobra.Command, v any) error {
 		e := json.NewEncoder(cmd.OutOrStdout())
@@ -69,7 +70,7 @@ func migrateCmd() *cobra.Command {
 		}
 		return nil
 	}}
-	apply := &cobra.Command{Use: "apply APPLICATION", Short: "Create a zero-replica private Application only; never switch traffic", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	apply := &cobra.Command{Use: "apply APPLICATION", Short: "Create a suspended private Application only; never switch traffic", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if planID == "" {
 			return fmt.Errorf("--plan-id from reviewed plan required")
 		}
@@ -117,7 +118,7 @@ func migrateCmd() *cobra.Command {
 		return err
 	}}
 	rollback.Flags().StringVar(&uid, "uid", "", "Untouched staging Application UID (required)")
-	activate := &cobra.Command{Use: "activate APPLICATION", Short: "Restore reviewed replicas/HPA after legacy workload is stopped; no public traffic switch", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	activate := &cobra.Command{Use: "activate APPLICATION", Short: "Restore reviewed replicas/HPA or schedule after legacy quiescence; no traffic switch", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if planFile == "" || uid == "" || target == "" {
 			return fmt.Errorf("--plan-file, --namespace and --uid are required")
 		}

@@ -80,7 +80,7 @@ func project(kind string, obj *unstructured.Unstructured) *projected {
 	case applications:
 		r.Release = get("spec", "releaseRef", "name")
 		if observed == obj.GetGeneration() && observed > 0 {
-			r.ReplicasKnown = true
+			r.ReplicasKnown = get("spec", "kind") != "cron"
 			r.Desired = number("status", "desiredReplicas")
 			r.Available = number("status", "availableReplicas")
 			r.Phase = allowedPhase(get("status", "phase"), "Ready", "Progressing", "Failed", "Suspended")
