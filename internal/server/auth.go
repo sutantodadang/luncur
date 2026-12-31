@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -34,7 +35,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	if info := auditFrom(r.Context()); info != nil {
+	if info := auditrouters.FromContext(r.Context()); info != nil {
 		info.Email = u.Email
 		info.Pattern = "POST /v1/login"
 	}
@@ -49,7 +50,7 @@ func (s *server) authed(next func(http.ResponseWriter, *http.Request, store.User
 		// assistant, and only server code can plant this context value. The
 		// audit row carries the user plus a "via ai" marker.
 		if a, ok := r.Context().Value(aiActorKey{}).(*aiActor); ok {
-			if info := auditFrom(r.Context()); info != nil {
+			if info := auditrouters.FromContext(r.Context()); info != nil {
 				info.Email = a.user.Email
 				info.Pattern = r.Pattern + " (via ai)"
 			}
@@ -72,7 +73,7 @@ func (s *server) authed(next func(http.ResponseWriter, *http.Request, store.User
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid token")
 			return
 		}
-		if info := auditFrom(r.Context()); info != nil {
+		if info := auditrouters.FromContext(r.Context()); info != nil {
 			info.Email = u.Email
 			info.Pattern = r.Pattern
 		}

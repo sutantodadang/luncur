@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -186,7 +187,7 @@ func (s *server) handleUITicker(w http.ResponseWriter, r *http.Request, u store.
 	if u.Role == "admin" {
 		scopeUser = ""
 	}
-	entries, err := s.st.ListAudit(1, 0, scopeUser, "")
+	entries, err := s.audit.List(r.Context(), auditrepositories.Query{Limit: 1, User: scopeUser})
 	if err != nil {
 		log.Printf("ui ticker: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -236,7 +237,7 @@ type transcriptLine struct {
 // role — this is the one place besides /ui/audit the audit log surfaces in
 // the UI, so a non-admin must only ever see their own actions here.
 func (s *server) handleUITranscript(w http.ResponseWriter, r *http.Request, u store.User) {
-	entries, err := s.st.ListAudit(200, 0, u.Email, "")
+	entries, err := s.audit.List(r.Context(), auditrepositories.Query{Limit: 200, User: u.Email})
 	if err != nil {
 		log.Printf("ui transcript: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)

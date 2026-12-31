@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sutantodadang/luncur/internal/aitools"
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/secret"
 	"github.com/sutantodadang/luncur/internal/store"
 )
@@ -101,7 +102,7 @@ func TestAIToolCallsRunAsTheCaller(t *testing.T) {
 	if out, isErr := s.aiCallTool(context.Background(), member, setEnv, args); isErr {
 		t.Fatalf("member set_env failed: %s", out)
 	}
-	entries, err := s.st.ListAudit(10, 0, "", "")
+	entries, err := testAuditList(s.st, 10, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +118,8 @@ func TestAIToolCallsRunAsTheCaller(t *testing.T) {
 
 	// A tool call made inside another audited request must not overwrite
 	// that request's audit row (it gets its own).
-	outer := &auditInfo{Email: "m@b.co", Pattern: "POST /v1/ai/chat"}
-	ctx := context.WithValue(context.Background(), auditCtxKey{}, outer)
+	outer := &auditrouters.Info{Email: "m@b.co", Pattern: "POST /v1/ai/chat"}
+	ctx := auditrouters.WithInfo(context.Background(), outer)
 	getApp, _ := aitools.Find("get_app")
 	s.aiCallTool(ctx, member, getApp, map[string]any{"project": "shop", "app": "web"})
 	s.aiCallTool(ctx, member, setEnv, map[string]any{"project": "shop", "app": "web", "key": "B", "value": "2"})

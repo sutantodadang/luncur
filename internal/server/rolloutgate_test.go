@@ -161,7 +161,7 @@ func TestRolloutGateFailsCrashLoopAndRollsBack(t *testing.T) {
 	if n, _ := f.s.st.CountDeployments(f.app.ID); n != 3 {
 		t.Fatalf("deploy count = %d, want 3 (a rollback never auto-rolls back)", n)
 	}
-	audit, _ := f.s.st.ListAudit(10, 0, "", "")
+	audit, _ := testAuditList(f.s.st, 10, 0, "", "")
 	if len(audit) == 0 || audit[0].UserEmail != autoRollbackActor {
 		t.Fatalf("auto-rollback not audited: %+v", audit)
 	}

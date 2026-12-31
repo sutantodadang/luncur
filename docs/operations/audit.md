@@ -32,4 +32,21 @@ every row forever:
 luncur config set audit_retention_days 30
 ```
 
+## Storage boundary
+
+Audit persistence is a small domain package under `internal/audit`:
+
+- `repositories.AuditRepository` owns append/list/prune persistence. The default
+  `SQLiteAuditRepository` uses the existing `audit_log` table.
+- `services.AuditService` owns recording and retention policy (including the
+  default 90-day/`0` keep-forever rules). A mutation still succeeds if audit
+  persistence fails; the error is logged and the request is not rolled back.
+- `routers` owns `/v1/audit`, `/ui/audit` and the mutation middleware. A
+  client disconnect does not cancel the bounded audit write.
+
+Pass a custom `repositories.AuditRepository` through `server.Deps.AuditRepository`
+to use an external durable audit backend without enabling SQLite audit storage.
+List responses stay paginated (max 200 rows per API page, 50 per UI page) and
+newest-first regardless of provider.
+
 **Related:** [Settings](../reference/settings.md) · [Security](../reference/security.md)

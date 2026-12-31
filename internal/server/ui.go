@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/kube"
 	settingsrouters "github.com/sutantodadang/luncur/internal/settings/routers"
 	"github.com/sutantodadang/luncur/internal/store"
@@ -27,7 +28,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ui/register", s.handleUIRegisterPage)
 	mux.HandleFunc("POST /ui/register", s.handleUIRegister)
 	mux.HandleFunc("GET /ui/users", s.uiPage(s.handleUIUsers))
-	mux.HandleFunc("GET /ui/audit", s.uiPage(s.handleUIAudit))
 	// Event ticker poll target and Session Transcript fragment (DESIGN.md
 	// "Event ticker" / "Session Transcript") — both read-only, both scoped
 	// per-user inside their handlers (see transcript.go), so no admin gate
@@ -188,7 +188,7 @@ func (s *server) uiPage(next func(http.ResponseWriter, *http.Request, store.User
 		if r.Method == http.MethodPost && !s.checkCSRF(w, r) {
 			return
 		}
-		if info := auditFrom(r.Context()); info != nil {
+		if info := auditrouters.FromContext(r.Context()); info != nil {
 			info.Email = u.Email
 			info.Pattern = r.Pattern
 		}
