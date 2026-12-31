@@ -15,6 +15,9 @@ import (
 	"sync"
 	"time"
 
+	accountrepositories "github.com/sutantodadang/luncur/internal/account/repositories"
+	accountrouters "github.com/sutantodadang/luncur/internal/account/routers"
+	accountservices "github.com/sutantodadang/luncur/internal/account/services"
 	"github.com/sutantodadang/luncur/internal/acme"
 	"github.com/sutantodadang/luncur/internal/ai"
 	appmetricsrepositories "github.com/sutantodadang/luncur/internal/appmetrics/repositories"
@@ -97,6 +100,7 @@ type server struct {
 	invites        invitesservices.InviteService
 	statusPages    statuspagesservices.StatusPageService
 	appMetrics     appmetricsservices.MetricsService
+	account        accountservices.AccountService
 
 	src             *build.Source
 	builderImage    string
@@ -253,10 +257,12 @@ func newServer(d Deps) *server {
 	var sshKeyService sshkeysservices.SSHKeyService
 	var tokenService tokensservices.TokenService
 	var inviteService invitesservices.InviteService
+	var accountService accountservices.AccountService
 	if d.Store != nil {
 		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
 		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
 		inviteService = invitesservices.NewInviteManagementService(invitesrepositories.NewSQLiteInviteRepository(d.Store.DB()))
+		accountService = accountservices.NewAccountManagementService(accountrepositories.NewStoreAccountRepository(d.Store))
 	}
 	var doctorService doctorservices.DoctorService
 	var metricsService appmetricsservices.MetricsService
@@ -289,6 +295,7 @@ func newServer(d Deps) *server {
 		invites:         inviteService,
 		appMetrics:      metricsService,
 		statusPages:     statusPageService,
+		account:         accountService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -389,9 +396,6 @@ func (s *server) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/login", s.rateLimited(s.handleLogin))
 	mux.HandleFunc("GET /v1/me", s.authed(s.handleMe))
-	mux.HandleFunc("PUT /v1/me/password", s.authed(s.handleChangePassword))
-	mux.HandleFunc("PUT /v1/me/email", s.authed(s.handleChangeEmail))
-	mux.HandleFunc("PUT /v1/users/{id}/password", s.adminOnly(s.handleAdminSetPassword))
 	mux.HandleFunc("POST /v1/users", s.adminOnly(s.handleCreateUser))
 	mux.HandleFunc("GET /v1/users", s.adminOnly(s.handleListUsers))
 	mux.HandleFunc("DELETE /v1/users/{id}", s.adminOnly(s.handleDeleteUser))
@@ -633,6 +637,16 @@ func (s *server) handler() http.Handler {
 				http.Error(w, "render error", http.StatusInternalServerError)
 			}
 		},
+	})
+	accountrouters.RegisterRoutes(mux, accountrouters.Dependencies{
+		Service:    s.account,
+		Authed:     s.authed,
+		AdminOnly:  s.adminOnly,
+		UIPage:     s.uiPage,
+		UIAdmin:    s.uiAdmin,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+		Flash:      flash,
 	})
 	s.uiRoutes(mux)
 
