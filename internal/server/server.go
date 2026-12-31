@@ -57,6 +57,9 @@ type Deps struct {
 	// AuditRepository optionally replaces the default SQLite audit store
 	// (e.g. with an external PostgreSQL/HTTP provider).
 	AuditRepository auditrepositories.AuditRepository
+	// AuditExporter optionally forwards audit records to an external
+	// backend asynchronously after local persistence.
+	AuditExporter auditservices.AuditExporter
 }
 
 type server struct {
@@ -216,6 +219,9 @@ func newServer(d Deps) *server {
 			settings = d.Store
 		}
 		auditService = auditservices.NewAuditRecordingService(auditRepo, settings)
+	}
+	if auditService != nil && d.AuditExporter != nil {
+		auditService = auditservices.NewExportingAuditService(auditService, d.AuditExporter, auditservices.ExportOptions{})
 	}
 	s := &server{
 		st:              d.Store,

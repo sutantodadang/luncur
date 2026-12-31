@@ -12,6 +12,7 @@ import (
 	"time"
 
 	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
+	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -508,5 +509,41 @@ func TestAuditInjectedRepository(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated || len(repo.appended) != 1 {
 		t.Fatalf("injected repository not used: status=%d appended=%+v", resp.StatusCode, repo.appended)
+	}
+}
+
+type channelAuditExporter struct {
+	records chan auditservices.Record
+	err     error
+}
+
+func (e *channelAuditExporter) Export(_ context.Context, record auditservices.Record) error {
+	if e.err != nil {
+		return e.err
+	}
+	e.records <- record
+	return nil
+}
+
+// TestAuditExternalExporterWired verifies an optional exporter receives a
+// copy after the local audit record is accepted.
+func TestAuditExternalExporterWired(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	exporter := &channelAuditExporter{records: make(chan auditservices.Record, 1)}
+	srv := newHTTPTest(t, Deps{Store: st, AuditExporter: exporter})
+	admin := seedUserToken(t, st, "audit-export@b.co", "admin")
+	resp := doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"exported"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mutation status=%d", resp.StatusCode)
+	}
+	select {
+	case record := <-exporter.records:
+		if record.Email != "audit-export@b.co" || record.Action != "POST /v1/projects" || record.Target != "/v1/projects" {
+			t.Fatalf("exported record = %+v", record)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("audit record was not exported")
 	}
 }
