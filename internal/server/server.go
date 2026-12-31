@@ -49,6 +49,9 @@ import (
 	forwardrouters "github.com/sutantodadang/luncur/internal/forward/routers"
 	forwardservices "github.com/sutantodadang/luncur/internal/forward/services"
 	gatewayservices "github.com/sutantodadang/luncur/internal/gateway/services"
+	gittokenrepositories "github.com/sutantodadang/luncur/internal/gittoken/repositories"
+	gittokenrouters "github.com/sutantodadang/luncur/internal/gittoken/routers"
+	gittokenservices "github.com/sutantodadang/luncur/internal/gittoken/services"
 	gpuquotarepositories "github.com/sutantodadang/luncur/internal/gpuquota/repositories"
 	gpuquotarouters "github.com/sutantodadang/luncur/internal/gpuquota/routers"
 	gpuquotaservices "github.com/sutantodadang/luncur/internal/gpuquota/services"
@@ -160,6 +163,7 @@ type server struct {
 	update         selfupdateservices.UpdateService
 	pods           podsservices.PodService
 	health         healthservices.HealthService
+	gitTokens      gittokenservices.Service
 	cron           cronservices.CronService
 	notifications  notificationservices.Service
 	templates      templateservices.TemplateService
@@ -334,12 +338,17 @@ func newServer(d Deps) *server {
 	var inviteService invitesservices.InviteService
 	var accountService accountservices.AccountService
 	var healthService healthservices.HealthService
+	var gitTokenService gittokenservices.Service
 	if d.Store != nil {
 		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
 		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
 		inviteService = invitesservices.NewInviteManagementService(invitesrepositories.NewSQLiteInviteRepository(d.Store.DB()))
 		accountService = accountservices.NewAccountManagementService(accountrepositories.NewStoreAccountRepository(d.Store))
 		healthService = healthservices.NewHealthManagementService(healthrepositories.NewStoreHealthRepository(d.Store))
+		gitTokenService = gittokenservices.NewService(
+			gittokenrepositories.NewStoreGitTokenRepository(d.Store),
+			gittokenrepositories.NewSecretSealer(d.Sealer),
+		)
 	}
 	var doctorService doctorservices.DoctorService
 	var metricsService appmetricsservices.MetricsService
@@ -386,6 +395,7 @@ func newServer(d Deps) *server {
 		update:          updateService,
 		pods:            podService,
 		health:          healthService,
+		gitTokens:       gitTokenService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -593,8 +603,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env/bulk", s.authed(s.handleBulkSetEnv))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/env/{key}", s.authed(s.handleUnsetEnv))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/redeploy", s.authed(s.handleRedeploy))
-	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/git-token", s.authed(s.handleSetGitToken))
-	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/git-token", s.authed(s.handleDeleteGitToken))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleSetOverride))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleDeleteOverride))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/raw", s.authed(s.handleRawManifest))
@@ -653,6 +661,7 @@ func (s *server) handler() http.Handler {
 		RenderPage: s.renderPage,
 		CSRF:       s.csrf,
 	})
+	gittokenrouters.RegisterRoutes(mux, s.gitTokenDependencies())
 	sshkeysrouters.RegisterRoutes(mux, sshkeysrouters.Dependencies{
 		Service:    s.sshkeys,
 		Authed:     s.authed,
