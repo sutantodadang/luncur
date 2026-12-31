@@ -128,6 +128,13 @@ jobs:
         env:
           LUNCUR_BROWSER_TEST: "1"
 
+      - name: Validate optional external retention collector configuration
+        env:
+          LUNCUR_OTEL_VALIDATE_IMAGE: otel/opentelemetry-collector-contrib:0.141.0
+        run: |
+          docker pull "$LUNCUR_OTEL_VALIDATE_IMAGE"
+          go test ./internal/nativeretention -run '^TestNativeRetentionCollectorValidate$' -count=1 -v -timeout 2m
+
   gateway-migration-e2e:
     name: Gateway migration (K3s)
     runs-on: ubuntu-24.04

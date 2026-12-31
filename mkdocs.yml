@@ -54,6 +54,7 @@ nav:
       - Dashboard team access: architecture/native-dashboard-team.md
       - Dashboard mutations: architecture/native-dashboard-mutations.md
       - Observability: architecture/native-observability.md
+      - External retention: architecture/native-retention.md
       - Tenant isolation: architecture/native-tenancy.md
   - AI assistant: ai/assistant.md
   - Machine learning:

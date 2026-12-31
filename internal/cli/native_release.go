@@ -79,6 +79,29 @@ func nativeReleaseCmd() *cobra.Command {
 		},
 	}
 	export.Flags().StringVar(&cluster, "cluster-id", "", "Unique cluster identifier included in archive records (required)")
-	cmd.AddCommand(promote, export)
+	var maxRecords int
+	exportAll := &cobra.Command{
+		Use:   "export-all",
+		Short: "Stream a bounded namespace Release archive in NDJSON; discard output on error",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(validation.IsDNS1123Label(cluster)) != 0 {
+				return fmt.Errorf("valid --cluster-id is required")
+			}
+			if maxRecords < 1 || maxRecords > 10000 {
+				return fmt.Errorf("--max-records must be between 1 and 10000")
+			}
+			client, err := connect()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+			defer cancel()
+			return native.ExportReleases(ctx, client, cluster, namespace, maxRecords, cmd.OutOrStdout())
+		},
+	}
+	exportAll.Flags().StringVar(&cluster, "cluster-id", "", "Unique cluster identifier included in archive records (required)")
+	exportAll.Flags().IntVar(&maxRecords, "max-records", 200, "Maximum number of records; fail if exceeded")
+	cmd.AddCommand(promote, export, exportAll)
 	return cmd
 }
