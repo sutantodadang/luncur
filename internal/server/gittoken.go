@@ -54,16 +54,6 @@ func (s *server) gitTokenDependencies() gittokenrouters.Dependencies {
 	}
 }
 
-// handleSetGitToken is kept as a compatibility wrapper for existing callers.
-func (s *server) handleSetGitToken(w http.ResponseWriter, r *http.Request, u store.User) {
-	gittokenrouters.NewRouter(s.gitTokenDependencies()).HandleSet(w, r, u)
-}
-
-// handleDeleteGitToken is kept as a compatibility wrapper for existing callers.
-func (s *server) handleDeleteGitToken(w http.ResponseWriter, r *http.Request, u store.User) {
-	gittokenrouters.NewRouter(s.gitTokenDependencies()).HandleDelete(w, r, u)
-}
-
 // writeGitTokenError is kept as a compatibility wrapper for existing callers.
 func (s *server) writeGitTokenError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errAppEjected) || errors.Is(err, gittokenservices.ErrAppEjected) {
