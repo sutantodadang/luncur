@@ -315,37 +315,6 @@ func (s *server) handleUITraining(w http.ResponseWriter, r *http.Request, u stor
 	uiRedirect(w, r, p, a, tabJobs)
 }
 
-func (s *server) handleUIHealth(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-
-	env, ok := s.uiAppEnv(w, a)
-	if !ok {
-		return
-	}
-	if err := s.setAppHealth(r.Context(), p, env, a, r.PostFormValue("health_path")); err != nil {
-		switch {
-		case errors.Is(err, errAppEjected):
-			http.Error(w, err.Error(), http.StatusConflict)
-		default:
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
-		return
-	}
-	flash(w, "ok", "health check saved")
-	uiRedirect(w, r, p, a, tabObserve)
-}
-
 // handleUIGitTokenSet is handleSetGitToken's UI twin: seal+store a
 // private-repo clone token from the app page, redirecting back on success.
 func (s *server) handleUIGitTokenSet(w http.ResponseWriter, r *http.Request, u store.User) {

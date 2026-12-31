@@ -34,6 +34,9 @@ import (
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
 	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
+	healthrepositories "github.com/sutantodadang/luncur/internal/health/repositories"
+	healthrouters "github.com/sutantodadang/luncur/internal/health/routers"
+	healthservices "github.com/sutantodadang/luncur/internal/health/services"
 	invitesrepositories "github.com/sutantodadang/luncur/internal/invites/repositories"
 	invitesrouters "github.com/sutantodadang/luncur/internal/invites/routers"
 	invitesservices "github.com/sutantodadang/luncur/internal/invites/services"
@@ -109,6 +112,7 @@ type server struct {
 	account        accountservices.AccountService
 	update         selfupdateservices.UpdateService
 	pods           podsservices.PodService
+	health         healthservices.HealthService
 
 	src             *build.Source
 	builderImage    string
@@ -266,11 +270,13 @@ func newServer(d Deps) *server {
 	var tokenService tokensservices.TokenService
 	var inviteService invitesservices.InviteService
 	var accountService accountservices.AccountService
+	var healthService healthservices.HealthService
 	if d.Store != nil {
 		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
 		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
 		inviteService = invitesservices.NewInviteManagementService(invitesrepositories.NewSQLiteInviteRepository(d.Store.DB()))
 		accountService = accountservices.NewAccountManagementService(accountrepositories.NewStoreAccountRepository(d.Store))
+		healthService = healthservices.NewHealthManagementService(healthrepositories.NewStoreHealthRepository(d.Store))
 	}
 	var doctorService doctorservices.DoctorService
 	var metricsService appmetricsservices.MetricsService
@@ -316,6 +322,7 @@ func newServer(d Deps) *server {
 		account:         accountService,
 		update:          updateService,
 		pods:            podService,
+		health:          healthService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -473,7 +480,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{project}/pipelines/{name}/webhook-secret", s.authed(s.handleDeletePipelineWebhookSecret))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/scale", s.authed(s.handleScaleApp))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/autoscale", s.authed(s.handleAutoscaleApp))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/health", s.authed(s.handleSetHealth))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/policy", s.authed(s.handleGetPolicy))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/rollout", s.authed(s.handleGetRollout))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/uptime", s.authed(s.handleGetUptime))
@@ -684,6 +690,55 @@ func (s *server) handler() http.Handler {
 			}
 			return env.Namespace, a.Name, true
 		},
+	})
+	healthrouters.RegisterRoutes(mux, healthrouters.Dependencies{
+		Service: s.health,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveAPI: func(w http.ResponseWriter, r *http.Request, u store.User) (healthrouters.Resolved, bool) {
+			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return healthrouters.Resolved{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return healthrouters.Resolved{}, false
+			}
+			return healthrouters.Resolved{
+				App: healthservices.App{ID: a.ID, Kind: a.Kind, Ejected: a.Ejected, HealthPath: a.HealthPath},
+				Sync: func(ctx context.Context, app healthservices.App) error {
+					a.HealthPath = app.HealthPath
+					s.syncIfLive(ctx, p, env, a)
+					return nil
+				},
+			}, true
+		},
+		ResolveUI: func(w http.ResponseWriter, r *http.Request, u store.User) (healthrouters.UIResolved, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return healthrouters.UIResolved{}, false
+			}
+			a, ok := s.uiApp(w, r, p)
+			if !ok {
+				return healthrouters.UIResolved{}, false
+			}
+			env, ok := s.uiAppEnv(w, a)
+			if !ok {
+				return healthrouters.UIResolved{}, false
+			}
+			return healthrouters.UIResolved{
+				App: healthservices.App{ID: a.ID, Kind: a.Kind, Ejected: a.Ejected, HealthPath: a.HealthPath},
+				Sync: func(ctx context.Context, app healthservices.App) error {
+					a.HealthPath = app.HealthPath
+					s.syncIfLive(ctx, p, env, a)
+					return nil
+				},
+				Redirect: func(w http.ResponseWriter, r *http.Request) {
+					uiRedirect(w, r, p, a, tabObserve)
+				},
+			}, true
+		},
+		Flash: flash,
 	})
 	s.uiRoutes(mux)
 
