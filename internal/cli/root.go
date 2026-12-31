@@ -33,6 +33,7 @@ func newRoot() *cobra.Command {
 	root.AddCommand(nativePolicyCmd())
 	root.AddCommand(nativeDashboardCmd())
 	root.AddCommand(nativeTenantCmd())
+	root.AddCommand(nativePostgresCmd())
 	root.AddCommand(projectCmd())
 	root.AddCommand(appCmd())
 	root.AddCommand(deployCmd())
