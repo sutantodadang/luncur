@@ -39,6 +39,9 @@ import (
 	invitesservices "github.com/sutantodadang/luncur/internal/invites/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
+	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
+	podsrouters "github.com/sutantodadang/luncur/internal/pods/routers"
+	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
 	"github.com/sutantodadang/luncur/internal/secret"
 	selfupdaterepositories "github.com/sutantodadang/luncur/internal/selfupdate/repositories"
 	selfupdaterouters "github.com/sutantodadang/luncur/internal/selfupdate/routers"
@@ -105,6 +108,7 @@ type server struct {
 	appMetrics     appmetricsservices.MetricsService
 	account        accountservices.AccountService
 	update         selfupdateservices.UpdateService
+	pods           podsservices.PodService
 
 	src             *build.Source
 	builderImage    string
@@ -293,6 +297,11 @@ func newServer(d Deps) *server {
 		imageUpdater = d.Kube
 	}
 	updateService := selfupdateservices.NewSelfUpdateService(imageUpdater, systemNamespace)
+	var podRepo podsrepositories.PodRepository
+	if d.Kube != nil {
+		podRepo = podsrepositories.NewKubePodRepository(d.Kube)
+	}
+	podService := podsservices.NewPodQueryService(podRepo)
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
@@ -306,6 +315,7 @@ func newServer(d Deps) *server {
 		statusPages:     statusPageService,
 		account:         accountService,
 		update:          updateService,
+		pods:            podService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -498,7 +508,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/raw", s.authed(s.handleRawManifest))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/logs", s.authed(s.handleRuntimeLogs))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/metrics/history", s.authed(s.handleAppMetricsHistory))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/pods", s.authed(s.handleAppPods))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/forward", s.authed(s.handleForwardApp))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleAddVolume))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleListVolumes))
@@ -660,6 +669,21 @@ func (s *server) handler() http.Handler {
 	selfupdaterouters.RegisterRoutes(mux, selfupdaterouters.Dependencies{
 		Service:   s.update,
 		AdminOnly: s.adminOnly,
+	})
+	podsrouters.RegisterRoutes(mux, podsrouters.Dependencies{
+		Service: s.pods,
+		Authed:  s.authed,
+		ResolveApp: func(w http.ResponseWriter, r *http.Request, u store.User) (string, string, bool) {
+			p, env, ok := s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return "", "", false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return "", "", false
+			}
+			return env.Namespace, a.Name, true
+		},
 	})
 	s.uiRoutes(mux)
 
