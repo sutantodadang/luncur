@@ -84,8 +84,12 @@ func TestNativeDashboardHubBoundedAndAtomic(t *testing.T) {
 	defer h.close()
 	r := row{Key: "applications/apps/web", Kind: applications, Namespace: "apps", Name: "web", UID: "first", Phase: "Pending"}
 	h.upsert(r)
-	s, slow, ok := h.subscribe()
-	if !ok || len(s.Rows) != 1 || s.Rows[0] != r {
+	initial, slow, ok := h.subscribe()
+	if !ok {
+		t.Fatal("subscription failed")
+	}
+	s := decodeSnapshot(t, initial)
+	if len(s.Rows) != 1 || s.Rows[0] != r {
 		t.Fatal("bad snapshot")
 	}
 	_, fast, ok := h.subscribe()
@@ -111,8 +115,12 @@ func TestNativeDashboardHubBoundedAndAtomic(t *testing.T) {
 		t.Fatal("evicted but blocked write did not count toward active limit")
 	}
 	h.unsubscribe(slow)
-	s, reconnected, ok := h.subscribe()
-	if !ok || len(s.Rows) != 1 || s.Rows[0] != r {
+	initial, reconnected, ok := h.subscribe()
+	if !ok {
+		t.Fatal("reconnect failed")
+	}
+	s = decodeSnapshot(t, initial)
+	if len(s.Rows) != 1 || s.Rows[0] != r {
 		t.Fatalf("reconnect snapshot %+v", s)
 	}
 	h.upsert(r) // unchanged projection emits no event
@@ -164,9 +172,15 @@ func openEvents(t *testing.T, ctx context.Context, url string) *eventReader {
 	sc.Buffer(make([]byte, 4096), 4<<20)
 	return &eventReader{scanner: sc, response: resp}
 }
-func (s *eventReader) next(t *testing.T) event {
+
+type receivedEvent struct {
+	name string
+	data []byte
+}
+
+func (s *eventReader) next(t *testing.T) receivedEvent {
 	t.Helper()
-	var e event
+	var e receivedEvent
 	for s.scanner.Scan() {
 		line := s.scanner.Text()
 		if strings.HasPrefix(line, "event: ") {
@@ -180,7 +194,7 @@ func (s *eventReader) next(t *testing.T) event {
 		}
 	}
 	t.Fatalf("stream ended: %v", s.scanner.Err())
-	return event{}
+	return receivedEvent{}
 }
 func (s *eventReader) await(t *testing.T, name string, match func([]byte) bool) []byte {
 	t.Helper()

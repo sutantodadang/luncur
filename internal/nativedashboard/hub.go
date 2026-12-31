@@ -25,7 +25,28 @@ type sourceState struct {
 
 type event struct {
 	name string
-	data []byte
+	wire []byte // immutable; io.Writer must not modify the supplied bytes
+}
+
+// snapshotFrame owns an immutable copy of exactly one projected watch state.
+// The first subscriber sorts and encodes it outside the hub lock; concurrent
+// subscribers share that work. Drop the row copy once the immutable frame is
+// ready. Watch changes invalidate the hub's pointer, not in-flight snapshots.
+type snapshotFrame struct {
+	once  sync.Once
+	input snapshot
+	frame event
+	err   error
+}
+
+func (s *snapshotFrame) encoded() (event, error) {
+	s.once.Do(func() {
+		sort.Slice(s.input.Rows, func(i, j int) bool { return s.input.Rows[i].Key < s.input.Rows[j].Key })
+		sort.Slice(s.input.Sources, func(i, j int) bool { return s.input.Sources[i].Kind < s.input.Sources[j].Kind })
+		s.frame, s.err = encodeEvent("snapshot", s.input)
+		s.input = snapshot{}
+	})
+	return s.frame, s.err
 }
 
 const clientBuffer = 64
@@ -46,6 +67,7 @@ type hub struct {
 	limit   int
 	closed  bool
 	m       *dashboardMetrics
+	cached  *snapshotFrame
 }
 
 func newHub(sources []source, limit int) *hub {
@@ -66,36 +88,39 @@ func newHubWithMetrics(sources []source, limit int, m *dashboardMetrics) *hub {
 	return h
 }
 
-func (h *hub) subscribe() (snapshot, *subscriber, bool) {
+func (h *hub) subscribe() (*snapshotFrame, *subscriber, bool) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return snapshot{}, nil, false
+		return nil, nil, false
 	}
 	if len(h.clients) >= h.limit {
 		if h.m != nil {
 			h.m.sseRejected.Inc()
 		}
 		h.mu.Unlock()
-		return snapshot{}, nil, false
+		return nil, nil, false
 	}
-	s := snapshot{Rows: make([]row, 0, len(h.rows)), Sources: make([]source, 0, len(h.sources))}
-	for _, r := range h.rows {
-		s.Rows = append(s.Rows, r)
+	if h.cached == nil {
+		s := snapshot{Rows: make([]row, 0, len(h.rows)), Sources: make([]source, 0, len(h.sources))}
+		for _, r := range h.rows {
+			s.Rows = append(s.Rows, r)
+		}
+		for _, src := range h.sources {
+			s.Sources = append(s.Sources, src.value)
+		}
+		h.cached = &snapshotFrame{input: s}
 	}
-	for _, src := range h.sources {
-		s.Sources = append(s.Sources, src.value)
-	}
+	initial := h.cached
 	sub := &subscriber{events: make(chan event, clientBuffer), done: make(chan struct{})}
 	h.clients[sub] = true
 	if h.m != nil {
 		h.m.sseActive.Add(1)
 	}
 	h.mu.Unlock()
-	// Changes after the atomic snapshot are queued while sorting/encoding it.
-	sort.Slice(s.Rows, func(i, j int) bool { return s.Rows[i].Key < s.Rows[j].Key })
-	sort.Slice(s.Sources, func(i, j int) bool { return s.Sources[i].Kind < s.Sources[j].Kind })
-	return s, sub, true
+	// Changes after this atomic subscription are queued, even while the
+	// initial frame is being encoded or sent by the HTTP handler.
+	return initial, sub, true
 }
 func (h *hub) unsubscribe(sub *subscriber) {
 	h.mu.Lock()
@@ -114,6 +139,7 @@ func (h *hub) close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
+	h.cached = nil
 	for sub, active := range h.clients {
 		if active {
 			close(sub.done)
@@ -126,15 +152,17 @@ func (h *hub) close() {
 }
 
 func (h *hub) broadcast(name string, value any) {
-	// All callers hold mu; value consists solely of JSON-safe scalars.
+	// All callers hold mu and only broadcast observable state changes.
+	// Invalidate even when nobody is connected; the next subscriber must
+	// snapshot current state. Existing subscribers keep their captured frame.
+	h.cached = nil
 	if len(h.clients) == 0 {
 		return
 	}
-	data, err := json.Marshal(value)
+	e, err := encodeEvent(name, value)
 	if err != nil {
 		return
 	}
-	e := event{name: name, data: data}
 	for sub, active := range h.clients {
 		if !active {
 			continue
@@ -230,10 +258,18 @@ func (h *hub) ready() bool {
 	}
 	return true
 }
-func encodeSnapshot(s snapshot) (event, error) {
-	data, err := json.Marshal(s)
+func encodeEvent(name string, value any) (event, error) {
+	data, err := json.Marshal(value)
 	if err != nil {
-		return event{}, fmt.Errorf("encode dashboard snapshot: %w", err)
+		return event{}, fmt.Errorf("encode dashboard %s: %w", name, err)
 	}
-	return event{name: "snapshot", data: data}, nil
+	// The complete frame is immutable and shared by every subscriber. JSON
+	// marshaling escapes literal line breaks, preserving SSE framing.
+	wire := make([]byte, 0, len(name)+len(data)+16)
+	wire = append(wire, "event: "...)
+	wire = append(wire, name...)
+	wire = append(wire, "\ndata: "...)
+	wire = append(wire, data...)
+	wire = append(wire, '\n', '\n')
+	return event{name: name, wire: wire}, nil
 }
