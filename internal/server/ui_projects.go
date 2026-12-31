@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sutantodadang/luncur/internal/store"
@@ -260,74 +259,6 @@ func (s *server) handleUIProjectDelete(w http.ResponseWriter, r *http.Request, u
 	}
 	flash(w, "ok", "project deleted")
 	http.Redirect(w, r, "/ui/", http.StatusSeeOther)
-}
-
-// handleUIGPUQuota is setGPUQuota's UI twin: same shared store+kube core as
-// handleSetGPUQuota, form-POST instead of JSON, redirect back to the
-// project page with ?err= on failure (mirrors handleUIProjectRename).
-func (s *server) handleUIGPUQuota(w http.ResponseWriter, r *http.Request, u store.User) {
-	if !s.uiAdmin(w, u) {
-		return
-	}
-	p, ok := s.uiProject(w, r, u)
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	n, err := strconv.ParseInt(r.PostFormValue("quota"), 10, 64)
-	if err != nil {
-		http.Redirect(w, r, "/ui/projects/"+p.Name+"?err="+url.QueryEscape("invalid gpu quota"), http.StatusSeeOther)
-		return
-	}
-	if err := s.setGPUQuota(r.Context(), p, n); err != nil {
-		http.Redirect(w, r, "/ui/projects/"+p.Name+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
-		return
-	}
-	flash(w, "ok", "gpu quota updated")
-	http.Redirect(w, r, "/ui/projects/"+p.Name, http.StatusSeeOther)
-}
-
-// handleUIQuota is setProjectQuota's UI twin: same shared store+kube core as
-// handleSetProjectQuota, form-POST instead of JSON, redirect back to the
-// project page with ?err= on failure (mirrors handleUIGPUQuota). Blank or 0
-// in either field means unlimited for that resource.
-func (s *server) handleUIQuota(w http.ResponseWriter, r *http.Request, u store.User) {
-	if !s.uiAdmin(w, u) {
-		return
-	}
-	p, ok := s.uiProject(w, r, u)
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	parseOr0 := func(v string) (int64, error) {
-		if v == "" {
-			return 0, nil
-		}
-		return strconv.ParseInt(v, 10, 64)
-	}
-	cpu, err := parseOr0(r.PostFormValue("cpu"))
-	if err != nil {
-		http.Redirect(w, r, "/ui/projects/"+p.Name+"?err="+url.QueryEscape("invalid cpu quota"), http.StatusSeeOther)
-		return
-	}
-	mem, err := parseOr0(r.PostFormValue("memory"))
-	if err != nil {
-		http.Redirect(w, r, "/ui/projects/"+p.Name+"?err="+url.QueryEscape("invalid memory quota"), http.StatusSeeOther)
-		return
-	}
-	if err := s.setProjectQuota(r.Context(), p, cpu, mem); err != nil {
-		http.Redirect(w, r, "/ui/projects/"+p.Name+"?err="+url.QueryEscape(err.Error()), http.StatusSeeOther)
-		return
-	}
-	flash(w, "ok", "quota saved")
-	http.Redirect(w, r, "/ui/projects/"+p.Name, http.StatusSeeOther)
 }
 
 // handleUIPreviewDelete is handleDeletePreview's UI twin: same
