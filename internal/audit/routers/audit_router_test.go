@@ -34,11 +34,10 @@ func (f *fakeService) List(_ context.Context, q repositories.Query) ([]repositor
 }
 
 type routerFixture struct {
-	mux       *http.ServeMux
-	service   *fakeService
-	rendered  map[string]any
-	template  string
-	queryUser string
+	mux      *http.ServeMux
+	service  *fakeService
+	rendered map[string]any
+	template string
 }
 
 func newRouterFixture(t *testing.T, service *fakeService, user store.User, admin bool) *routerFixture {
