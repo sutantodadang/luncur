@@ -27,13 +27,6 @@ func (s *server) smtpMailer() (mail.Mailer, error) {
 	return s.mailerService().SMTPMailer()
 }
 
-// requestBaseURL reconstructs the externally visible base URL of the
-// request; luncur may sit behind a TLS-terminating proxy, so honor
-// X-Forwarded-Proto.
-func requestBaseURL(r *http.Request) string {
-	return mailerservices.RequestBaseURL(r)
-}
-
 // emailInvite sends the registration link for inv to addr. Shared by the
 // API and UI invite-create handlers.
 func (s *server) emailInvite(r *http.Request, addr string, inv invitesrepositories.Invite) error {
