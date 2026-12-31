@@ -29,7 +29,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
 		return
 	}
-	tok, err := s.st.CreateToken(u.ID, "login")
+	tok, err := s.tokens.CreateAPI(r.Context(), u.ID, "login")
 	if err != nil {
 		log.Printf("login create token: %v", err)
 		writeError(w, http.StatusInternalServerError, "internal", "internal error")
@@ -68,11 +68,12 @@ func (s *server) authed(next func(http.ResponseWriter, *http.Request, store.User
 			writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token or session")
 			return
 		}
-		u, err := s.st.UserForToken(tok)
+		tu, err := s.tokens.Authenticate(r.Context(), tok)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid token")
 			return
 		}
+		u := store.User{ID: tu.ID, Email: tu.Email, Role: tu.Role}
 		if info := auditrouters.FromContext(r.Context()); info != nil {
 			info.Email = u.Email
 			info.Pattern = r.Pattern

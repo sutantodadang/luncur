@@ -22,12 +22,21 @@ import (
 	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/build"
 	"github.com/sutantodadang/luncur/internal/dns"
+	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
+	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
+	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/secret"
 	"github.com/sutantodadang/luncur/internal/settings/repositories"
 	"github.com/sutantodadang/luncur/internal/settings/services"
+	sshkeysrepositories "github.com/sutantodadang/luncur/internal/sshkeys/repositories"
+	sshkeysrouters "github.com/sutantodadang/luncur/internal/sshkeys/routers"
+	sshkeysservices "github.com/sutantodadang/luncur/internal/sshkeys/services"
 	"github.com/sutantodadang/luncur/internal/store"
+	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
+	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
+	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
 )
 
 //go:embed templates/*.html
@@ -57,6 +66,9 @@ type Deps struct {
 	// AuditRepository optionally replaces the default SQLite audit store
 	// (e.g. with an external PostgreSQL/HTTP provider).
 	AuditRepository auditrepositories.AuditRepository
+	// AuditExporter optionally forwards audit records to an external
+	// backend asynchronously after local persistence.
+	AuditExporter auditservices.AuditExporter
 }
 
 type server struct {
@@ -66,6 +78,9 @@ type server struct {
 	externalIP     string
 	settingSecrets services.SettingSecretReader
 	audit          auditservices.AuditService
+	sshkeys        sshkeysservices.SSHKeyService
+	tokens         tokensservices.TokenService
+	doctor         doctorservices.DoctorService
 
 	src             *build.Source
 	builderImage    string
@@ -217,11 +232,35 @@ func newServer(d Deps) *server {
 		}
 		auditService = auditservices.NewAuditRecordingService(auditRepo, settings)
 	}
+	if auditService != nil && d.AuditExporter != nil {
+		auditService = auditservices.NewExportingAuditService(auditService, d.AuditExporter, auditservices.ExportOptions{})
+	}
+	var sshKeyService sshkeysservices.SSHKeyService
+	var tokenService tokensservices.TokenService
+	if d.Store != nil {
+		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
+		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
+	}
+	var doctorService doctorservices.DoctorService
+	if d.Store != nil {
+		var kubeDep doctorservices.Kubernetes
+		if d.Kube != nil {
+			kubeDep = d.Kube
+		}
+		doctorService = doctorservices.NewCheckService(
+			doctorrepositories.NewStoreDoctorRepository(d.Store),
+			kubeDep,
+			doctorrepositories.NewRegistryDoctorRepository(registryHost),
+		)
+	}
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
 		settingSecrets:  services.NewSettingSecretService(repositories.NewSettingSecretRepository(d.Store), d.Sealer),
 		audit:           auditService,
+		sshkeys:         sshKeyService,
+		tokens:          tokenService,
+		doctor:          doctorService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -310,9 +349,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("PUT /v1/me/password", s.authed(s.handleChangePassword))
 	mux.HandleFunc("PUT /v1/me/email", s.authed(s.handleChangeEmail))
 	mux.HandleFunc("PUT /v1/users/{id}/password", s.adminOnly(s.handleAdminSetPassword))
-	mux.HandleFunc("POST /v1/ssh-keys", s.authed(s.handleAddSSHKey))
-	mux.HandleFunc("GET /v1/ssh-keys", s.authed(s.handleListSSHKeys))
-	mux.HandleFunc("DELETE /v1/ssh-keys/{id}", s.authed(s.handleDeleteSSHKey))
 	mux.HandleFunc("POST /v1/users", s.adminOnly(s.handleCreateUser))
 	mux.HandleFunc("GET /v1/users", s.adminOnly(s.handleListUsers))
 	mux.HandleFunc("DELETE /v1/users/{id}", s.adminOnly(s.handleDeleteUser))
@@ -445,9 +481,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/settings/{key}", s.adminOnly(s.handleGetSetting))
 	mux.HandleFunc("PUT /v1/settings/{key}", s.adminOnly(s.handleSetSetting))
 	mux.HandleFunc("POST /v1/registry/gc", s.adminOnly(s.handleRegistryGC))
-	mux.HandleFunc("GET /v1/tokens", s.authed(s.handleListTokens))
-	mux.HandleFunc("DELETE /v1/tokens/{id}", s.authed(s.handleRevokeToken))
-	mux.HandleFunc("GET /v1/doctor", s.adminOnly(s.handleDoctor))
 	mux.HandleFunc("GET /v1/ai/status", s.authed(s.handleAIStatus))
 	mux.HandleFunc("POST /v1/ai/explain", s.authed(s.handleAIExplain))
 	mux.HandleFunc("POST /v1/ai/chat", s.authed(s.handleAIChat))
@@ -481,6 +514,31 @@ func (s *server) handler() http.Handler {
 
 	auditrouters.RegisterRoutes(mux, auditrouters.Dependencies{
 		Service:    s.audit,
+		AdminOnly:  s.adminOnly,
+		UIPage:     s.uiPage,
+		UIAdmin:    s.uiAdmin,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+	})
+	sshkeysrouters.RegisterRoutes(mux, sshkeysrouters.Dependencies{
+		Service:    s.sshkeys,
+		Authed:     s.authed,
+		UIPage:     s.uiPage,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+		Flash:      flash,
+	})
+	tokensrouters.RegisterRoutes(mux, tokensrouters.Dependencies{
+		Service:    s.tokens,
+		Authed:     s.authed,
+		UIPage:     s.uiPage,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+		Flash:      flash,
+	})
+	doctorrouters.RegisterRoutes(mux, doctorrouters.Dependencies{
+		Service:    s.doctor,
+		Version:    s.version,
 		AdminOnly:  s.adminOnly,
 		UIPage:     s.uiPage,
 		UIAdmin:    s.uiAdmin,

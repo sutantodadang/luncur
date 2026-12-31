@@ -41,11 +41,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ui/account", s.uiPage(s.handleUIAccount))
 	mux.HandleFunc("POST /ui/account/password", s.uiPage(s.handleUIAccountPassword))
 	mux.HandleFunc("POST /ui/account/email", s.uiPage(s.handleUIAccountEmail))
-	mux.HandleFunc("GET /ui/tokens", s.uiPage(s.handleUITokens))
-	mux.HandleFunc("POST /ui/tokens/revoke", s.uiPage(s.handleUITokenRevoke))
-	mux.HandleFunc("GET /ui/sshkeys", s.uiPage(s.handleUISSHKeys))
-	mux.HandleFunc("POST /ui/sshkeys", s.uiPage(s.handleUISSHKeyAdd))
-	mux.HandleFunc("POST /ui/sshkeys/delete", s.uiPage(s.handleUISSHKeyDelete))
 	mux.HandleFunc("GET /ui/backups", s.uiPage(s.handleUIBackups))
 	mux.HandleFunc("POST /ui/backups", s.uiPage(s.handleUIBackupCreate))
 	mux.HandleFunc("POST /ui/backups/prune", s.uiPage(s.handleUIBackupPrune))
@@ -54,7 +49,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	settingsrouters.RegisterSettingSecretRoute(mux, s.settingSecrets, isUISealedSetting, s.uiAdminPage)
 	mux.HandleFunc("POST /ui/settings/update", s.uiPage(s.handleUISettingsUpdate))
 	mux.HandleFunc("POST /ui/registry-gc", s.uiPage(s.handleUIRegistryGC))
-	mux.HandleFunc("GET /ui/doctor", s.uiPage(s.handleUIDoctor))
 	mux.HandleFunc("GET /ui/assistant", s.uiPage(s.handleUIAssistant))
 	mux.HandleFunc("POST /ui/assistant", s.uiPage(s.handleUIAssistantAsk))
 	mux.HandleFunc("POST /ui/ai/generate", s.uiPage(s.handleUIAIGenerate))
@@ -169,11 +163,11 @@ func (s *server) uiUser(r *http.Request) (store.User, bool) {
 	if err != nil {
 		return store.User{}, false
 	}
-	u, err := s.st.UserForToken(ck.Value)
+	tu, err := s.tokens.Authenticate(r.Context(), ck.Value)
 	if err != nil {
 		return store.User{}, false
 	}
-	return u, true
+	return store.User{ID: tu.ID, Email: tu.Email, Role: tu.Role}, true
 }
 
 // uiPage is authed's HTML twin: unauthenticated browsers get redirected to

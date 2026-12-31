@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -434,7 +435,7 @@ func TestUISSHKeysAddAndDelete(t *testing.T) {
 		t.Fatalf("sshkeys page missing added key, got: %s", body)
 	}
 
-	keys, err := st.ListSSHKeys(u.ID)
+	keys, err := testSSHKeyService(st).List(context.Background(), u.ID)
 	if err != nil || len(keys) != 1 {
 		t.Fatalf("ListSSHKeys = %+v, err=%v", keys, err)
 	}

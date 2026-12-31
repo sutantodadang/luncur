@@ -95,7 +95,7 @@ func TestPushBackendHappyPath(t *testing.T) {
 	}
 
 	pub := pushTestPubKey(t)
-	key, err := st.AddSSHKey(u.ID, "laptop", pub)
+	key, err := testSSHKeyService(st).Add(context.Background(), u.ID, "laptop", pub)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,5 +77,16 @@ func TestServeCertFlags(t *testing.T) {
 	}
 	if _, err := cmd.Flags().GetString("acme-email"); err != nil {
 		t.Fatalf("acme-email flag missing: %v", err)
+	}
+}
+
+func TestServeAuditExportFlagValidatesURL(t *testing.T) {
+	cmd := serveCmd()
+	if v, err := cmd.Flags().GetString("audit-export-url"); err != nil || v != "" {
+		t.Fatalf("audit-export-url default = %q err=%v", v, err)
+	}
+	cmd.SetArgs([]string{"--audit-export-url=ftp://collector.invalid/audit"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "audit export URL") {
+		t.Fatalf("invalid audit export URL error = %v", err)
 	}
 }

@@ -49,4 +49,16 @@ to use an external durable audit backend without enabling SQLite audit storage.
 List responses stay paginated (max 200 rows per API page, 50 per UI page) and
 newest-first regardless of provider.
 
+## External export
+
+Pass `--audit-export-url=https://collector.internal/audit` to `luncur serve`
+to POST each accepted audit record to a trusted collector as JSON
+(`user_email`, `action`, `target`). Local persistence still happens first; the
+export is asynchronous and never blocks or fails the mutation. At most four
+exports run concurrently, each retries three times with backoff and a 5-second
+total timeout, and excess exports are dropped and logged instead of queuing
+without bound. The URL must be HTTP(S) with no userinfo; put authentication,
+TLS verification and durable retention on the collector side. Never configure
+an endpoint that records request bodies or credentials.
+
 **Related:** [Settings](../reference/settings.md) · [Security](../reference/security.md)
