@@ -32,7 +32,7 @@ func (s *server) handleUILogin(w http.ResponseWriter, r *http.Request) {
 		s.renderPage(w, r, "login.html", map[string]any{"Error": "internal error", "CSRF": s.csrf(w, r)})
 		return
 	}
-	tok, err := s.st.CreateSessionToken(u.ID, "session")
+	tok, err := s.tokens.CreateSession(r.Context(), u.ID, "session")
 	if err != nil {
 		log.Printf("ui session token: %v", err)
 		s.renderPage(w, r, "login.html", map[string]any{"Error": "internal error", "CSRF": s.csrf(w, r)})
@@ -115,7 +115,7 @@ func (s *server) handleUIRegister(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ui register mark invite used: %v", err)
 	}
 
-	tok, err := s.st.CreateSessionToken(u.ID, "session")
+	tok, err := s.tokens.CreateSession(r.Context(), u.ID, "session")
 	if err != nil {
 		log.Printf("ui register session token: %v", err)
 		s.renderPage(w, r, "register.html", s.registerPageData(w, r, token, map[string]any{"Error": "internal error"}))

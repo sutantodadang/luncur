@@ -31,6 +31,9 @@ import (
 	sshkeysrouters "github.com/sutantodadang/luncur/internal/sshkeys/routers"
 	sshkeysservices "github.com/sutantodadang/luncur/internal/sshkeys/services"
 	"github.com/sutantodadang/luncur/internal/store"
+	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
+	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
+	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
 )
 
 //go:embed templates/*.html
@@ -73,6 +76,7 @@ type server struct {
 	settingSecrets services.SettingSecretReader
 	audit          auditservices.AuditService
 	sshkeys        sshkeysservices.SSHKeyService
+	tokens         tokensservices.TokenService
 
 	src             *build.Source
 	builderImage    string
@@ -228,8 +232,10 @@ func newServer(d Deps) *server {
 		auditService = auditservices.NewExportingAuditService(auditService, d.AuditExporter, auditservices.ExportOptions{})
 	}
 	var sshKeyService sshkeysservices.SSHKeyService
+	var tokenService tokensservices.TokenService
 	if d.Store != nil {
 		sshKeyService = sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(d.Store.DB()))
+		tokenService = tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(d.Store.DB()))
 	}
 	s := &server{
 		st:              d.Store,
@@ -237,6 +243,7 @@ func newServer(d Deps) *server {
 		settingSecrets:  services.NewSettingSecretService(repositories.NewSettingSecretRepository(d.Store), d.Sealer),
 		audit:           auditService,
 		sshkeys:         sshKeyService,
+		tokens:          tokenService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -457,8 +464,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/settings/{key}", s.adminOnly(s.handleGetSetting))
 	mux.HandleFunc("PUT /v1/settings/{key}", s.adminOnly(s.handleSetSetting))
 	mux.HandleFunc("POST /v1/registry/gc", s.adminOnly(s.handleRegistryGC))
-	mux.HandleFunc("GET /v1/tokens", s.authed(s.handleListTokens))
-	mux.HandleFunc("DELETE /v1/tokens/{id}", s.authed(s.handleRevokeToken))
 	mux.HandleFunc("GET /v1/doctor", s.adminOnly(s.handleDoctor))
 	mux.HandleFunc("GET /v1/ai/status", s.authed(s.handleAIStatus))
 	mux.HandleFunc("POST /v1/ai/explain", s.authed(s.handleAIExplain))
@@ -501,6 +506,14 @@ func (s *server) handler() http.Handler {
 	})
 	sshkeysrouters.RegisterRoutes(mux, sshkeysrouters.Dependencies{
 		Service:    s.sshkeys,
+		Authed:     s.authed,
+		UIPage:     s.uiPage,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+		Flash:      flash,
+	})
+	tokensrouters.RegisterRoutes(mux, tokensrouters.Dependencies{
+		Service:    s.tokens,
 		Authed:     s.authed,
 		UIPage:     s.uiPage,
 		RenderPage: s.renderPage,

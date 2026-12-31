@@ -230,7 +230,7 @@ func TestAIBudgetAndDisabled(t *testing.T) {
 	}
 	srv := httptest.NewServer(off.s.handler())
 	defer srv.Close()
-	tok, _ := off.s.st.CreateToken(off.admin.ID, "t")
+	tok, _ := testTokenService(off.s.st).CreateAPI(context.Background(), off.admin.ID, "t")
 	resp := doAuthed(t, "POST", srv.URL+"/v1/ai/explain", tok, `{"project":"shop","app":"web"}`)
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)

@@ -4,7 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+
+	"github.com/sutantodadang/luncur/internal/store"
+	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
+	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
 )
+
+func testTokenService(st *store.Store) *tokensservices.TokenManagementService {
+	return tokensservices.NewTokenManagementService(tokensrepositories.NewSQLiteTokenRepository(st.DB()))
+}
 
 func TestListTokensOwnOnly(t *testing.T) {
 	t.Parallel()
