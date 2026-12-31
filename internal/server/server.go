@@ -42,6 +42,9 @@ import (
 	sshkeysrepositories "github.com/sutantodadang/luncur/internal/sshkeys/repositories"
 	sshkeysrouters "github.com/sutantodadang/luncur/internal/sshkeys/routers"
 	sshkeysservices "github.com/sutantodadang/luncur/internal/sshkeys/services"
+	statuspagesrepositories "github.com/sutantodadang/luncur/internal/statuspages/repositories"
+	statuspagesrouters "github.com/sutantodadang/luncur/internal/statuspages/routers"
+	statuspagesservices "github.com/sutantodadang/luncur/internal/statuspages/services"
 	"github.com/sutantodadang/luncur/internal/store"
 	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
 	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
@@ -92,6 +95,7 @@ type server struct {
 	doctor         doctorservices.DoctorService
 	backup         backupservices.BackupService
 	invites        invitesservices.InviteService
+	statusPages    statuspagesservices.StatusPageService
 	appMetrics     appmetricsservices.MetricsService
 
 	src             *build.Source
@@ -157,7 +161,6 @@ type server struct {
 	// replaces the HTTP probe in tests.
 	uptimeProbeFn func(url string) uptimeResult
 	statusLimiter *rateLimiter
-	statusCache   statusCache
 
 	// usage folds monitor samples into hourly aggregates (insights.go).
 	usage usageAccumulator
@@ -257,6 +260,7 @@ func newServer(d Deps) *server {
 	}
 	var doctorService doctorservices.DoctorService
 	var metricsService appmetricsservices.MetricsService
+	var statusPageService statuspagesservices.StatusPageService
 	if d.Store != nil {
 		var kubeDep doctorservices.Kubernetes
 		var kubeMetrics appmetricsrepositories.KubeMetrics
@@ -272,6 +276,7 @@ func newServer(d Deps) *server {
 		metricsService = appmetricsservices.NewAppMetricsService(
 			appmetricsrepositories.NewStoreMetricsRepository(d.Store), kubeMetrics,
 		)
+		statusPageService = statuspagesservices.NewService(statuspagesrepositories.NewStoreStatusPageRepository(d.Store))
 	}
 	s := &server{
 		st:              d.Store,
@@ -283,6 +288,7 @@ func newServer(d Deps) *server {
 		doctor:          doctorService,
 		invites:         inviteService,
 		appMetrics:      metricsService,
+		statusPages:     statusPageService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -455,12 +461,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/projects/{project}/incidents", s.authed(s.handleOpenIncident))
 	mux.HandleFunc("POST /v1/projects/{project}/incidents/{id}/updates", s.authed(s.handleIncidentUpdate))
 	mux.HandleFunc("POST /v1/projects/{project}/incidents/{id}/resolve", s.authed(s.handleResolveIncident))
-	mux.HandleFunc("GET /v1/projects/{project}/status-page", s.authed(s.handleGetStatusPage))
-	mux.HandleFunc("PUT /v1/projects/{project}/status-page", s.authed(s.handlePutStatusPage))
-	mux.HandleFunc("DELETE /v1/projects/{project}/status-page", s.authed(s.handleDeleteStatusPage))
-	// Public, unauthenticated, rate-limited status pages.
-	mux.HandleFunc("GET /status/{slug}", s.statusLimited(s.handlePublicStatus))
-	mux.HandleFunc("GET /status/{slug}/badge.svg", s.statusLimited(s.handlePublicStatusBadge))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/promote", s.authed(s.handleRolloutAction("promote")))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/abort", s.authed(s.handleRolloutAction("abort")))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/policy", s.authed(s.handlePutPolicy))
@@ -609,6 +609,30 @@ func (s *server) handler() http.Handler {
 			return env.Namespace, a.Name, a.ID, true
 		},
 		Token: func(context.Context) (string, error) { return s.sealedSetting("metrics_token") },
+	})
+	statuspagesrouters.RegisterRoutes(mux, statuspagesrouters.Dependencies{
+		Service: s.statusPages,
+		Authed:  s.authed,
+		ResolveProject: func(w http.ResponseWriter, r *http.Request, u store.User) (statuspagesrepositories.Project, bool) {
+			p, ok := s.requireProject(w, u, r.PathValue("project"))
+			if !ok {
+				return statuspagesrepositories.Project{}, false
+			}
+			return statuspagesrepositories.Project{ID: p.ID, Name: p.Name, DefaultEnv: p.DefaultEnv}, true
+		},
+		ResolveProjectWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (statuspagesrepositories.Project, bool) {
+			p, ok := s.requireProjectWrite(w, u, r.PathValue("project"))
+			if !ok {
+				return statuspagesrepositories.Project{}, false
+			}
+			return statuspagesrepositories.Project{ID: p.ID, Name: p.Name, DefaultEnv: p.DefaultEnv}, true
+		},
+		StatusLimited: s.statusLimited,
+		RenderPublic: func(w http.ResponseWriter, _ *http.Request, v statuspagesservices.PublicStatus, slug string) {
+			if err := s.tmpl.ExecuteTemplate(w, "status_public.html", map[string]any{"S": v, "Slug": slug}); err != nil {
+				http.Error(w, "render error", http.StatusInternalServerError)
+			}
+		},
 	})
 	s.uiRoutes(mux)
 

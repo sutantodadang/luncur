@@ -80,7 +80,7 @@ func (s *server) handleUIStatusPage(w http.ResponseWriter, r *http.Request, u st
 	}
 	var err error
 	if r.PostFormValue("unpublish") != "" {
-		err = s.st.DeleteStatusPage(p.ID)
+		err = s.statusPages.Delete(r.Context(), p.ID)
 		s.invalidateStatus()
 	} else {
 		_, err = s.setStatusPage(p, strings.TrimSpace(r.PostFormValue("slug")), r.PostFormValue("title"), strings.Split(r.PostFormValue("apps"), ","), true)
