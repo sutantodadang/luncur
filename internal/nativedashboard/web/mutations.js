@@ -59,7 +59,7 @@ window.createNativeMutationEditor = function (dashboard) {
     let preview = '', changed = true;
     switch (action.value) {
       case 'scale': {
-        if (state.autoscaling || $('mutation-replicas').value === '') return null;
+        if (state.autoscaling || state.scheduled || $('mutation-replicas').value === '') return null;
         const n = Number($('mutation-replicas').value);
         if (!Number.isInteger(n) || n < 0 || n > 1000) return null;
         q.replicas = patch.replicas = n;
@@ -144,10 +144,10 @@ window.createNativeMutationEditor = function (dashboard) {
       $('mutation-secrets').value = state.secretRefs.join('\n');
       $('mutation-image').value = state.image || '';
       $('mutation-release').value = state.release?.name || '';
-      action.querySelector('[value="scale"]').disabled = !!state.autoscaling;
-      action.value = state.autoscaling ? 'environment' : 'scale';
+      action.querySelector('[value="scale"]').disabled = !!(state.autoscaling || state.scheduled);
+      action.value = state.autoscaling || state.scheduled ? 'environment' : 'scale';
       options(); form.hidden = false;
-      status(state.autoscaling ? 'Autoscaling owns replica count. Manual scale is disabled.' : '');
+      status(state.scheduled ? 'Scheduled workload. Change its cron configuration through Kubernetes.' : state.autoscaling ? 'Autoscaling owns replica count. Manual scale is disabled.' : '');
     } catch (_) {
       if (current === epoch) { status('Could not load desired state. Check the connection and retry.'); retry.hidden = false; }
     } finally {

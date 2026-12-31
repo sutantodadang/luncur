@@ -127,6 +127,7 @@ func operatorRules() []rbacv1.PolicyRule {
 		rule("luncur.dev", []string{"applications/status"}, []string{"update"}),
 		rule("apps", []string{"deployments"}, []string{"get", "list", "watch", "create", "patch"}),
 		rule("", []string{"services"}, []string{"get", "list", "watch", "create", "patch", "delete"}),
+		rule("batch", []string{"cronjobs"}, []string{"get", "list", "watch", "create", "patch"}),
 		rule("autoscaling", []string{"horizontalpodautoscalers"}, []string{"get", "list", "watch", "create", "patch", "delete"}),
 	}
 }
@@ -146,6 +147,7 @@ func securityObjects(c Config) []runtime.Object {
 			"count/deployments.apps":                     "25",
 			"count/replicasets.apps":                     "200",
 			"count/horizontalpodautoscalers.autoscaling": "25",
+			"count/cronjobs.batch":                       "25", "count/jobs.batch": "200",
 			"services": "25", "services.loadbalancers": "0", "services.nodeports": "0",
 			"pods": "50", "requests.cpu": "4", "requests.memory": "4Gi",
 			"limits.cpu": "20", "limits.memory": "16Gi",

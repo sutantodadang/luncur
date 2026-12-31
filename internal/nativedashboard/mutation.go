@@ -49,6 +49,7 @@ type editState struct {
 	ResourceVersion string             `json:"resourceVersion"`
 	Replicas        int64              `json:"replicas"`
 	Autoscaling     bool               `json:"autoscaling"`
+	Scheduled       bool               `json:"scheduled,omitempty"`
 	Image           string             `json:"image"`
 	Release         *native.ReleaseRef `json:"release,omitempty"`
 	ConfigMapRefs   []string           `json:"configMapRefs"`
@@ -122,6 +123,8 @@ func editableState(app *unstructured.Unstructured) (editState, bool) {
 	} else if found {
 		result.Replicas = n
 	}
+	kind, _, _ := unstructured.NestedString(app.Object, "spec", "kind")
+	result.Scheduled = kind == "cron"
 	_, result.Autoscaling, _ = unstructured.NestedFieldNoCopy(app.Object, "spec", "scaling")
 	result.Image, _, _ = unstructured.NestedString(app.Object, "spec", "image")
 	if ref, found, err := unstructured.NestedStringMap(app.Object, "spec", "releaseRef"); err != nil {
@@ -301,7 +304,7 @@ func (m *mutations) serve(w http.ResponseWriter, r *http.Request) {
 	spec := make(map[string]any)
 	switch request.Action {
 	case "scale":
-		if current.Autoscaling {
+		if current.Autoscaling || current.Scheduled {
 			mutationError(w, http.StatusConflict)
 			return
 		}

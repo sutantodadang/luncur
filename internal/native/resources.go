@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/sutantodadang/luncur/internal/cronspec"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -31,6 +32,7 @@ var (
 	deploymentGVR  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	serviceGVR     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	hpaGVR         = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
+	cronGVR        = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 	routeGVR       = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 )
 
@@ -60,10 +62,18 @@ type VolumeMount struct {
 	ReadOnly  bool   `json:"readOnly,omitempty"`
 }
 
+type CronSpec struct {
+	Schedule                string `json:"schedule"`
+	TimeZone                string `json:"timeZone,omitempty"`
+	Suspended               bool   `json:"suspended,omitempty"`
+	StartingDeadlineSeconds int64  `json:"startingDeadlineSeconds,omitempty"`
+}
+
 type Spec struct {
 	Image            string        `json:"image,omitempty"`
 	ReleaseRef       *ReleaseRef   `json:"releaseRef,omitempty"`
 	Kind             string        `json:"kind,omitempty"`
+	Cron             *CronSpec     `json:"cron,omitempty"`
 	Port             int32         `json:"port,omitempty"`
 	ServicePort      int32         `json:"servicePort,omitempty"`
 	HealthPath       string        `json:"healthPath,omitempty"`
@@ -111,8 +121,24 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	if s.Kind == "" {
 		s.Kind = "web"
 	}
-	if s.Kind != "web" && s.Kind != "worker" {
-		return s, fmt.Errorf("kind must be web or worker")
+	if s.Kind != "web" && s.Kind != "worker" && s.Kind != "cron" {
+		return s, fmt.Errorf("kind must be web, worker or cron")
+	}
+	if s.Kind == "cron" {
+		if len(app.GetName()) > 45 || s.Cron == nil || s.replicas() != 1 || s.Scaling != nil || len(s.VolumeMounts) > 0 || s.Spread {
+			return s, fmt.Errorf("cron requires schedule, name <=45 characters, and no replica scaling, spread or PVC mounts")
+		}
+		if len(s.Cron.Schedule) > 128 || cronspec.ValidSpec(s.Cron.Schedule) != nil {
+			return s, fmt.Errorf("invalid standard five-field cron schedule")
+		}
+		if s.Cron.StartingDeadlineSeconds != 0 && (s.Cron.StartingDeadlineSeconds < 10 || s.Cron.StartingDeadlineSeconds > 86400) {
+			return s, fmt.Errorf("cron starting deadline must be 10–86400 seconds")
+		}
+		if s.Cron.TimeZone != "" && (len(s.Cron.TimeZone) > 64 || strings.ContainsAny(s.Cron.TimeZone, " \t\r\n") || s.Cron.TimeZone == "Local") {
+			return s, fmt.Errorf("invalid cron time zone")
+		}
+	} else if s.Cron != nil {
+		return s, fmt.Errorf("cron configuration requires kind cron")
 	}
 	// A release is an immutable, UID-pinned reference in the same namespace.
 	// Direct images remain supported for existing Applications.
@@ -138,8 +164,8 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	if s.PreStopSleep < 0 || s.PreStopSleep > 25 {
 		return s, fmt.Errorf("preStopSleepSeconds must be between 0 and 25")
 	}
-	if s.Kind == "worker" && (s.Port != 0 || s.Route != nil || s.ServicePort != 0 || s.HealthPath != "" || s.PreStopSleep != 0) {
-		return s, fmt.Errorf("worker applications cannot specify a port or route")
+	if s.Kind != "web" && (s.Port != 0 || s.Route != nil || s.ServicePort != 0 || s.HealthPath != "" || s.PreStopSleep != 0) {
+		return s, fmt.Errorf("non-web applications cannot specify web-only fields")
 	}
 	if s.replicas() < 0 || s.replicas() > 1000 {
 		return s, fmt.Errorf("replicas must be between 0 and 1000")
@@ -353,4 +379,26 @@ func renderRoute(app *unstructured.Unstructured, s Spec) *unstructured.Unstructu
 		hosts = append(hosts, host)
 	}
 	return child(app, "gateway.networking.k8s.io/v1", "HTTPRoute", map[string]any{"parentRefs": []any{parent}, "hostnames": hosts, "rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": childName(app), "port": int64(s.servicePort()), "weight": int64(1)}}}}})
+}
+
+// CronJob is reconciled once per desired change; Kubernetes owns scheduling,
+// execution, Job status and bounded history. No per-schedule timer is needed.
+func renderCronJob(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	dep := renderDeployment(app, s)
+	tmpl, _, _ := unstructured.NestedMap(dep.Object, "spec", "template")
+	pod := tmpl["spec"].(map[string]any)
+	pod["restartPolicy"] = "OnFailure"
+	deadline := s.Cron.StartingDeadlineSeconds
+	if deadline == 0 {
+		deadline = 60
+	}
+	spec := map[string]any{
+		"schedule": s.Cron.Schedule, "suspend": s.Cron.Suspended, "concurrencyPolicy": "Forbid",
+		"startingDeadlineSeconds": deadline, "successfulJobsHistoryLimit": int64(3), "failedJobsHistoryLimit": int64(3),
+		"jobTemplate": map[string]any{"metadata": map[string]any{"labels": labels(app)}, "spec": map[string]any{"backoffLimit": int64(2), "template": tmpl}},
+	}
+	if s.Cron.TimeZone != "" {
+		spec["timeZone"] = s.Cron.TimeZone
+	}
+	return child(app, "batch/v1", "CronJob", spec)
 }

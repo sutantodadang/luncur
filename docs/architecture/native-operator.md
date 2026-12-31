@@ -41,6 +41,35 @@ route:
 
 The route config belongs under `spec`. The controller reports progress until the route reports Accepted and ResolvedRefs for the current generation. This is not external HTTP reachability or a certificate probe. Remove all application routes before disabling Gateway mode. Restrict allowed hostnames and namespace attachment on your gateway/admission configuration; only trusted users should create routes.
 
+## Scheduled workloads (CronJob)
+
+Use `kind: cron` to reconcile a Kubernetes CronJob instead of a Deployment.
+Existing web/worker Applications cannot be converted to/from cron in place.
+Apply the updated CRD and operator RBAC (batch/cronjobs) before upgrading the
+operator. No additional scheduling service or database is required.
+
+```yaml
+spec:
+  image: registry.example.com/report@sha256:<verified-digest>
+  kind: cron
+  cron:
+    schedule: "0 8 * * *"
+    timeZone: Etc/UTC
+    suspended: true
+    startingDeadlineSeconds: 60
+```
+
+Use standard numeric five-field cron syntax. A name may be at most 45 characters
+to fit native CronJob names. Kubernetes schedules the Jobs with Forbid
+concurrency, two retries, a bounded missed-run deadline (60 seconds by default)
+and three successful/failed history entries. Choose the deadline explicitly
+(10–86400 seconds) and understand Kubernetes suspend/resume behavior. Suspending
+does not cancel active Jobs; wait for them before migration or changing traffic.
+Cron workloads do not use replica scaling, HPA, Service, Gateway routes, spread
+or PVC mounts. The dashboard reports schedule configured/suspended, not a
+successful run; inspect native CronJob/Job status with kubectl. The [migration
+workflow](native-migration.md) can stage standard legacy schedules safely.
+
 ## Existing persistent volumes (opt-in)
 
 A native web or worker Application can mount independently provisioned

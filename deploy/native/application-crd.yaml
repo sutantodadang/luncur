@@ -56,8 +56,16 @@ spec:
                     uid: {type: string, minLength: 1, maxLength: 128, pattern: '^\S+$'}
                 kind:
                   type: string
-                  enum: [web, worker]
+                  enum: [web, worker, cron]
                   default: web
+                cron:
+                  type: object
+                  required: [schedule]
+                  properties:
+                    schedule: {type: string, minLength: 1, maxLength: 128}
+                    timeZone: {type: string, minLength: 1, maxLength: 64}
+                    suspended: {type: boolean}
+                    startingDeadlineSeconds: {type: integer, minimum: 10, maximum: 86400}
                 port:
                   type: integer
                   minimum: 1
@@ -144,6 +152,11 @@ spec:
               x-kubernetes-validations:
                 - rule: has(self.image) != has(self.releaseRef)
                   message: exactly one of image or releaseRef is required
+                - rule: "self.kind == 'cron' ? has(self.cron) && !has(self.scaling) && (!has(self.replicas) || self.replicas == 1) && (!has(self.volumeMounts) || size(self.volumeMounts) == 0) && (!has(self.spread) || !self.spread) : !has(self.cron)"
+                  message: cron requires schedule and cannot use scaling, spread or PVC mounts
+                - rule: "self.kind == oldSelf.kind || (self.kind != 'cron' && oldSelf.kind != 'cron')"
+                  message: cron kind cannot be converted to or from a Deployment
+
                 - rule: "!has(self.volumeMounts) || self.volumeMounts.all(v, has(v.readOnly) && v.readOnly) || (!has(self.scaling) && (!has(self.replicas) || self.replicas <= 1))"
                   message: writable PVC mounts require at most one replica and no autoscaling
                 - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route) && !has(self.servicePort) && !has(self.healthPath) && !has(self.preStopSleepSeconds)"

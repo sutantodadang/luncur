@@ -10,11 +10,14 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sutantodadang/luncur/internal/cronspec"
 	"github.com/sutantodadang/luncur/internal/native"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -32,6 +35,7 @@ type Request struct {
 	// Image is an independently verified digest pin of the same repository.
 	Image           string `json:"verifiedImage,omitempty"`
 	RestoredVolumes bool   `json:"restoredVolumes,omitempty"`
+	WorkloadKind    string `json:"workloadKind,omitempty"`
 }
 
 type Reference struct {
@@ -70,6 +74,12 @@ type Plan struct {
 }
 
 func (r Request) validate() error {
+	if r.WorkloadKind != "" && r.WorkloadKind != "deployment" && r.WorkloadKind != "cron" {
+		return fmt.Errorf("workload kind must be deployment or cron")
+	}
+	if r.WorkloadKind == "cron" && len(r.Name) > 45 {
+		return fmt.Errorf("cron application name must not exceed 45 characters")
+	}
 	for _, ns := range []string{r.SourceNamespace, r.TargetNamespace} {
 		if len(validation.IsDNS1123Label(ns)) != 0 || ns == "default" || strings.HasPrefix(ns, "kube-") || ns == "luncur-native-system" || ns == "luncur-system" {
 			return fmt.Errorf("explicit non-system source and target namespaces required")
@@ -110,7 +120,11 @@ func repository(image string) string {
 // any unhandled configuration instead of silently dropping it.
 func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *autoscalingv2.HorizontalPodAutoscaler) Plan {
 	p := Plan{Version: 1, Request: r, SourceUID: string(dep.UID), SourceGeneration: dep.Generation, Blockers: []string{}, Warnings: []string{}}
-	p.warn("Target is staged at zero replicas, without autoscaling or public routes. Traffic, DNS/TLS, policies, legacy metadata and data remain under administrator control.")
+	if r.WorkloadKind == "cron" {
+		p.warn("Target is staged as a suspended CronJob. Existing legacy Jobs, history, policies and data remain under administrator control.")
+	} else {
+		p.warn("Target is staged at zero replicas, without autoscaling or public routes. Traffic, DNS/TLS, policies, legacy metadata and data remain under administrator control.")
+	}
 	p.warn("Native pods enforce non-root, restricted capabilities and no service-account token; test image compatibility before cutover.")
 	p.warn("Service name changes to native-<application>; review service DNS, tenant NetworkPolicies, dependencies and client configuration.")
 	if dep.Labels["app.kubernetes.io/managed-by"] != "luncur" || dep.Labels["app.kubernetes.io/name"] != r.Name || dep.UID == "" || dep.DeletionTimestamp != nil {
@@ -278,8 +292,8 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 			p.block("custom topology spread unsupported")
 		}
 	}
-	if ps.PriorityClassName == "luncur-app" {
-		p.warn("Legacy luncur-app PriorityClass is not copied; review priority policy in target namespace.")
+	if ps.PriorityClassName == "luncur-app" || r.WorkloadKind == "cron" && ps.PriorityClassName == "luncur-batch" {
+		p.warn("Legacy workload PriorityClass is not copied; review priority policy in target namespace.")
 	} else if ps.PriorityClassName != "" {
 		p.block("custom PriorityClass unsupported")
 	}
@@ -497,4 +511,78 @@ func translateVolumes(p *Plan, ps *corev1.PodSpec, c *corev1.Container) {
 	if err := native.ValidateVolumeMounts(p.Desired.VolumeMounts, replicas, p.Desired.Scaling != nil); err != nil {
 		p.block(err.Error())
 	}
+}
+
+func translateCron(r Request, cj *batchv1.CronJob) Plan {
+	one := int32(1)
+	// Reuse the Deployment pod/config mapper, not the legacy SQL model.
+	// Cron-specific fields are validated below; no source writes occur.
+	d := &appsv1.Deployment{ObjectMeta: cj.ObjectMeta, Spec: appsv1.DeploymentSpec{
+		Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": r.Name}},
+		Template: *cj.Spec.JobTemplate.Spec.Template.DeepCopy(),
+	}}
+	if d.Spec.Template.Spec.RestartPolicy == corev1.RestartPolicyOnFailure {
+		d.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyAlways
+	}
+	p := translate(r, d, nil, nil)
+	p.Desired.Kind = "cron"
+	suspended := cj.Spec.Suspend != nil && *cj.Spec.Suspend
+	cron := &native.CronSpec{Schedule: cj.Spec.Schedule, Suspended: suspended}
+	if cj.Spec.TimeZone != nil {
+		cron.TimeZone = *cj.Spec.TimeZone
+	}
+	if cj.Spec.StartingDeadlineSeconds != nil {
+		cron.StartingDeadlineSeconds = *cj.Spec.StartingDeadlineSeconds
+	} else {
+		p.warn("Native CronJob uses a bounded 60-second missed-run deadline; legacy had no deadline.")
+	}
+	p.Desired.Cron = cron
+	p.warn("Native schedules do not import prior Job history; suspend legacy scheduling and wait for every active Job/Pod before activation.")
+	if len(cj.Spec.Schedule) > 128 || cronspec.ValidSpec(cj.Spec.Schedule) != nil || len(r.Name) > 45 {
+		p.block("source cron schedule or name outside native bounds")
+	}
+	if cj.Spec.ConcurrencyPolicy != batchv1.ForbidConcurrent || cj.Spec.SuccessfulJobsHistoryLimit == nil || *cj.Spec.SuccessfulJobsHistoryLimit != 3 || cj.Spec.FailedJobsHistoryLimit == nil || *cj.Spec.FailedJobsHistoryLimit != 3 {
+		p.block("custom cron concurrency or history policies require manual migration")
+	}
+	if cron.StartingDeadlineSeconds != 0 && (cron.StartingDeadlineSeconds < 10 || cron.StartingDeadlineSeconds > 86400) {
+		p.block("source cron deadline outside native range")
+	}
+	if len(p.Desired.VolumeMounts) > 0 || p.Desired.Spread || p.Desired.Port != 0 {
+		p.block("scheduled workloads do not support these volumes, spread or web ports")
+	}
+	j := cj.Spec.JobTemplate.Spec.DeepCopy()
+	if j.BackoffLimit == nil || *j.BackoffLimit != 2 || j.Template.Spec.RestartPolicy != corev1.RestartPolicyOnFailure {
+		p.block("unsupported cron retry or restart settings")
+	}
+	j.Template = corev1.PodTemplateSpec{}
+	j.BackoffLimit = nil
+	// Kubernetes may explicitly default these JobTemplate fields.
+	if j.Parallelism != nil && *j.Parallelism == 1 {
+		j.Parallelism = nil
+	}
+	if j.Completions != nil && *j.Completions == 1 {
+		j.Completions = nil
+	}
+	if j.CompletionMode != nil && *j.CompletionMode == batchv1.NonIndexedCompletion {
+		j.CompletionMode = nil
+	}
+	if j.Suspend != nil && !*j.Suspend {
+		j.Suspend = nil
+	}
+	if j.ManualSelector != nil && !*j.ManualSelector {
+		j.ManualSelector = nil
+	}
+	if j.PodReplacementPolicy != nil && *j.PodReplacementPolicy == batchv1.TerminatingOrFailed {
+		j.PodReplacementPolicy = nil
+	}
+	if j.ManagedBy != nil && *j.ManagedBy == batchv1.JobControllerName {
+		j.ManagedBy = nil
+	}
+	if !reflect.DeepEqual(*j, batchv1.JobSpec{}) {
+		p.block("custom JobTemplate settings require manual migration")
+	}
+	if len(cj.Spec.JobTemplate.Annotations) != 0 || !reflect.DeepEqual(cj.Spec.JobTemplate.Labels, map[string]string{"app.kubernetes.io/name": r.Name, "app.kubernetes.io/managed-by": "luncur"}) {
+		p.block("custom JobTemplate metadata requires manual migration")
+	}
+	return p
 }

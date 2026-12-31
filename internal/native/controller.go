@@ -104,7 +104,7 @@ func (c *Controller) Run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	gvrs := []schema.GroupVersionResource{deploymentGVR, serviceGVR, hpaGVR}
+	gvrs := []schema.GroupVersionResource{deploymentGVR, serviceGVR, hpaGVR, cronGVR}
 	if c.routes {
 		gvrs = append(gvrs, routeGVR)
 	}
@@ -261,6 +261,22 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 }
 
 func (c *Controller) reconcileChildren(ctx context.Context, app *unstructured.Unstructured, s Spec) (state, error) {
+	if s.Kind == "cron" {
+		// The CRD forbids converting a Deployment into a CronJob. Also guard
+		// against out-of-band or stale children so both cannot run together.
+		if _, err := c.resource(deploymentGVR).Get(ctx, childName(app), metav1.GetOptions{}); err == nil {
+			return state{}, fmt.Errorf("refusing scheduled workload with conflicting Deployment")
+		} else if !apierrors.IsNotFound(err) {
+			return state{}, err
+		}
+		if _, err := c.apply(ctx, cronGVR, app, renderCronJob(app, s)); err != nil {
+			return state{}, err
+		}
+		if s.Cron.Suspended {
+			return state{phase: "Suspended", reason: "ScheduleSuspended", message: "Kubernetes CronJob is suspended; existing Jobs are not cancelled"}, nil
+		}
+		return state{phase: "Ready", reason: "ScheduleConfigured", message: "Kubernetes CronJob schedule configured; inspect Job status for execution results"}, nil
+	}
 	// Stop the old autoscaler before resuming manual replica ownership.
 	if s.Scaling == nil {
 		if err := c.remove(ctx, hpaGVR, app); err != nil {
