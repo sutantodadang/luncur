@@ -98,6 +98,10 @@ The external client supplies its own credentials (e.g. workload identity or SSO)
 * The manifest runs restricted workloads with service-account token automount disabled; the operator has no Secret read or cluster-admin permission. Keep the system namespace separate from tenants. Application authors are trusted to deploy code and therefore to access Secret/ConfigMap references in their own workload namespace; use separate namespaces for distinct trust boundaries. Use Kubernetes RBAC, quotas and network/admission policies per namespace. Do not bind untrusted users to the operator role. Configure Kubernetes Secret encryption at rest and protect etcd snapshots.
 * The install includes a **controller failover mechanism**, not a guarantee of highly available Kubernetes, Gateway, stateful apps or storage. Deploy on an HA Kubernetes cluster (e.g. K3s with three server nodes), with independent worker nodes and reachable external services to survive a node failure. Set a unique Lease name/role and separate RoleBinding for each additional watched namespace. No built-in proxy is running in the native mode: application traffic never passes through the controller.
 
+## Optional tenant provisioning
+
+For new isolated application namespaces, see [native application tenants](native-tenancy.md). The offline tenant bundle generator provides restricted Pod Security, quota and defaults, default-deny network policies, scoped team roles, and a dedicated two-replica operator with its own precreated Lease. It does not modify an existing installation.
+
 ## History and large data
 
 | Data | Storage | Native core behavior |
@@ -114,9 +118,62 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 
 `fluent-bit-apps.conf` and `fluent-bit-audit.conf` in that directory are optional includes for an existing [Fluent Bit S3 output](https://docs.fluentbit.io/manual/data-pipeline/outputs/s3) collector. Set `LUNCUR_CLUSTER_ID` (unique per cluster), `LUNCUR_LOG_BUCKET`, `LUNCUR_AUDIT_BUCKET` and `AWS_REGION`; use your approved credential provider and encrypted buckets with separately limited IAM roles/prefixes. Adjust paths/namespace filters to match your installation. Application logs are scoped to the two sample namespaces. Include the audit config **only on control-plane machines**, with approved read-only access to the audited file, not on all nodes. A collector must own persistent writable `/var/lib/fluent-bit` per node and access only approved read-only log directories. Logs are compressed and uploaded in batches; positions and upload staging use bounded disk/memory buffering, not the Kubernetes API. These example files are not a Helm installation and require the collector and credentials to be configured by the administrator. Validate a test event in the bucket, storage permissions, retention and retry behavior before relying on the pipeline. Rotation, node disk loss, outages exceeding buffers and oversized records can cause loss; this is not an exactly-once/compliance guarantee. For compliance consider a managed durable audit webhook, immutable retention and verified delivery. Use S3 lifecycle policies for retention; use an index (Loki/search/SQL) only if needed.
 
-## Deliberate scope of the first native runtime
+## Native runtime scope and production readiness
 
-This is not feature parity with the existing dashboard/CLI/server. The current slices are prebuilt-image web/worker applications, immutable image Releases with explicit promotion/rollback and archival export, native rolling updates/scaling, optional routes, status and restart-safe reconciliation. `kubectl` is the authenticated client; no new open HTTP endpoint is exposed. The existing UI and API continue using the legacy path. Future slices need a declarative Build pipeline, authenticated SSE dashboard using Kubernetes authorization, organization/approval policy, stateful add-ons, migrations and performance/failover measurements. Do not advertise this as an enterprise SLA or move existing production apps without a tested migration plan. Argo/GitOps tools can operate these CRDs via the Kubernetes API today.
+The native runtime is opt-in and does not have full parity with the existing
+VPS panel/CLI. The existing `luncur up` and `serve` continue to use the
+legacy SQLite path. Do not run them as independent replicas against the same
+database or advertise the experimental mode as an enterprise SLA.
+
+The native data model supports prebuilt-image web/worker applications,
+immutable digest Release promotion and rollback, Kubernetes rolling updates,
+HPA, optional Gateway API routes, restart-safe reconciliation and bounded
+observed status. Additional opt-in slices include the native Build pipeline
+(using an external BuildKit), live responsive dashboard, authenticated team
+access/mutations, tenant isolation, protected release promotion and external
+retention. Kubernetes authentication, RBAC and admission remain authoritative.
+There is no native control-plane dependency on PostgreSQL, Redis or an
+object-storage endpoint. Provision stateful data services outside the control
+plane and pass their connection configuration through namespace-local Secrets.
+
+The architecture is intentionally conservative about tenant isolation: a
+dedicated pair of controller replicas per tenant, explicit namespace watches,
+and bounded work and SSE connections. Its cost grows with the number of
+tenant namespaces. Do not infer capacity for thousands of namespaces or
+concurrent users from process-level CI. Use workload-based sizing, controlled
+separate operator namespaces, quota, API-server limits and monitoring.
+
+### Production acceptance checks
+
+* Deploy Kubernetes itself with supported control-plane quorum and redundant
+  worker capacity. Verify node/zone failure, rolling upgrade, eviction and
+  recovery of the API server and etcd backup, not just Pod replacement.
+* Test Pod Security, RBAC, quota, and real cross-tenant packet isolation
+  with your CNI. Configure least-privilege Gateway, DNS and image signature
+  policy. Validate OIDC mappings, login/expiry and group revocation using
+  production identity infrastructure.
+* Verify external build, registry and network failure, backup restore,
+  encryption and audit/retention controls using real storage and receiver
+  credentials. Rehearse failure and recovery without losing original data.
+* Load-test actual concurrent users, API reviews, rollout churn, watches,
+  Ingress/Gateway TLS and SSE reconnection with representative resource counts.
+  Observe p95/p99, process memory, API throttling, queue depth and errors.
+  Results from local/Kind regressions are not a production capacity promise.
+
+### Migrate deliberately
+
+Do not deploy a native controller to adopt existing legacy Deployments.
+Inventory current applications (including image digest, domains, environment
+references, volumes, build pipeline and data services), then create equivalent
+supported native Applications and Releases in a **new** reviewed namespace.
+Migrate secrets via the authorized secret-management workflow and copy data
+with application/database-specific export and restore, never by deleting the
+original PVC. Test the target deployment, routes, dependencies and rollback
+before changing traffic. Keep the legacy source intact until verified cutover
+and rollback windows have passed. Existing cron workloads, volumes, add-on
+management, advanced traffic rollout behavior, managed domain features and
+other legacy functions are not automatically migrated by these CRDs.
+Argo/GitOps tools can operate the native CRDs through the Kubernetes API.
 
 ## Metrics and observability
 
@@ -131,7 +188,7 @@ For Git-to-image builds with independently provisioned BuildKit, see [native bui
 
 ## Native live dashboard
 
-The optional read-only [native live dashboard](native-dashboard.md) watches namespaced resources and streams updates to a responsive browser UI without a Luncur database.
+The default loopback-only [native live dashboard](native-dashboard.md) watches scoped resources and streams updates to a responsive browser UI without a Luncur database. The optional [team access](native-dashboard-team.md) and [mutation API](native-dashboard-mutations.md) require caller authorization.
 
 ### Automated failover verification
 

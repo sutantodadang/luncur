@@ -80,6 +80,7 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("tenant-policy", func(t *testing.T) { exerciseNativeTenant(t, cfg) })
 	start := func() func() {
 		t.Helper()
 		c, e := native.New(client, ns, false, 2)
@@ -101,6 +102,7 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 			}
 		}
 	}
+	t.Run("release-admission", func(t *testing.T) { exerciseNativeReleasePolicy(t, cfg, client) })
 	stop := start()
 	defer func() {
 		if stop != nil {
