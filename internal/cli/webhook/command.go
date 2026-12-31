@@ -1,10 +1,11 @@
-package cli
+package webhook
 
 import (
 	"github.com/spf13/cobra"
 )
 
-func webhookCmd() *cobra.Command {
+// NewCommand builds the `luncur webhook` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "webhook",
 		Short: "Manage a git app's auto-deploy webhook",
@@ -16,19 +17,11 @@ func webhookCmd() *cobra.Command {
 		Short: "Enable (or rotate) the app's deploy webhook",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := loadConfig()
+			w, server, err := svc.Enable(enableProject, args[0])
 			if err != nil {
 				return err
 			}
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			w, err := c.WebhookEnable(enableProject, args[0])
-			if err != nil {
-				return err
-			}
-			cmd.Printf("webhook URL: %s%s\n", cfg.Server, w.Path)
+			cmd.Printf("webhook URL: %s%s\n", server, w.Path)
 			cmd.Printf("secret: %s\n", w.Secret)
 			cmd.Println("shown once — store it now")
 			cmd.Println("GitHub/Gitea: paste the secret into the webhook's \"Secret\" field (HMAC)")
@@ -45,15 +38,7 @@ func webhookCmd() *cobra.Command {
 		Short: "Show the app's webhook status",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			w, err := c.WebhookShow(showProject, args[0])
+			w, server, err := svc.Show(showProject, args[0])
 			if err != nil {
 				return err
 			}
@@ -62,7 +47,7 @@ func webhookCmd() *cobra.Command {
 				return nil
 			}
 			cmd.Println("webhook: enabled")
-			cmd.Printf("URL: %s%s\n", cfg.Server, w.Path)
+			cmd.Printf("URL: %s%s\n", server, w.Path)
 			cmd.Println("secret: (set)")
 			return nil
 		},
@@ -76,11 +61,7 @@ func webhookCmd() *cobra.Command {
 		Short: "Disable the app's deploy webhook",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			if err := c.WebhookDisable(disableProject, args[0]); err != nil {
+			if err := svc.Disable(disableProject, args[0]); err != nil {
 				return err
 			}
 			cmd.Println("webhook: disabled")
