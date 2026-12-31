@@ -41,11 +41,10 @@ func (f *fakeInviteService) Revoke(_ context.Context, token string) error {
 }
 
 type inviteRouterFixture struct {
-	mux      *http.ServeMux
-	rendered map[string]any
-	flash    []string
-	emailed  string
-	mailErr  error
+	mux     *http.ServeMux
+	flash   []string
+	emailed string
+	mailErr error
 }
 
 func newInviteRouterFixture(svc *fakeInviteService, admin bool) *inviteRouterFixture {
