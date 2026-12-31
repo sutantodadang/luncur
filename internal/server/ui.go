@@ -75,7 +75,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	// one of the project's environments (uiApp resolves via this path
 	// value, defaulting to the project's default env when absent).
 	mux.HandleFunc("GET /ui/projects/{project}/envs/{env}/apps/{app}", s.uiPage(s.handleUIApp))
-	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/open", s.uiPage(s.handleUIAppOpen))
 	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/chip", s.uiPage(s.handleUIChip))
 	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/chart", s.uiPage(s.handleUIAppChart))
 	mux.HandleFunc("GET /ui/nodes/charts", s.uiPage(s.handleUINodeCharts))
