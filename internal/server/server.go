@@ -79,6 +79,8 @@ import (
 	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
 	previewrouters "github.com/sutantodadang/luncur/internal/preview/routers"
 	previewservices "github.com/sutantodadang/luncur/internal/preview/services"
+	redeployrouters "github.com/sutantodadang/luncur/internal/redeploy/routers"
+	redeployservices "github.com/sutantodadang/luncur/internal/redeploy/services"
 	rollbackrepositories "github.com/sutantodadang/luncur/internal/rollback/repositories"
 	rollbackrouters "github.com/sutantodadang/luncur/internal/rollback/routers"
 	rollbackservices "github.com/sutantodadang/luncur/internal/rollback/services"
@@ -170,6 +172,7 @@ type server struct {
 	notifications  notificationservices.Service
 	templates      templateservices.TemplateService
 	webhooks       webhookservices.Service
+	redeploys      redeployservices.Service
 	rollbacks      rollbackservices.Service
 	uptime         uptimeservices.Service
 	addonRestore   addonrestoreservices.Service
@@ -466,6 +469,7 @@ func newServer(d Deps) *server {
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
+		s.redeploys = s.newRedeployService(d.Store)
 		s.rollbacks = s.newRollbackService(d.Store)
 		s.uptime = s.newUptimeService(d.Store)
 		s.addonRestore = s.newAddonRestoreService(d.Store)
@@ -605,7 +609,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env", s.authed(s.handleSetEnv))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env/bulk", s.authed(s.handleBulkSetEnv))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/env/{key}", s.authed(s.handleUnsetEnv))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/redeploy", s.authed(s.handleRedeploy))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleSetOverride))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleDeleteOverride))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/raw", s.authed(s.handleRawManifest))
@@ -665,6 +668,7 @@ func (s *server) handler() http.Handler {
 		CSRF:       s.csrf,
 	})
 	gittokenrouters.RegisterRoutes(mux, s.gitTokenDependencies())
+	redeployrouters.RegisterRoutes(mux, s.redeployDependencies())
 	sshkeysrouters.RegisterRoutes(mux, sshkeysrouters.Dependencies{
 		Service:    s.sshkeys,
 		Authed:     s.authed,
