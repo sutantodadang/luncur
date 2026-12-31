@@ -1,0 +1,157 @@
+# Legacy to native migration (experimental)
+
+This is an additive, opt-in workflow for one supported Deployment at a time.
+It is not an in-place database conversion, a general-purpose Kubernetes
+migration tool, or a replacement for the existing installer. No commands here
+change the legacy Deployment, SQLite database, namespace, data or routing.
+Do not switch the default runtime or advertise seamless upgrade until the
+remaining feature gaps and production acceptance checks are closed.
+
+## Compatibility audit
+
+The source of truth for this migration is the actual legacy Deployment and
+its related Kubernetes resources, not the potentially outdated SQL model.
+The legacy configuration (including saved-but-unreleased env changes and
+deployment history) must also be inventoried with the legacy owner before
+cutover. The plan is intentionally conservative.
+
+| Legacy capability | Native support / migration handling |
+| --- | --- |
+| Web/worker Deployment and single TCP Service | Supported: digest pin, replicas, CPU/memory, standard probes, service port, bounded preStop sleep and standard soft topology spread. |
+| Environment / image pull secrets | Same-name target references must be independently provisioned; data and type are checked in memory. No values or hashes of values are printed or written. Inline env and optional/interleaved envFrom are blocked. |
+| CPU HPA | Standard CPU utilization only. Stage without HPA; reviewed bounds restored only by explicit activation. |
+| Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API exists; migration never changes traffic. Review hostname/port mapping, DNS dependencies, TLS, ingress and NetworkPolicy manually. |
+| Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
+| Persistent volume / addon data | Native PostgreSQL renderer exists; this workflow blocks pod volumes and Recreate. CSI backup/restore, PVC mounts and verified data transfer are separate requirements. |
+| Cron, ad-hoc Job, model/GPU and training | Not covered by this workflow; native Build Jobs are not general-purpose app Jobs. |
+| Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
+| Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; app-specific PDB/priority and project/environment mapping are not automatically migrated. |
+| Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion and promotion workflow are manual. |
+| Backup schedules, notifications, uptime, metrics, status pages, audit history, AI/MCP, templates and addons | Not yet feature-equivalent in native mode. Keep legacy available until alternatives or explicit migration paths exist. |
+
+## Prerequisites and boundaries
+
+* Use the **same cluster** with explicitly selected Kubernetes context. This
+  command is not a multi-cluster migration. Select one source Deployment
+  labelled as legacy Luncur managed and a separate, existing destination
+  namespace with restricted Pod Security and its native controller installed.
+* The caller needs read access to the two namespaces, source Deployment,
+  Services, HPAs, Pods, referenced Secrets/ConfigMaps in both namespaces and
+  destination native resources. Mutations require create/patch/delete access to
+  the destination Application only. Keep these migration privileges separate
+  from ordinary team access. No cluster-admin credential is manufactured.
+* Review and provision target configuration and registry credentials through
+  your authorized secret-management system. No Secret or ConfigMap is copied
+  automatically. Both sets must match, and identity/version changes invalidate
+  approval. Do not put Secret values in a plan file or console logs.
+* Verify the source image digest in the registry and among the running Pods.
+  If the source Deployment uses a tag, supply a verified digest for the same
+  image repository with `--image`. The tool checks shape and repository, not
+  actual digest provenance or image security.
+* Freeze conflicting changes during each step. A Kubernetes GET/POST across
+  distinct objects is not a transaction. Keep legacy intact and take independent
+  verified backups. In particular, preserve staged-but-unreleased settings and
+  database/volume data outside this tool.
+* A protected-release admission policy may reject direct images. Use the
+  established separate publisher/approver workflow for that tenant; this
+  migration must not bypass admission policies.
+
+## Plan and stage
+
+Use the updated native CRD and controller before staging. Review the returned
+JSON with your administrator, including blockers and warnings. Preserve the
+plan file privately for activation; it includes infrastructure identities and
+reference names, not values. A nonzero exit code for blockers is intentional.
+
+```sh
+luncur migrate native plan web --source-namespace=luncur-acme \
+  -n acme-native --context=prod > migration-plan.json
+
+# Review migration-plan.json and obtain its exact planID.
+PLAN_ID=$(jq -r .planID migration-plan.json)
+
+luncur migrate native apply web --source-namespace=luncur-acme \
+  -n acme-native --context=prod --plan-id="$PLAN_ID" --dry-run
+
+luncur migrate native apply web --source-namespace=luncur-acme \
+  -n acme-native --context=prod --plan-id="$PLAN_ID"
+
+luncur migrate native status web -n acme-native --context=prod
+```
+
+Use the same `--image` argument for plan and apply when pinning an image.
+`plan` is read-only; apply re-reads live state and refuses a changed or blocked
+fingerprint. Apply always performs actual server-side dry-run admission before
+creating the Application, and uses create-only semantics. The result is a
+private Service for web workloads and a zero-replica Deployment. No route,
+HPA, application Pod, PVC, Secret, or ConfigMap is created by the migration
+command. Native controller owns generated children; it never adopts unrelated
+objects. A custom admission webhook is trusted Kubernetes infrastructure; if it
+changes the proposed spec, the migration refuses to continue. Inspect any
+unexpected mutation immediately.
+
+## Activate and cut over
+
+Activation is deliberately **not** zero-downtime automated routing migration.
+It prevents duplicate legacy and native workers by requiring the legacy owner
+to disable any HPA, scale to zero, and wait for all old Pods to disappear.
+Freeze deploy/webhook/scale operations for the source. Recheck backups and
+prepare a traffic switch/rollback window separately. Do not delete the source.
+
+```sh
+# First, through legacy Luncur, disable autoscaling and stop the source.
+# Verify the intended source is stopped and the original data is intact.
+# Use the exact target UID returned by status.
+luncur migrate native activate web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID" --dry-run
+
+luncur migrate native activate web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID"
+```
+
+The activation checks the original plan fingerprint, unchanged configuration,
+source/target identities, matching supported workload settings, zero source
+replicas, absent source HPA and no remaining source Pods. It restores the
+reviewed replica count and HPA through a UID/resourceVersion-guarded patch,
+without public routing. Verify actual Ready/available replicas, image health,
+service dependencies, access policy, and source-to-target data integrity
+before separately switching Gateway/DNS/TLS. Cross-object checks are not
+transactional; external controllers or operators must not restart the source.
+Applications whose reviewed desired count was zero can remain staged; manually
+review and change desired state if activation is later needed.
+
+## Abandon staging or roll back production
+
+Before activation, undo an untouched staging Application using its explicit
+UID:
+
+```sh
+luncur migrate native rollback web -n acme-native --context=prod \
+  --uid="$TARGET_UID"
+```
+
+Rollback is create-only migration abandonment, not an automatic recovery from
+an active production cutover. It rejects edited, activated, renamed/recreated
+or mismatched objects. UID and resourceVersion preconditions guard against
+concurrent edits; foreground garbage collection may remove only owned native
+children. Target configuration and legacy objects remain. Do not use this
+command as data rollback.
+
+After activation, remove/switch traffic deliberately, quiesce the target
+(including its HPA), reconcile any writes and external state, then restore
+legacy traffic/workload through its owner. Test the recovery procedure
+before enabling production writes. Never restart both stateful consumers at
+once.
+
+## Release gates
+
+- [ ] Feature gaps in this audit resolved or explicitly supported by compatible
+  alternatives with an upgrade path.
+- [ ] Representative legacy workloads migrated in an isolated staging cluster,
+  including configuration drift, restricted image compatibility, routing, TLS,
+  data restore and rollback.
+- [ ] Native HA and node/zone failure, resource quotas/network isolation,
+  external retention and realistic multi-user/churn load tested on the target
+  topology.
+- [ ] Legacy installer/database remains supported through the transition;
+  native mode is not made default by this change.

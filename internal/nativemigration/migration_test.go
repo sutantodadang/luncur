@@ -1,0 +1,351 @@
+package nativemigration
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/sutantodadang/luncur/internal/native"
+	"github.com/sutantodadang/luncur/internal/render"
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
+)
+
+func fixture(t *testing.T) (Request, *appsv1.Deployment, *corev1.Service, *autoscalingv2.HorizontalPodAutoscaler, *corev1.Secret) {
+	t.Helper()
+	req := Request{SourceNamespace: "luncur-source", TargetNamespace: "native-target", Name: "web"}
+	in := render.Input{AppName: req.Name, Namespace: req.SourceNamespace, Image: "registry.example.com/web@sha256:" + strings.Repeat("a", 64), Host: "web.example.com", Port: 8080, Replicas: 2, CPUMilli: 100, MemoryMB: 128, HealthPath: "/health", PreStopSleep: 5, Spread: true, Security: "restricted", PriorityClass: render.PriorityClassApp, AutoMin: 2, AutoMax: 5, AutoCPU: 60}
+	result, err := render.Render(in, map[string]string{"TOKEN": "DO-NOT-LOG-SECRET"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, svc, hpa, secret := &appsv1.Deployment{}, &corev1.Service{}, &autoscalingv2.HorizontalPodAutoscaler{}, &corev1.Secret{}
+	for _, o := range result.Objects {
+		var obj any
+		switch o.Kind {
+		case "Deployment":
+			obj = d
+		case "Service":
+			obj = svc
+		case "HorizontalPodAutoscaler":
+			obj = hpa
+		case "Secret":
+			obj = secret
+		default:
+			continue
+		}
+		if err = json.Unmarshal(o.JSON, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.UID, d.Generation, d.ResourceVersion = "deployment-1", 1, "10"
+	d.Spec.Replicas = &in.Replicas
+	svc.UID, svc.ResourceVersion = "svc-1", "11"
+	hpa.UID, hpa.Generation, hpa.ResourceVersion = "hpa-1", 1, "12"
+	secret.UID, secret.ResourceVersion = "secret-1", "13"
+	secret.Data = map[string][]byte{"TOKEN": []byte("DO-NOT-LOG-SECRET")}
+	secret.StringData = nil
+	// Typical Kubernetes defaults, not all present in the raw legacy renderer.
+	d.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyAlways
+	d.Spec.Template.Spec.DNSPolicy = corev1.DNSClusterFirst
+	d.Spec.Template.Spec.SchedulerName = corev1.DefaultSchedulerName
+	links := true
+	d.Spec.Template.Spec.EnableServiceLinks = &links
+	d.Spec.Template.Spec.Containers[0].TerminationMessagePath = "/dev/termination-log"
+	d.Spec.Template.Spec.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageReadFile
+	return req, d, svc, hpa, secret
+}
+
+func TestMigrationTranslateLegacy(t *testing.T) {
+	req, d, svc, hpa, _ := fixture(t)
+	p := translate(req, d, svc, hpa)
+	if len(p.Blockers) != 0 {
+		t.Fatalf("blockers: %v", p.Blockers)
+	}
+	s := p.Desired
+	if s.Port != 8080 || s.ServicePort != 80 || s.HealthPath != "/health" || s.PreStopSleep != 5 || !s.Spread || s.Scaling == nil || s.Scaling.MaxReplicas != 5 || len(s.SecretRefs) != 1 || *s.Replicas != 2 {
+		t.Fatalf("translation: %+v", s)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*appsv1.Deployment)
+	}{
+		{"inline secret", func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "TOKEN", Value: "DO-NOT-LOG-SECRET"}}
+		}},
+		{"volume", func(d *appsv1.Deployment) { d.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "db"}} }},
+		{"sidecar", func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers = append(d.Spec.Template.Spec.Containers, corev1.Container{Name: "sidecar"})
+		}},
+		{"custom probe", func(d *appsv1.Deployment) { d.Spec.Template.Spec.Containers[0].ReadinessProbe.TimeoutSeconds = 17 }},
+		{"mutable tag", func(d *appsv1.Deployment) {
+			d.Spec.Template.Spec.Containers[0].Image = "registry.example.com/web:latest"
+		}},
+		{"privileged", func(d *appsv1.Deployment) {
+			v := true
+			d.Spec.Template.Spec.Containers[0].SecurityContext.Privileged = &v
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := d.DeepCopy()
+			tc.change(copy)
+			p := translate(req, copy, svc, hpa)
+			if len(p.Blockers) == 0 {
+				t.Fatal("unsupported config accepted")
+			}
+			raw, _ := json.Marshal(p)
+			if strings.Contains(string(raw), "DO-NOT-LOG-SECRET") {
+				t.Fatal("secret leaked")
+			}
+		})
+	}
+}
+
+func fakeService(t *testing.T) (Service, Request, *kubefake.Clientset, *fake.FakeDynamicClient) {
+	t.Helper()
+	req, d, svc, hpa, secret := fixture(t)
+	targetSecret := secret.DeepCopy()
+	targetSecret.Namespace, targetSecret.UID, targetSecret.ResourceVersion = req.TargetNamespace, "secret-2", "14"
+	kube := kubefake.NewSimpleClientset(d, svc, hpa, secret, targetSecret,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: req.SourceNamespace, UID: "ns-source"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: req.TargetNamespace, UID: "ns-target", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}})
+	dyn := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	// Fake doesn't emulate API-server UID/generation/defaulting. Supply
+	// persisted identity and assert dry-run is not sent to the tracker.
+	dyn.PrependReactor("create", "applications", func(action ktesting.Action) (bool, runtime.Object, error) {
+		a := action.(ktesting.CreateActionImpl)
+		obj := a.GetObject().(*unstructured.Unstructured)
+		obj.SetUID("native-app-uid")
+		obj.SetGeneration(1)
+		obj.SetResourceVersion("20")
+		if len(a.GetCreateOptions().DryRun) > 0 {
+			return true, obj, nil
+		}
+		return false, nil, nil
+	})
+	return Service{Kube: kube, Dynamic: dyn}, req, kube, dyn
+}
+
+func TestMigrationPlanApplyRollback(t *testing.T) {
+	s, req, kube, dyn := fakeService(t)
+	ctx := context.Background()
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) != 0 {
+		t.Fatalf("plan: %v %+v", err, p.Blockers)
+	}
+	raw, _ := json.Marshal(p)
+	if strings.Contains(string(raw), "DO-NOT-LOG-SECRET") {
+		t.Fatal("secret leaked")
+	}
+	for _, a := range kube.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" {
+			t.Fatalf("plan mutated source: %+v", a)
+		}
+	}
+	if _, err = s.Apply(ctx, req, strings.Repeat("b", 64), false); err == nil {
+		t.Fatal("stale review accepted")
+	}
+	if _, err = s.Apply(ctx, req, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	r := dyn.Resource(native.ApplicationGVR).Namespace(req.TargetNamespace)
+	if _, err = r.Get(ctx, req.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("dry-run persisted object")
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged || st.Replicas != 0 {
+		t.Fatalf("apply: %+v %v", st, err)
+	}
+	app, err := r.Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(app.Object, "spec", "scaling"); found {
+		t.Fatal("staged HPA would run pods")
+	}
+	if _, found, _ := unstructured.NestedFieldNoCopy(app.Object, "spec", "route"); found {
+		t.Fatal("staged route would change traffic")
+	}
+	if _, err = s.Apply(ctx, req, p.ID, false); err == nil {
+		t.Fatal("existing Application overwritten")
+	}
+	if err = s.Rollback(ctx, req.TargetNamespace, req.Name, "wrong"); err == nil {
+		t.Fatal("wrong UID accepted")
+	}
+	if err = s.Rollback(ctx, req.TargetNamespace, req.Name, st.UID); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, a := range dyn.Actions() {
+		if a.GetVerb() == "delete" {
+			d := a.(ktesting.DeleteAction).GetDeleteOptions()
+			if a.GetNamespace() != req.TargetNamespace || d.Preconditions == nil || *d.Preconditions.UID != types.UID(st.UID) || *d.Preconditions.ResourceVersion != "20" {
+				t.Fatalf("unsafe delete: %+v", a)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no rollback delete")
+	}
+	for _, a := range kube.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" {
+			t.Fatalf("source/config mutated: %+v", a)
+		}
+	}
+}
+
+func TestMigrationConfigurationDriftAndEditedRollback(t *testing.T) {
+	s, req, kube, dyn := fakeService(t)
+	ctx := context.Background()
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("plan: %v %+v", err, p.Blockers)
+	}
+	secretName := p.Desired.SecretRefs[0]
+	sec, err := kube.CoreV1().Secrets(req.TargetNamespace).Get(ctx, secretName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec.Data["TOKEN"] = []byte("NEW-SECRET")
+	sec.ResourceVersion = "15"
+	if _, err = kube.CoreV1().Secrets(req.TargetNamespace).Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := s.Plan(ctx, req)
+	if err != nil || len(p2.Blockers) == 0 || p2.ID == p.ID {
+		t.Fatalf("drift not detected: %v %+v", err, p2)
+	}
+	if _, err = s.Apply(ctx, req, p.ID, false); err == nil {
+		t.Fatal("changed credentials accepted")
+	}
+	sec.Data["TOKEN"] = []byte("DO-NOT-LOG-SECRET")
+	sec.ResourceVersion = "16"
+	if _, err = kube.CoreV1().Secrets(req.TargetNamespace).Update(ctx, sec, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("plan: %v %+v", err, p.Blockers)
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := dyn.Resource(native.ApplicationGVR).Namespace(req.TargetNamespace)
+	a, err := r.Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(a.Object, int64(1), "spec", "replicas")
+	a.SetGeneration(2)
+	if _, err = r.Update(ctx, a, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Rollback(ctx, req.TargetNamespace, req.Name, st.UID); err == nil {
+		t.Fatal("active Application deleted")
+	}
+}
+
+func TestMigrationActivationGuards(t *testing.T) {
+	s, req, kube, dyn := fakeService(t)
+	ctx := context.Background()
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("plan: %v %v", err, p.Blockers)
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true); err == nil {
+		t.Fatal("activation accepted live legacy workload")
+	}
+	dep, err := kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := int32(0)
+	dep.Spec.Replicas = &zero
+	dep.Generation++
+	if _, err = kube.AppsV1().Deployments(req.SourceNamespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = kube.AutoscalingV2().HorizontalPodAutoscalers(req.SourceNamespace).Delete(ctx, req.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "legacy-pod", Namespace: req.SourceNamespace, Labels: map[string]string{"app.kubernetes.io/name": req.Name}}}
+	if _, err = kube.CoreV1().Pods(req.SourceNamespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true); err == nil {
+		t.Fatal("activation accepted while legacy Pod exists")
+	}
+	if err = kube.CoreV1().Pods(req.SourceNamespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tampered := p
+	tampered.Desired.Image = "registry.example.com/evil@sha256:" + strings.Repeat("b", 64)
+	if _, err = s.Activate(ctx, tampered, st.UID, true); err == nil {
+		t.Fatal("tampered plan accepted")
+	}
+	// The fake patch tracker doesn't honor dry-run. Simulate an API server
+	// response without ever mutating the tracker on the first PATCH.
+	var preflight bool
+	dyn.PrependReactor("patch", "applications", func(action ktesting.Action) (bool, runtime.Object, error) {
+		a := action.(ktesting.PatchActionImpl)
+		if len(a.GetPatchOptions().DryRun) == 0 {
+			return false, nil, nil
+		}
+		preflight = true
+		live, e := dyn.Tracker().Get(native.ApplicationGVR, req.TargetNamespace, req.Name)
+		if e != nil {
+			return true, nil, e
+		}
+		obj := live.(*unstructured.Unstructured).DeepCopy()
+		var operations []struct {
+			Path  string
+			Value json.RawMessage
+		}
+		if e = json.Unmarshal(a.GetPatch(), &operations); e != nil {
+			return true, nil, e
+		}
+		for _, op := range operations {
+			if op.Path == "/spec" {
+				var spec map[string]any
+				if e = json.Unmarshal(op.Value, &spec); e != nil {
+					return true, nil, e
+				}
+				// Fake decoding via unstructured JSON normalizes ints like API server.
+				raw, _ := json.Marshal(map[string]any{"apiVersion": native.APIVersion, "kind": native.Kind, "spec": spec})
+				tmp := &unstructured.Unstructured{}
+				if e = tmp.UnmarshalJSON(raw); e != nil {
+					return true, nil, e
+				}
+				obj.Object["spec"] = tmp.Object["spec"]
+			}
+		}
+		an := obj.GetAnnotations()
+		an["luncur.dev/migration-staged"] = "false"
+		obj.SetAnnotations(an)
+		obj.SetGeneration(2)
+		return true, obj, nil
+	})
+	proposed, err := s.Activate(ctx, p, st.UID, true)
+	if err != nil || proposed.Replicas != 2 || proposed.Staged || !preflight {
+		t.Fatalf("preflight: %+v %v", proposed, err)
+	}
+	if after, err := s.Status(ctx, req.TargetNamespace, req.Name); err != nil || !after.Staged {
+		t.Fatalf("dry-run persisted: %+v %v", after, err)
+	}
+}

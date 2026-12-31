@@ -1,0 +1,198 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sutantodadang/luncur/internal/native"
+	"github.com/sutantodadang/luncur/internal/nativemigration"
+	"github.com/sutantodadang/luncur/internal/render"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+)
+
+func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Interface) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	kube, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := string(uuid.NewUUID())[:8]
+	req := nativemigration.Request{SourceNamespace: "migration-old-" + id, TargetNamespace: "migration-new-" + id, Name: "web"}
+	for _, ns := range []string{req.SourceNamespace, req.TargetNamespace} {
+		if _, err = kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 20*time.Second)
+			defer stop()
+			_ = kube.CoreV1().Namespaces().Delete(cleanup, ns, metav1.DeleteOptions{})
+		})
+	}
+	// Real legacy renderer; the synthetic registry cannot run an actual
+	// container. Scale the disposable legacy source to zero before dry-run
+	// activation to verify the cutover gate.
+	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: req.SourceNamespace, Image: "registry.invalid/web@sha256:" + strings.Repeat("a", 64), Host: "fixture.example.com", Port: 8080, Replicas: 1, CPUMilli: 100, MemoryMB: 128, HealthPath: "/health", PreStopSleep: 5, Security: "restricted"}, map[string]string{"TOKEN": "migration-secret-fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var source *appsv1.Deployment
+	var secretName string
+	for _, obj := range raw.Objects {
+		switch obj.Kind {
+		case "Deployment":
+			var d appsv1.Deployment
+			if err = json.Unmarshal(obj.JSON, &d); err != nil {
+				t.Fatal(err)
+			}
+			source, err = kube.AppsV1().Deployments(req.SourceNamespace).Create(ctx, &d, metav1.CreateOptions{})
+		case "Service":
+			var svc corev1.Service
+			if err = json.Unmarshal(obj.JSON, &svc); err != nil {
+				t.Fatal(err)
+			}
+			_, err = kube.CoreV1().Services(req.SourceNamespace).Create(ctx, &svc, metav1.CreateOptions{})
+		case "Secret":
+			var sec corev1.Secret
+			if err = json.Unmarshal(obj.JSON, &sec); err != nil {
+				t.Fatal(err)
+			}
+			secretName = sec.Name
+			if _, err = kube.CoreV1().Secrets(req.SourceNamespace).Create(ctx, &sec, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			sec.Namespace = req.TargetNamespace
+			_, err = kube.CoreV1().Secrets(req.TargetNamespace).Create(ctx, &sec, metav1.CreateOptions{})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := nativemigration.Service{Kube: kube, Dynamic: client}
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("real legacy plan: %v %+v", err, p.Blockers)
+	}
+	if p.Desired.ServicePort != 80 || p.Desired.HealthPath != "/health" {
+		t.Fatalf("legacy fields lost: %+v", p.Desired)
+	}
+	if _, err = s.Apply(ctx, req, p.ID, true); err != nil {
+		t.Fatal("dry-run:", err)
+	}
+	apps := client.Resource(native.ApplicationGVR).Namespace(req.TargetNamespace)
+	if _, err = apps.Get(ctx, req.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("dry-run persisted Application")
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged {
+		t.Fatalf("stage: %+v %v", st, err)
+	}
+	controller, err := native.New(client, req.TargetNamespace, false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- controller.Run(runCtx) }()
+	defer func() {
+		stop()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("migration controller did not stop")
+		}
+	}()
+	deps := kube.AppsV1().Deployments(req.TargetNamespace)
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		d, e := deps.Get(ctx, "native-"+req.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return false, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Spec.Template.Spec.Containers[0].ReadinessProbe == nil || d.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet == nil || d.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Path != "/health" {
+			t.Fatal("unsafe or lossy native stage")
+		}
+		targetSvc, e := kube.CoreV1().Services(req.TargetNamespace).Get(ctx, "native-"+req.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return false, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		return targetSvc.Spec.Ports[0].Port == 80, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Verify the source Deployment was not recreated or scaled.
+	after, err := kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil || after.UID != source.UID || after.Generation != source.Generation || *after.Spec.Replicas != 1 {
+		t.Fatalf("source changed: %v", err)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true); err == nil {
+		t.Fatal("activation accepted while legacy source still desired replicas")
+	}
+	scale, err := kube.AppsV1().Deployments(req.SourceNamespace).GetScale(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale.Spec.Replicas = 0
+	if _, err = kube.AppsV1().Deployments(req.SourceNamespace).UpdateScale(ctx, req.Name, scale, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		pods, e := kube.CoreV1().Pods(req.SourceNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name})
+		if e != nil {
+			return false, e
+		}
+		return len(pods.Items) == 0, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proposed, err := s.Activate(ctx, p, st.UID, true)
+	if err != nil || proposed.Replicas != 1 || proposed.Staged {
+		t.Fatalf("activation admission dry-run: %+v %v", proposed, err)
+	}
+	unchanged, err := s.Status(ctx, req.TargetNamespace, req.Name)
+	if err != nil || !unchanged.Staged || unchanged.Replicas != 0 {
+		t.Fatalf("activation dry-run changed target: %+v %v", unchanged, err)
+	}
+	// Status reconciliation can modify resourceVersion; read live status before
+	// using the UID- and resourceVersion-guarded abandonment command.
+	if err = s.Rollback(ctx, req.TargetNamespace, req.Name, st.UID); err != nil {
+		t.Fatal(err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		_, e := apps.Get(ctx, req.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return true, nil
+		}
+		return false, e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = kube.CoreV1().Secrets(req.TargetNamespace).Get(ctx, secretName, metav1.GetOptions{}); err != nil {
+		t.Fatal("target config was deleted:", err)
+	}
+	if _, err = kube.CoreV1().Secrets(req.SourceNamespace).Get(ctx, secretName, metav1.GetOptions{}); err != nil {
+		t.Fatal("source config was deleted:", err)
+	}
+}

@@ -47,6 +47,7 @@ nav:
       - Cost & right-sizing: guides/insights.md
   - Native runtime (experimental):
       - Operator: architecture/native-operator.md
+      - Legacy migration: architecture/native-migration.md
       - Build pipeline: architecture/native-build.md
       - Protected release gate: architecture/native-release-policy.md
       - PostgreSQL add-on: architecture/native-postgres.md

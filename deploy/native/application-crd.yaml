@@ -62,6 +62,21 @@ spec:
                   type: integer
                   minimum: 1
                   maximum: 65535
+                servicePort:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                healthPath:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  pattern: '^/[^\s]*$'
+                preStopSleepSeconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 25
+                spread:
+                  type: boolean
                 replicas:
                   type: integer
                   default: 1
@@ -116,8 +131,8 @@ spec:
               x-kubernetes-validations:
                 - rule: has(self.image) != has(self.releaseRef)
                   message: exactly one of image or releaseRef is required
-                - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route)"
-                  message: web applications require a port; workers cannot have a port or route
+                - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route) && !has(self.servicePort) && !has(self.healthPath) && !has(self.preStopSleepSeconds)"
+                  message: web applications require a port; workers cannot have web-only fields
             status:
               type: object
               properties:

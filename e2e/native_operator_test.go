@@ -81,6 +81,7 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("tenant-policy", func(t *testing.T) { exerciseNativeTenant(t, cfg) })
+	t.Run("legacy-migration", func(t *testing.T) { exerciseNativeMigration(t, cfg, client) })
 	start := func() func() {
 		t.Helper()
 		c, e := native.New(client, ns, false, 2)
