@@ -87,6 +87,7 @@ import (
 	sshkeysrepositories "github.com/sutantodadang/luncur/internal/sshkeys/repositories"
 	sshkeysrouters "github.com/sutantodadang/luncur/internal/sshkeys/routers"
 	sshkeysservices "github.com/sutantodadang/luncur/internal/sshkeys/services"
+	staticuiservices "github.com/sutantodadang/luncur/internal/staticui/services"
 	statuspagesrepositories "github.com/sutantodadang/luncur/internal/statuspages/repositories"
 	statuspagesrouters "github.com/sutantodadang/luncur/internal/statuspages/routers"
 	statuspagesservices "github.com/sutantodadang/luncur/internal/statuspages/services"
@@ -173,6 +174,7 @@ type server struct {
 	preview        previewservices.Service
 	forward        forwardservices.Service
 	mlflowProxy    mlflowproxyservices.Service
+	staticUI       staticuiservices.Service
 	gpuQuota       gpuquotaservices.Service
 	domains        domainservices.Service
 	netpolicy      netpolservices.Service
@@ -480,6 +482,7 @@ func newServer(d Deps) *server {
 	s.fwdProxyTargetFn = fwdProxyTarget
 	s.forward = s.newForwardService(d.Store)
 	s.mlflowProxy = s.newMLflowProxyService(d.Store)
+	s.staticUI = defaultUIStatic
 
 	if d.DataDir != "" {
 		src, err := build.NewSource(d.DataDir)
