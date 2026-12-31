@@ -12,12 +12,14 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/dynamic/fake"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
@@ -576,5 +578,68 @@ func TestMigrationReleaseSelection(t *testing.T) {
 	}
 	if _, err := r.Get(ctx, req.ReleaseName, metav1.GetOptions{}); err != nil {
 		t.Fatal("rollback affected independently published Release")
+	}
+}
+
+func TestMigrationGPUContract(t *testing.T) {
+	req, d, svc, hpa, _ := fixture(t)
+	pod := &d.Spec.Template.Spec
+	rc := native.GPURuntimeClass
+	pod.RuntimeClassName = &rc
+	pod.NodeSelector = map[string]string{native.GPUNodeLabel: "true"}
+	container := &pod.Containers[0]
+	container.Resources.Requests[corev1.ResourceName(native.GPUResource)] = resource.MustParse("2")
+	if container.Resources.Limits == nil {
+		container.Resources.Limits = corev1.ResourceList{}
+	}
+	container.Resources.Limits[corev1.ResourceName(native.GPUResource)] = resource.MustParse("2")
+	p := translate(req, d, svc, hpa)
+	if len(p.Blockers) != 0 || p.Desired.GPUCount != 2 {
+		t.Fatalf("legacy GPU translation: %+v", p.Blockers)
+	}
+	if _, ok := p.Desired.Resources.Requests[native.GPUResource]; ok {
+		t.Fatal("GPU requests must be rendered from reviewed gpuCount")
+	}
+	for _, mutate := range []func(*corev1.PodSpec){
+		func(ps *corev1.PodSpec) { ps.NodeSelector["other"] = "node" },
+		func(ps *corev1.PodSpec) {
+			ps.Containers[0].Resources.Limits[corev1.ResourceName(native.GPUResource)] = resource.MustParse("3")
+		},
+		func(ps *corev1.PodSpec) {
+			ps.Containers[0].Resources.Requests[corev1.ResourceName(native.GPUResource)] = resource.MustParse("500m")
+		},
+	} {
+		copy := d.DeepCopy()
+		mutate(&copy.Spec.Template.Spec)
+		if p = translate(req, copy, svc, hpa); len(p.Blockers) == 0 {
+			t.Fatal("unsafe GPU contract accepted")
+		}
+	}
+}
+
+func TestMigrationBlocksCustomDisruptionBudget(t *testing.T) {
+	s, req, kube, _ := fakeService(t)
+	ctx := context.Background()
+	max := intstr.FromInt32(1)
+	budget := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: req.SourceNamespace, UID: "pdb-1", Generation: 1},
+		Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &max,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": req.Name}}},
+	}
+	if _, err := kube.PolicyV1().PodDisruptionBudgets(req.SourceNamespace).Create(ctx, budget, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) != 0 || p.SourcePDBVersion != "pdb-1:1" {
+		t.Fatalf("standard PDB plan: %v %v", p.Blockers, err)
+	}
+	budget.Name, budget.UID = "overlapping", "pdb-2"
+	budget.Spec.Selector = &metav1.LabelSelector{}
+	if _, err := kube.PolicyV1().PodDisruptionBudgets(req.SourceNamespace).Create(ctx, budget, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) == 0 {
+		t.Fatal("overlapping source disruption budget not blocked")
 	}
 }

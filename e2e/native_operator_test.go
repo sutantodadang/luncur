@@ -168,6 +168,21 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 	}
 	stop = start()
 	awaitReady(2)
+	budgets := client.Resource(schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}).Namespace(ns)
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		b, e := budgets.Get(ctx, "native-web", metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return false, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		max, _, _ := unstructured.NestedInt64(b.Object, "spec", "maxUnavailable")
+		owner := metav1.GetControllerOf(b)
+		return max == 1 && owner != nil && owner.UID == app.GetUID(), nil
+	}); err != nil {
+		t.Fatal("owned PDB was not created", err)
+	}
 	dashboard.await(t, "applications", "web", "Ready", 2)
 	dashboard.await(t, "deployments", "native-web", "Ready", 2)
 	dep, err := deployments.Get(ctx, "native-web", metav1.GetOptions{})

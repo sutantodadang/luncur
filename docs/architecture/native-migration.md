@@ -23,9 +23,9 @@ cutover. The plan is intentionally conservative.
 | Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API exists; migration never changes traffic. Review hostname/port mapping, DNS dependencies, TLS, ingress and NetworkPolicy manually. |
 | Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
 | Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Actual data copy, CSI backup/restore and addon-specific data remain external. |
-| Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; ad-hoc Jobs, model/GPU and training remain unsupported, and Build Jobs are not general-purpose app Jobs. |
+| Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; standard NVIDIA GPU requests and legacy placement are supported; ad-hoc Jobs, model-specific command/env, and distributed training remain unsupported, and Build Jobs are not general-purpose app Jobs. |
 | Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
-| Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; app-specific PDB/priority and project/environment mapping are not automatically migrated. |
+| Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; standard app PDB is automatically recreated for replica floors of at least two; custom or overlapping PDBs block migration. Priority and project/environment mapping remain manual. |
 | Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion is manual. Protected tenants can stage using an independently published matching Release. |
 | Backup schedules, notifications, uptime, metrics, status pages, audit history, AI/MCP, templates and addons | Not yet feature-equivalent in native mode. Keep legacy available until alternatives or explicit migration paths exist. |
 
@@ -36,7 +36,7 @@ cutover. The plan is intentionally conservative.
   labelled as legacy Luncur managed and a separate, existing destination
   namespace with restricted Pod Security and its native controller installed.
 * The caller needs read access to the two namespaces, source Deployment,
-  Services, HPAs, Pods, referenced Secrets/ConfigMaps in both namespaces and
+  Services, HPAs, PodDisruptionBudgets, Pods, referenced Secrets/ConfigMaps in both namespaces and
   destination native resources, including Release read access when using
   `--release`. Mutations require create/patch/delete access to
   the destination Application only. Keep these migration privileges separate
@@ -109,8 +109,7 @@ staged with `cron.suspended: true`, not a Deployment. No Job runs during
 staging. Schedule, image, supported resources, environment references and
 time zone are preserved; the native CronJob uses Forbid concurrency, a bounded
 missed-run deadline (60 seconds if the legacy value was absent), bounded
-history and two retries. Custom JobTemplate settings, GPU and volumes are
-blocked. Prior Job history is never copied.
+history and two retries. Custom JobTemplate settings and volumes are blocked. Standard NVIDIA GPU shape is supported when the runtime and quota are independently provisioned. Prior Job history is never copied.
 
 Before activation, suspend the source through its legacy owner and wait for
 all legacy scheduled/manual Jobs and non-terminal Pods to finish. Activation

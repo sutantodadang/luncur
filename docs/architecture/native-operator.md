@@ -215,6 +215,26 @@ separate operator namespaces, quota, API-server limits and monitoring.
   Observe p95/p99, process memory, API throttling, queue depth and errors.
   Results from local/Kind regressions are not a production capacity promise.
 
+### Application disruption and GPU compatibility
+
+Multi-replica web/worker Applications automatically receive a UID-scoped
+PodDisruptionBudget with `maxUnavailable: 1`. The HPA minimum, if configured,
+determines the replica floor. The operator removes its owned budget before
+reducing the floor below two; it never adopts or deletes unrelated budgets.
+Upgrade the native operator Role (policy/v1 PodDisruptionBudget access)
+before running a binary with this feature, including generated tenant Roles.
+PDBs protect voluntary eviction, not node or zone failure.
+
+Set `spec.gpuCount` (1–64) to declare NVIDIA GPU requests and equal limits.
+The operator selects the legacy `nvidia` RuntimeClass and
+`luncur.dev/gpu=true` node label. The tenant generator defaults
+`requests.nvidia.com/gpu` to zero; an administrator may explicitly
+grant capacity via `native-tenant render --gpu-quota=N`.
+Install and validate the NVIDIA runtime, device plugin, labels and
+appropriate GPU image separately. No GPU hardware provisioning or
+multi-node training is implied. CI can validate rendered workloads and
+quotas without proving GPU execution on real hardware.
+
 ### Migrate deliberately
 
 The opt-in [legacy migration workflow](native-migration.md) plans and stages

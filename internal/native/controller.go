@@ -104,7 +104,7 @@ func (c *Controller) Run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	gvrs := []schema.GroupVersionResource{deploymentGVR, serviceGVR, hpaGVR, cronGVR}
+	gvrs := []schema.GroupVersionResource{deploymentGVR, serviceGVR, hpaGVR, cronGVR, pdbGVR}
 	if c.routes {
 		gvrs = append(gvrs, routeGVR)
 	}
@@ -277,6 +277,13 @@ func (c *Controller) reconcileChildren(ctx context.Context, app *unstructured.Un
 		}
 		return state{phase: "Ready", reason: "ScheduleConfigured", message: "Kubernetes CronJob schedule configured; inspect Job status for execution results"}, nil
 	}
+	// Remove disruption protection before reducing the replica floor to one
+	// or zero. Never delete an unrelated budget; ownership is UID-scoped.
+	if !disruptionBudgetRequired(s) {
+		if err := c.remove(ctx, pdbGVR, app); err != nil {
+			return state{}, err
+		}
+	}
 	// Stop the old autoscaler before resuming manual replica ownership.
 	if s.Scaling == nil {
 		if err := c.remove(ctx, hpaGVR, app); err != nil {
@@ -289,6 +296,11 @@ func (c *Controller) reconcileChildren(ctx context.Context, app *unstructured.Un
 	}
 	if s.Scaling != nil {
 		if _, err = c.apply(ctx, hpaGVR, app, renderHPA(app, s)); err != nil {
+			return state{}, err
+		}
+	}
+	if disruptionBudgetRequired(s) {
+		if _, err = c.apply(ctx, pdbGVR, app, renderPDB(app)); err != nil {
 			return state{}, err
 		}
 	}

@@ -64,6 +64,7 @@ type Plan struct {
 	TargetNamespaceUID   string        `json:"targetNamespaceUID"`
 	SourceGeneration     int64         `json:"sourceGeneration"`
 	SourceServiceVersion string        `json:"sourceServiceVersion,omitempty"`
+	SourcePDBVersion     string        `json:"sourcePDBVersion,omitempty"`
 	SourceHPAVersion     string        `json:"sourceHPAVersion,omitempty"`
 	SourceImage          string        `json:"sourceImage"`
 	Desired              native.Spec   `json:"desiredAfterManualCutover"`
@@ -223,6 +224,7 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 			}
 		}
 	}
+	translateGPU(&p, ps, c)
 	p.Desired.Resources.Requests = quantities(c.Resources.Requests, &p)
 	p.Desired.Resources.Limits = quantities(c.Resources.Limits, &p)
 	if len(c.Resources.Claims) != 0 {
@@ -379,6 +381,29 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 	return p
 }
 
+// The legacy NVIDIA shape is deliberately narrow: match equal integer
+// request/limit and its exact runtime class and node selector. Reject any
+// custom accelerator or scheduling contract rather than dropping it.
+func translateGPU(p *Plan, ps *corev1.PodSpec, c *corev1.Container) {
+	req, rq := c.Resources.Requests[corev1.ResourceName(native.GPUResource)]
+	lim, lq := c.Resources.Limits[corev1.ResourceName(native.GPUResource)]
+	if !rq && !lq {
+		return
+	}
+	count, exact := req.AsInt64()
+	if !rq || !lq || !exact || count < 1 || count > native.MaxGPUCount || req.Cmp(lim) != 0 ||
+		ps.RuntimeClassName == nil || *ps.RuntimeClassName != native.GPURuntimeClass ||
+		!reflect.DeepEqual(ps.NodeSelector, map[string]string{native.GPUNodeLabel: "true"}) {
+		p.block("custom GPU resource, runtime or placement requires manual migration")
+		return
+	}
+	p.Desired.GPUCount = int32(count)
+	delete(c.Resources.Requests, corev1.ResourceName(native.GPUResource))
+	delete(c.Resources.Limits, corev1.ResourceName(native.GPUResource))
+	ps.RuntimeClassName, ps.NodeSelector = nil, nil
+	p.warn("GPU workload requires the independently provisioned NVIDIA runtime, device plugin, compatible image and target namespace GPU quota.")
+}
+
 func quantities(list corev1.ResourceList, p *Plan) map[string]string {
 	if len(list) == 0 {
 		return nil
@@ -386,7 +411,7 @@ func quantities(list corev1.ResourceList, p *Plan) map[string]string {
 	out := map[string]string{}
 	for name, q := range list {
 		if (name != corev1.ResourceCPU && name != corev1.ResourceMemory) || q.Sign() <= 0 {
-			p.block("unsupported resource quantity (e.g. GPU or ephemeral storage)")
+			p.block("unsupported resource quantity (e.g. custom accelerator or ephemeral storage)")
 			continue
 		}
 		out[string(name)] = q.String()
