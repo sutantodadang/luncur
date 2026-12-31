@@ -1,4 +1,4 @@
-package cli
+package env
 
 import (
 	"fmt"
@@ -10,7 +10,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func envCmd() *cobra.Command {
+// NewCommand builds the `luncur env` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "env",
 		Short: "Manage app environment variables",
@@ -27,11 +28,7 @@ func envCmd() *cobra.Command {
 				return fmt.Errorf("invalid KEY=VALUE pair: %q", args[1])
 			}
 			key, value := parts[0], parts[1]
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			if err := c.EnvSet(setProject, args[0], key, value); err != nil {
+			if err := svc.Set(setProject, args[0], key, value); err != nil {
 				return err
 			}
 			cmd.Printf("set %s on %s\n", key, args[0])
@@ -47,11 +44,7 @@ func envCmd() *cobra.Command {
 		Short: "Unset an environment variable",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			if err := c.EnvUnset(unsetProject, args[0], args[1]); err != nil {
+			if err := svc.Unset(unsetProject, args[0], args[1]); err != nil {
 				return err
 			}
 			cmd.Printf("unset %s on %s\n", args[1], args[0])
@@ -67,11 +60,7 @@ func envCmd() *cobra.Command {
 		Short: "List environment variables",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			env, err := c.EnvList(listProject, args[0])
+			env, err := svc.List(listProject, args[0])
 			if err != nil {
 				return err
 			}
@@ -105,11 +94,7 @@ func envCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			n, err := c.EnvPush(pushProject, args[0], string(raw))
+			n, err := svc.Push(pushProject, args[0], string(raw))
 			if err != nil {
 				return err
 			}
