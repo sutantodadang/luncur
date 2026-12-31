@@ -45,20 +45,37 @@ type hub struct {
 	clients map[*subscriber]bool
 	limit   int
 	closed  bool
+	m       *dashboardMetrics
 }
 
 func newHub(sources []source, limit int) *hub {
-	h := &hub{rows: make(map[string]row), sources: make(map[string]*sourceState), clients: make(map[*subscriber]bool), limit: limit}
+	return newHubWithMetrics(sources, limit, nil)
+}
+
+func newHubWithMetrics(sources []source, limit int, m *dashboardMetrics) *hub {
+	h := &hub{rows: make(map[string]row), sources: make(map[string]*sourceState), clients: make(map[*subscriber]bool), limit: limit, m: m}
 	for _, s := range sources {
 		s.State = "Syncing"
 		h.sources[s.Kind] = &sourceState{value: s}
+		if m != nil {
+			m.sourceSynced.With(s.Kind).Set(0)
+			m.sourceConnected.With(s.Kind).Set(0)
+			m.sourceFailed.With(s.Kind).Set(0)
+		}
 	}
 	return h
 }
 
 func (h *hub) subscribe() (snapshot, *subscriber, bool) {
 	h.mu.Lock()
-	if h.closed || len(h.clients) >= h.limit {
+	if h.closed {
+		h.mu.Unlock()
+		return snapshot{}, nil, false
+	}
+	if len(h.clients) >= h.limit {
+		if h.m != nil {
+			h.m.sseRejected.Inc()
+		}
 		h.mu.Unlock()
 		return snapshot{}, nil, false
 	}
@@ -71,6 +88,9 @@ func (h *hub) subscribe() (snapshot, *subscriber, bool) {
 	}
 	sub := &subscriber{events: make(chan event, clientBuffer), done: make(chan struct{})}
 	h.clients[sub] = true
+	if h.m != nil {
+		h.m.sseActive.Add(1)
+	}
 	h.mu.Unlock()
 	// Changes after the atomic snapshot are queued while sorting/encoding it.
 	sort.Slice(s.Rows, func(i, j int) bool { return s.Rows[i].Key < s.Rows[j].Key })
@@ -83,6 +103,9 @@ func (h *hub) unsubscribe(sub *subscriber) {
 	if active, ok := h.clients[sub]; ok {
 		if active {
 			close(sub.done)
+			if h.m != nil {
+				h.m.sseActive.Add(-1)
+			}
 		}
 		delete(h.clients, sub)
 	}
@@ -94,6 +117,9 @@ func (h *hub) close() {
 	for sub, active := range h.clients {
 		if active {
 			close(sub.done)
+			if h.m != nil {
+				h.m.sseActive.Add(-1)
+			}
 			h.clients[sub] = false
 		}
 	}
@@ -118,6 +144,11 @@ func (h *hub) broadcast(name string, value any) {
 		default:
 			h.clients[sub] = false
 			close(sub.done)
+			if h.m != nil {
+				h.m.sseActive.Add(-1)
+				h.m.sseSlow.Inc()
+				h.m.sseDropped.Inc()
+			}
 		}
 	}
 }
@@ -169,10 +200,22 @@ func (h *hub) updateSource(kind string, synced, connected, failed *bool) {
 	case s.synced:
 		state = "Reconnecting"
 	}
+	if h.m != nil {
+		h.m.sourceSynced.With(kind).Set(boolGauge(s.synced))
+		h.m.sourceConnected.With(kind).Set(boolGauge(s.connected))
+		h.m.sourceFailed.With(kind).Set(boolGauge(s.failed))
+	}
 	if s.value.State != state {
 		s.value.State = state
 		h.broadcast("source", s.value)
 	}
+}
+
+func boolGauge(v bool) float64 {
+	if v {
+		return 1
+	}
+	return 0
 }
 func (h *hub) ready() bool {
 	h.mu.Lock()

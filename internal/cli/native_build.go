@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/sutantodadang/luncur/internal/metrics"
 	"github.com/sutantodadang/luncur/internal/nativebuild"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
@@ -19,7 +21,7 @@ import (
 
 func buildOperatorCmd() *cobra.Command {
 	var config nativebuild.Config
-	var kubeconfig, leaseNamespace, leaseName string
+	var kubeconfig, leaseNamespace, leaseName, metricsAddr string
 	cmd := &cobra.Command{Use: "build-operator", Short: "Run the optional Kubernetes-native Build controller", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := config.Validate(); err != nil {
 			return err
@@ -39,6 +41,8 @@ func buildOperatorCmd() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("kube config: %w", err)
 		}
+		reg := metrics.NewRegistry()
+		metrics.InstrumentRestConfig(cfg, reg)
 		client, err := dynamic.NewForConfig(cfg)
 		if err != nil {
 			return err
@@ -47,11 +51,18 @@ func buildOperatorCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ctrl, err := nativebuild.New(client, config)
+		ctrl, err := nativebuild.NewWithMetrics(client, config, reg)
 		if err != nil {
 			return err
 		}
-		return runNativeLeader(ctx, leases, leaseNamespace, leaseName, ctrl.Run)
+		if metricsAddr != "" {
+			go func() {
+				if err := metrics.Serve(ctx, metricsAddr, ctrl.Metrics()); err != nil && ctx.Err() == nil {
+					log.Printf("build operator metrics listener: %v", err)
+				}
+			}()
+		}
+		return runNativeLeader(ctx, leases, leaseNamespace, leaseName, ctrl.Run, reg)
 	}}
 	flags := cmd.Flags()
 	flags.StringVar(&config.Namespace, "namespace", "", "Build namespace (required)")
@@ -64,6 +75,7 @@ func buildOperatorCmd() *cobra.Command {
 	flags.StringVar(&leaseNamespace, "lease-namespace", "luncur-native-system", "Coordination Lease namespace")
 	flags.StringVar(&leaseName, "lease-name", "luncur-native-build", "Unique coordination Lease name")
 	flags.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig path; default in-cluster")
+	flags.StringVar(&metricsAddr, "metrics-address", "", "Optional Prometheus metrics listen address (empty disables)")
 	flags.IntVar(&config.Workers, "workers", 2, "Maximum concurrent reconciliations, not builds")
 	return cmd
 }

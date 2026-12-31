@@ -115,7 +115,7 @@ func (d *Dashboard) handler(origin *url.URL, access *teamAccess, mutationAPI *mu
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -140,6 +140,10 @@ func (d *Dashboard) handler(origin *url.URL, access *teamAccess, mutationAPI *mu
 		}
 		mux.ServeHTTP(w, r)
 	})
+	if d.m != nil {
+		return d.m.wrapHTTP(base)
+	}
+	return base
 }
 func loopbackHost(host string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -199,6 +203,14 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 		return
 	}
 	defer d.hub.unsubscribe(sub)
+	streamStart := time.Now()
+	if d.m != nil {
+		d.m.sseConnections.Inc()
+		if r.URL.Query().Get("reconnect") == "1" {
+			d.m.sseReconnects.Inc()
+		}
+		defer func() { d.m.sseDuration.Observe(time.Since(streamStart).Seconds()) }()
+	}
 	snap, err := encodeSnapshot(initial)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", http.StatusInternalServerError)
@@ -228,9 +240,15 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 	}
 	send := func(e event) error { return write("event: " + e.name + "\ndata: " + string(e.data) + "\n\n") }
 	if err = write("retry: 2000\n\n"); err != nil {
+		if d.m != nil {
+			d.m.sseSendErrors.Inc()
+		}
 		return
 	}
 	if err = send(snap); err != nil {
+		if d.m != nil {
+			d.m.sseSendErrors.Inc()
+		}
 		return
 	}
 	ticker := time.NewTicker(heartbeat)
@@ -282,13 +300,22 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 				return
 			}
 			if err = send(e); err != nil {
+				if d.m != nil {
+					d.m.sseSendErrors.Inc()
+				}
 				return
+			}
+			if d.m != nil {
+				d.m.sseEvents.Inc()
 			}
 		case <-ticker.C:
 			if !renew() {
 				return
 			}
 			if err = write("event: heartbeat\ndata: {}\n\n"); err != nil {
+				if d.m != nil {
+					d.m.sseSendErrors.Inc()
+				}
 				return
 			}
 		}

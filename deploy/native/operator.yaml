@@ -105,6 +105,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: luncur-native
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
     spec:
       serviceAccountName: luncur-native
       terminationGracePeriodSeconds: 45
@@ -127,7 +131,10 @@ spec:
           # Use a build containing the operator command; no released image is assumed.
           image: luncur-native:dev
           imagePullPolicy: IfNotPresent
-          args: [operator, --namespace, luncur-apps, --lease-namespace, luncur-native-system]
+          args: [operator, --namespace, luncur-apps, --lease-namespace, luncur-native-system, --metrics-address=:9090]
+          ports:
+            - name: metrics
+              containerPort: 9090
           resources:
             requests: {cpu: 50m, memory: 64Mi}
           securityContext:

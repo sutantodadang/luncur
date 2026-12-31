@@ -3,12 +3,14 @@ package cli
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/sutantodadang/luncur/internal/metrics"
 	"github.com/sutantodadang/luncur/internal/native"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
@@ -25,7 +27,7 @@ import (
 // It is an opt-in runtime for the declarative APIs, installed separately so
 // existing Luncur installations are never silently migrated.
 func operatorCmd() *cobra.Command {
-	var namespace, kubeconfig, leaseNamespace, leaseName string
+	var namespace, kubeconfig, leaseNamespace, leaseName, metricsAddr string
 	var workers int
 	var gateway bool
 	cmd := &cobra.Command{Use: "operator", Short: "Run the experimental Kubernetes-native application controller (no Luncur database)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -47,6 +49,8 @@ func operatorCmd() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("kube config: %w", err)
 		}
+		reg := metrics.NewRegistry()
+		metrics.InstrumentRestConfig(cfg, reg)
 		dyn, err := dynamic.NewForConfig(cfg)
 		if err != nil {
 			return err
@@ -55,23 +59,31 @@ func operatorCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		ctrl, err := native.New(dyn, namespace, gateway, workers)
+		ctrl, err := native.NewWithMetrics(dyn, namespace, gateway, workers, reg)
 		if err != nil {
 			return err
 		}
-		return runNativeLeader(ctx, leases, leaseNamespace, leaseName, ctrl.Run)
+		if metricsAddr != "" {
+			go func() {
+				if err := metrics.Serve(ctx, metricsAddr, ctrl.Metrics()); err != nil && ctx.Err() == nil {
+					log.Printf("operator metrics listener: %v", err)
+				}
+			}()
+		}
+		return runNativeLeader(ctx, leases, leaseNamespace, leaseName, ctrl.Run, reg)
 	}}
 	cmd.Flags().StringVar(&namespace, "namespace", "", "Application namespace to reconcile (required; never all namespaces)")
 	cmd.Flags().StringVar(&leaseNamespace, "lease-namespace", "luncur-native-system", "Namespace of the coordination Lease")
 	cmd.Flags().StringVar(&leaseName, "lease-name", "luncur-native", "Lease name (unique per watched namespace)")
 	cmd.Flags().StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig path; default in-cluster authentication")
+	cmd.Flags().StringVar(&metricsAddr, "metrics-address", "", "Optional Prometheus metrics listen address (empty disables)")
 	cmd.Flags().IntVar(&workers, "workers", 2, "Maximum parallel application reconciliations")
 	cmd.Flags().BoolVar(&gateway, "gateway", false, "Manage HTTPRoutes (requires Gateway API CRDs and RBAC)")
 	return cmd
 }
 
 // runNativeLeader shares the same failover and shutdown contract across native controllers.
-func runNativeLeader(ctx context.Context, leases coordination.CoordinationV1Interface, leaseNamespace, leaseName string, run func(context.Context) error) error {
+func runNativeLeader(ctx context.Context, leases coordination.CoordinationV1Interface, leaseNamespace, leaseName string, run func(context.Context) error, reg *metrics.Registry) error {
 	// Unique identity on process restart, even if the pod/hostname is reused.
 	host, err := os.Hostname()
 	if err != nil {
@@ -84,9 +96,25 @@ func runNativeLeader(ctx context.Context, leases coordination.CoordinationV1Inte
 	defer cancelElection()
 	result := make(chan error, 1)
 	started := make(chan struct{})
+	var leader *metrics.Gauge
+	if reg != nil {
+		leader = reg.Gauge("luncur_leader_election_is_leader", "Whether this replica currently holds the controller Lease (1 yes, 0 no).")
+		leader.Set(0)
+	}
 	elector, err := leaderelection.NewLeaderElector(leaderelection.LeaderElectionConfig{Lock: lock, LeaseDuration: 15 * time.Second, RenewDeadline: 10 * time.Second, RetryPeriod: 2 * time.Second, ReleaseOnCancel: false, Name: leaseName, Callbacks: leaderelection.LeaderCallbacks{
-		OnStartedLeading: func(leaderCtx context.Context) { close(started); result <- run(leaderCtx); cancelElection() },
-		OnStoppedLeading: func() {},
+		OnStartedLeading: func(leaderCtx context.Context) {
+			if leader != nil {
+				leader.Set(1)
+			}
+			close(started)
+			result <- run(leaderCtx)
+			cancelElection()
+		},
+		OnStoppedLeading: func() {
+			if leader != nil {
+				leader.Set(0)
+			}
+		},
 	}})
 	if err != nil {
 		return err

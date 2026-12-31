@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sutantodadang/luncur/internal/metrics"
 	"github.com/sutantodadang/luncur/internal/native"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,16 +28,30 @@ type Controller struct {
 	client dynamic.Interface
 	cfg    Config
 	queue  workqueue.TypedRateLimitingInterface[string]
+	reg    *metrics.Registry
+	m      *metrics.ControllerMetrics
 }
 
+// New constructs a controller with its own metrics registry.
 func New(client dynamic.Interface, cfg Config) (*Controller, error) {
+	return NewWithMetrics(client, cfg, metrics.NewRegistry())
+}
+
+// NewWithMetrics lets the caller share a registry with Kubernetes transport
+// instrumentation and serve it on the configured metrics listener.
+func NewWithMetrics(client dynamic.Interface, cfg Config, reg *metrics.Registry) (*Controller, error) {
 	if client == nil {
 		return nil, fmt.Errorf("build controller requires a Kubernetes client")
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return &Controller{client: client, cfg: cfg, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}, nil
+	if reg == nil {
+		return nil, fmt.Errorf("build controller needs a metrics registry")
+	}
+	c := &Controller{client: client, cfg: cfg, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}
+	c.initMetrics(reg)
+	return c, nil
 }
 
 // Run uses one shared watch per resource and a bounded workqueue, independent of the
@@ -49,6 +64,12 @@ func (c *Controller) Run(ctx context.Context) error {
 	jobs := dynamicinformer.NewFilteredDynamicSharedInformerFactory(c.client, 0, c.cfg.Namespace, func(o *metav1.ListOptions) { o.LabelSelector = managedLabel + "=" + manager })
 	bi := builds.ForResource(BuildGVR).Informer()
 	ji := jobs.ForResource(jobGVR).Informer()
+	if err := c.onWatchError(bi); err != nil {
+		return err
+	}
+	if err := c.onWatchError(ji); err != nil {
+		return err
+	}
 	if _, err := bi.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: c.enqueueBuild, UpdateFunc: func(old, next any) {
 		a, ok := old.(*unstructured.Unstructured)
 		b, ok2 := next.(*unstructured.Unstructured)
@@ -66,12 +87,14 @@ func (c *Controller) Run(ctx context.Context) error {
 	defer func() { cancel(); builds.Shutdown(); jobs.Shutdown() }()
 	syncCtx, stop := context.WithTimeout(ctx, time.Minute)
 	defer stop()
+	syncStart := time.Now()
 	if !cache.WaitForCacheSync(syncCtx.Done(), bi.HasSynced, ji.HasSynced) {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("build controller informer sync failed")
 	}
+	c.m.InformerSynced(time.Since(syncStart))
 	var wg sync.WaitGroup
 	for i := 0; i < c.cfg.Workers; i++ {
 		wg.Add(1)
@@ -87,9 +110,16 @@ func (c *Controller) Run(ctx context.Context) error {
 	return nil
 }
 
+func (c *Controller) onWatchError(inf cache.SharedIndexInformer) error {
+	return inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {
+		c.m.WatchError()
+	})
+}
+
 func (c *Controller) enqueueBuild(o any) {
 	if b, ok := o.(*unstructured.Unstructured); ok && b.GetNamespace() == c.cfg.Namespace {
 		c.queue.Add(b.GetName())
+		c.m.SetQueueDepth(c.queue.Len())
 	}
 }
 func (c *Controller) enqueueJob(o any) {
@@ -103,6 +133,7 @@ func (c *Controller) enqueueJob(o any) {
 	ref := metav1.GetControllerOf(j)
 	if ref != nil && ref.APIVersion == native.APIVersion && ref.Kind == Kind {
 		c.queue.Add(ref.Name)
+		c.m.SetQueueDepth(c.queue.Len())
 	}
 }
 func (c *Controller) process(ctx context.Context) bool {
@@ -110,18 +141,27 @@ func (c *Controller) process(ctx context.Context) bool {
 	if shutdown {
 		return false
 	}
-	defer c.queue.Done(key)
+	defer func() {
+		c.queue.Done(key)
+		c.m.SetQueueDepth(c.queue.Len())
+	}()
 	if ctx.Err() != nil {
 		c.queue.Forget(key)
 		return false
 	}
 	op, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := c.reconcile(op, key); err != nil && ctx.Err() == nil {
+	start := time.Now()
+	err := c.reconcile(op, key)
+	elapsed := time.Since(start)
+	c.m.WorkqueueProcess(elapsed)
+	if err != nil && ctx.Err() == nil {
 		log.Printf("native build reconcile %s/%s: %v", c.cfg.Namespace, key, err)
 		c.queue.AddRateLimited(key)
+		c.m.Reconcile("error", elapsed)
 	} else {
 		c.queue.Forget(key)
+		c.m.Reconcile("success", elapsed)
 	}
 	return true
 }
@@ -172,6 +212,11 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 		return nil
 	}
 	s := readState(b)
+	wasTerminal := s.terminal()
+	created := b.GetCreationTimestamp().Time
+	if created.IsZero() {
+		created = time.Now()
+	}
 	j, err := c.resource(jobGVR).Get(ctx, jobName(b), metav1.GetOptions{})
 	missing := apierrors.IsNotFound(err)
 	if err != nil && !missing {
@@ -187,6 +232,13 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 		_, err := c.setStatus(ctx, b, next)
 		if err != nil {
 			return err
+		}
+		if !wasTerminal && next.terminal() {
+			result := "succeeded"
+			if next.phase == "Failed" {
+				result = "failed"
+			}
+			c.m.Build(result, time.Since(created))
 		}
 		// Persist the result before letting Kubernetes clean up the job.
 		if !missing && ownedJob(j, b) && next.jobUID == string(j.GetUID()) {

@@ -135,10 +135,16 @@ func (c *Controller) setStatus(ctx context.Context, app *unstructured.Unstructur
 	}
 	old, _, _ := unstructured.NestedMap(app.Object, "status")
 	if reflect.DeepEqual(old, status) {
+		// Still register a rollout start for an unchanged non-terminal status
+		// (e.g. after an operator restart) without writing to the API.
+		c.observeDeployment(app, st.phase)
 		return nil
 	}
 	obj := app.DeepCopy()
 	obj.Object["status"] = status
-	_, err := c.resource(ApplicationGVR).UpdateStatus(ctx, obj, metav1.UpdateOptions{FieldManager: manager})
-	return err
+	if _, err := c.resource(ApplicationGVR).UpdateStatus(ctx, obj, metav1.UpdateOptions{FieldManager: manager}); err != nil {
+		return err
+	}
+	c.observeDeployment(app, st.phase)
+	return nil
 }

@@ -9,7 +9,7 @@
   const data = new Map(), sources = new Map(), nodes = new Map();
   const pageSize = 50;
   let kind = 'applications', page = 0, connected = false, initialized = false, pendingRender = false;
-  let stream, reconnectTimer, reconnectDelay = 1000, stopped = false, lastSeen = 0;
+  let stream, reconnectTimer, reconnectDelay = 1000, stopped = false, lastSeen = 0, attempts = 0;
   const tone = phase => ['Ready','Succeeded','Recorded','Watching','Connected'].includes(phase) ? 'ok' :
     ['Failed','Unavailable'].includes(phase) ? 'error' :
     ['Starting','Running','Progressing','Reconnecting','Syncing','Terminating'].includes(phase) ? 'warn' : 'neutral';
@@ -64,7 +64,7 @@
   }
   function connect() {
     if (stopped) return;
-    const current = new EventSource('/events');
+    const current = new EventSource(attempts++ === 0 ? '/events' : '/events?reconnect=1');
     stream = current;
     const handle = (name, callback) => current.addEventListener(name, event => {
       if (stream !== current) return;

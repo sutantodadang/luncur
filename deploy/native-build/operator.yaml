@@ -104,6 +104,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: luncur-native-build
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
     spec:
       serviceAccountName: luncur-native-build
       terminationGracePeriodSeconds: 45
@@ -132,6 +136,10 @@ spec:
             - --runner-image=luncur-native-builder:dev
             - --buildkit-address=tcp://buildkit.example.invalid:1234
             - --registry-prefix=registry.example.invalid/luncur
+            - --metrics-address=:9090
+          ports:
+            - name: metrics
+              containerPort: 9090
           resources:
             requests: {cpu: 50m, memory: 64Mi}
           securityContext:

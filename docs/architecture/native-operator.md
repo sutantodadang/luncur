@@ -118,6 +118,13 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 
 This is not feature parity with the existing dashboard/CLI/server. The current slices are prebuilt-image web/worker applications, immutable image Releases with explicit promotion/rollback and archival export, native rolling updates/scaling, optional routes, status and restart-safe reconciliation. `kubectl` is the authenticated client; no new open HTTP endpoint is exposed. The existing UI and API continue using the legacy path. Future slices need a declarative Build pipeline, authenticated SSE dashboard using Kubernetes authorization, organization/approval policy, stateful add-ons, migrations and performance/failover measurements. Do not advertise this as an enterprise SLA or move existing production apps without a tested migration plan. Argo/GitOps tools can operate these CRDs via the Kubernetes API today.
 
+## Metrics and observability
+
+The operator, Build controller and dashboard expose opt-in Prometheus metrics
+on `--metrics-address` without affecting reconciliation when the listener is
+unavailable. The sample manifests enable port 9090. See [native observability](native-observability.md)
+for metric names, cardinality/security rules and optional ServiceMonitor/PrometheusRule resources.
+
 ## Optional native build pipeline
 
 For Git-to-image builds with independently provisioned BuildKit, see [native build pipeline](native-build.md). The base operator remains build-independent.
