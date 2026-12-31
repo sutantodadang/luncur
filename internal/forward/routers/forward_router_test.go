@@ -24,7 +24,6 @@ type fakeForwardService struct {
 	proxyTarget  *url.URL
 	dialErr      error
 	publishErr   error
-	published    string
 }
 
 func (f *fakeForwardService) TunnelAddress(a store.App, env store.Environment) string {
