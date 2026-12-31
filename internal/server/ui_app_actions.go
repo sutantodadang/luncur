@@ -354,66 +354,6 @@ func (s *server) handleUIDeploy(w http.ResponseWriter, r *http.Request, u store.
 	uiRedirect(w, r, p, a, tabShip)
 }
 
-// handleUIRollback is handleRollback's UI twin: same shared s.rollback
-// core, plain-text statuses instead of a JSON envelope, redirect instead of
-// a 202 body. Guards on s.kube itself (rather than relying on a sentinel
-// out of s.rollback) because applyImageDeploy would otherwise panic on a
-// nil client — mirroring handleRollback's requireKube check.
-func (s *server) handleUIRollback(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if s.kube == nil {
-		http.Error(w, "kubernetes is not configured", http.StatusServiceUnavailable)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	// Unlike the JSON API, the UI form's hidden deploy_id field is always
-	// populated by app.html — an empty or malformed value here is a bad
-	// request, same as before ids became opaque nanoids (ParseInt of "" or
-	// garbage failed the same way).
-	deployID := r.PostFormValue("deploy_id")
-	if !validDeployID(deployID) {
-		http.Error(w, "invalid deploy_id", http.StatusBadRequest)
-		return
-	}
-
-	env, ok := s.uiAppEnv(w, a)
-	if !ok {
-		return
-	}
-	if _, err := s.rollback(r.Context(), p, env, a, u, deployID); err != nil {
-		var missing *errImageMissing
-		var regErr *errRegistryCheck
-		switch {
-		case errors.Is(err, errAppEjected):
-			http.Error(w, err.Error(), http.StatusConflict)
-		case errors.Is(err, store.ErrNotFound):
-			http.Error(w, "no such deployment for this app", http.StatusNotFound)
-		case errors.Is(err, errNoRollbackTarget):
-			http.Error(w, errNoRollbackTarget.Error(), http.StatusConflict)
-		case errors.As(err, &missing):
-			http.Error(w, missing.Error(), http.StatusConflict)
-		case errors.As(err, &regErr):
-			http.Error(w, "could not verify image in registry", http.StatusServiceUnavailable)
-		default:
-			log.Printf("ui rollback: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-		}
-		return
-	}
-	flash(w, "ok", "rollback started")
-	uiRedirect(w, r, p, a, tabShip)
-}
-
 // handleUIAppDestroy is handleDeleteApp's UI twin: same destroyApp core,
 // redirect back to the project page instead of a 204.
 func (s *server) handleUIAppDestroy(w http.ResponseWriter, r *http.Request, u store.User) {

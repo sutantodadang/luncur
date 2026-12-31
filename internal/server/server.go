@@ -50,6 +50,9 @@ import (
 	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
 	podsrouters "github.com/sutantodadang/luncur/internal/pods/routers"
 	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
+	rollbackrepositories "github.com/sutantodadang/luncur/internal/rollback/repositories"
+	rollbackrouters "github.com/sutantodadang/luncur/internal/rollback/routers"
+	rollbackservices "github.com/sutantodadang/luncur/internal/rollback/services"
 	"github.com/sutantodadang/luncur/internal/secret"
 	selfupdaterepositories "github.com/sutantodadang/luncur/internal/selfupdate/repositories"
 	selfupdaterouters "github.com/sutantodadang/luncur/internal/selfupdate/routers"
@@ -128,6 +131,7 @@ type server struct {
 	notifications  notificationservices.Service
 	templates      templateservices.TemplateService
 	webhooks       webhookservices.Service
+	rollbacks      rollbackservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -396,6 +400,7 @@ func newServer(d Deps) *server {
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
+		s.rollbacks = s.newRollbackService(d.Store)
 	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
@@ -543,7 +548,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/promote", s.authed(s.handleRolloutAction("promote")))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/abort", s.authed(s.handleRolloutAction("abort")))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/policy", s.authed(s.handlePutPolicy))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollback", s.authed(s.handleRollback))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/env", s.authed(s.handleGetEnv))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env", s.authed(s.handleSetEnv))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env/bulk", s.authed(s.handleBulkSetEnv))
@@ -928,6 +932,75 @@ func (s *server) handler() http.Handler {
 			uiRedirect(w, r, sp, sa, tabShip)
 		},
 		Flash: flash,
+	})
+	rollbackrouters.RegisterRoutes(mux, rollbackrouters.Dependencies{
+		Service: s.rollbacks,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveAPI: func(w http.ResponseWriter, r *http.Request, u store.User) (rollbackrouters.ResolvedAPI, bool) {
+			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return rollbackrouters.ResolvedAPI{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return rollbackrouters.ResolvedAPI{}, false
+			}
+			return rollbackrouters.ResolvedAPI{
+				Project:     rollbackrepositories.Project{ID: p.ID, Name: p.Name},
+				Environment: rollbackrepositories.Environment{ID: env.ID, Name: env.Name, Namespace: env.Namespace},
+				App:         rollbackrepositories.App{ID: a.ID, Name: a.Name, Ejected: a.Ejected},
+			}, true
+		},
+		ResolveUI: func(w http.ResponseWriter, r *http.Request, u store.User) (rollbackrouters.ResolvedUI, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return rollbackrouters.ResolvedUI{}, false
+			}
+			a, ok := s.uiApp(w, r, p)
+			if !ok {
+				return rollbackrouters.ResolvedUI{}, false
+			}
+			return rollbackrouters.ResolvedUI{
+				Project: rollbackrepositories.Project{ID: p.ID, Name: p.Name},
+				App:     rollbackrepositories.App{ID: a.ID, Name: a.Name, Ejected: a.Ejected},
+			}, true
+		},
+		ResolveUIEnv: func(w http.ResponseWriter, _ rollbackrepositories.Project, a rollbackrepositories.App) (rollbackrepositories.Environment, bool) {
+			sa, err := s.st.GetAppByID(a.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return rollbackrepositories.Environment{}, false
+			}
+			env, ok := s.uiAppEnv(w, sa)
+			if !ok {
+				return rollbackrepositories.Environment{}, false
+			}
+			return rollbackrepositories.Environment{ID: env.ID, Name: env.Name, Namespace: env.Namespace}, true
+		},
+		CheckKube: s.requireKube,
+		CheckKubeUI: func(w http.ResponseWriter) bool {
+			if s.kube == nil {
+				http.Error(w, "kubernetes is not configured", http.StatusServiceUnavailable)
+				return false
+			}
+			return true
+		},
+		ValidDeployID: validDeployID,
+		Flash:         flash,
+		RedirectUI: func(w http.ResponseWriter, r *http.Request, p rollbackrepositories.Project, a rollbackrepositories.App) {
+			sp, err := s.st.GetProjectByID(p.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			sa, err := s.st.GetAppByID(a.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			uiRedirect(w, r, sp, sa, tabShip)
+		},
 	})
 	s.uiRoutes(mux)
 
