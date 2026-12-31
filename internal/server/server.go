@@ -63,6 +63,7 @@ import (
 	logsservices "github.com/sutantodadang/luncur/internal/logs/services"
 	"github.com/sutantodadang/luncur/internal/mail"
 	mailerservices "github.com/sutantodadang/luncur/internal/mailer/services"
+	mlflowproxyservices "github.com/sutantodadang/luncur/internal/mlflowproxy/services"
 	netpolservices "github.com/sutantodadang/luncur/internal/netpolicy/services"
 	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
@@ -169,6 +170,7 @@ type server struct {
 	envCopy        envcopyservices.Service
 	preview        previewservices.Service
 	forward        forwardservices.Service
+	mlflowProxy    mlflowproxyservices.Service
 	gpuQuota       gpuquotaservices.Service
 	domains        domainservices.Service
 	netpolicy      netpolservices.Service
@@ -474,6 +476,7 @@ func newServer(d Deps) *server {
 	s.fwdDial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 	s.fwdProxyTargetFn = fwdProxyTarget
 	s.forward = s.newForwardService(d.Store)
+	s.mlflowProxy = s.newMLflowProxyService(d.Store)
 
 	if d.DataDir != "" {
 		src, err := build.NewSource(d.DataDir)
