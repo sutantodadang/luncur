@@ -12,6 +12,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -268,7 +269,7 @@ func TestMigrationActivationGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Activate(ctx, p, st.UID, true); err == nil {
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil {
 		t.Fatal("activation accepted live legacy workload")
 	}
 	dep, err := kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
@@ -288,7 +289,7 @@ func TestMigrationActivationGuards(t *testing.T) {
 	if _, err = kube.CoreV1().Pods(req.SourceNamespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Activate(ctx, p, st.UID, true); err == nil {
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil {
 		t.Fatal("activation accepted while legacy Pod exists")
 	}
 	if err = kube.CoreV1().Pods(req.SourceNamespace).Delete(ctx, pod.Name, metav1.DeleteOptions{}); err != nil {
@@ -296,7 +297,7 @@ func TestMigrationActivationGuards(t *testing.T) {
 	}
 	tampered := p
 	tampered.Desired.Image = "registry.example.com/evil@sha256:" + strings.Repeat("b", 64)
-	if _, err = s.Activate(ctx, tampered, st.UID, true); err == nil {
+	if _, err = s.Activate(ctx, tampered, st.UID, true, false); err == nil {
 		t.Fatal("tampered plan accepted")
 	}
 	// The fake patch tracker doesn't honor dry-run. Simulate an API server
@@ -341,11 +342,82 @@ func TestMigrationActivationGuards(t *testing.T) {
 		obj.SetGeneration(2)
 		return true, obj, nil
 	})
-	proposed, err := s.Activate(ctx, p, st.UID, true)
+	proposed, err := s.Activate(ctx, p, st.UID, true, false)
 	if err != nil || proposed.Replicas != 2 || proposed.Staged || !preflight {
 		t.Fatalf("preflight: %+v %v", proposed, err)
 	}
 	if after, err := s.Status(ctx, req.TargetNamespace, req.Name); err != nil || !after.Staged {
 		t.Fatalf("dry-run persisted: %+v %v", after, err)
+	}
+}
+
+func TestMigrationRestoredPVC(t *testing.T) {
+	s, req, kube, _ := fakeService(t)
+	ctx := context.Background()
+	d, err := kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	one := int32(1)
+	d.Spec.Replicas = &one
+	d.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
+	d.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "web-data"}}}}
+	d.Spec.Template.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "data", MountPath: "/data"}}
+	if _, err = kube.AppsV1().Deployments(req.SourceNamespace).Update(ctx, d, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = kube.AutoscalingV2().HorizontalPodAutoscalers(req.SourceNamespace).Delete(ctx, req.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	old := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "web-data", Namespace: req.SourceNamespace, UID: "old-pvc", ResourceVersion: "4"}, Spec: corev1.PersistentVolumeClaimSpec{VolumeName: "old-pv", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}, Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}
+	target := old.DeepCopy()
+	target.Namespace, target.UID, target.Spec.VolumeName = req.TargetNamespace, "target-pvc", "target-pv"
+	for _, pvc := range []*corev1.PersistentVolumeClaim{old, target} {
+		if _, err = kube.CoreV1().PersistentVolumeClaims(pvc.Namespace).Create(ctx, pvc, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) == 0 {
+		t.Fatal("volume plan accepted without explicit attestation")
+	}
+	req.RestoredVolumes = true
+	p, err = s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 || len(p.VolumeClaims) != 1 || len(p.Desired.VolumeMounts) != 1 {
+		t.Fatalf("PVC plan: %v %+v", err, p)
+	}
+	target.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("512Mi")
+	target.ResourceVersion = "5"
+	if _, err = kube.CoreV1().PersistentVolumeClaims(req.TargetNamespace).Update(ctx, target, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	bad, err := s.Plan(ctx, req)
+	if err != nil || len(bad.Blockers) == 0 {
+		t.Fatal("undersized restore accepted")
+	}
+	target.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("2Gi")
+	target.ResourceVersion = "6"
+	if _, err = kube.CoreV1().PersistentVolumeClaims(req.TargetNamespace).Update(ctx, target, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	p, err = s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("PVC plan: %v %+v", err, p.Blockers)
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged {
+		t.Fatalf("stage: %v %+v", err, st)
+	}
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil || !strings.Contains(err.Error(), "verify final PVC") {
+		t.Fatalf("missing final restore confirmation: %v", err)
+	}
+	if err = s.Rollback(ctx, req.TargetNamespace, req.Name, st.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = kube.CoreV1().PersistentVolumeClaims(req.TargetNamespace).Get(ctx, target.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal("target PVC deleted")
+	}
+	if _, err = kube.CoreV1().PersistentVolumeClaims(req.SourceNamespace).Get(ctx, old.Name, metav1.GetOptions{}); err != nil {
+		t.Fatal("source PVC deleted")
 	}
 }

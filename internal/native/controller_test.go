@@ -483,3 +483,48 @@ func TestNativeLegacyHealthAndServicePort(t *testing.T) {
 		t.Fatal("Gateway backend port lost")
 	}
 }
+
+func TestNativeExistingPVC(t *testing.T) {
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, int64(1), "spec", "replicas")
+	_ = unstructured.SetNestedSlice(app.Object, []any{map[string]any{"name": "data", "claimName": "restored-data", "mountPath": "/data"}}, "spec", "volumeMounts")
+	s, err := decodeSpec(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := renderDeployment(app, s)
+	if stringField(dep.Object, "spec", "strategy", "type") != "Recreate" {
+		t.Fatal("writable storage rolling update would overlap")
+	}
+	volumes, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "volumes")
+	if len(volumes) != 1 || stringField(volumes[0].(map[string]any), "persistentVolumeClaim", "claimName") != "restored-data" {
+		t.Fatal("PVC reference missing")
+	}
+	containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
+	mounts, _, _ := unstructured.NestedSlice(containers[0].(map[string]any), "volumeMounts")
+	if len(mounts) != 1 || stringField(mounts[0].(map[string]any), "mountPath") != "/data" {
+		t.Fatal("PVC mount missing")
+	}
+	for _, tc := range []struct {
+		name     string
+		replicas int64
+		hpa      bool
+		mounts   []VolumeMount
+	}{
+		{"write scale", 2, false, s.VolumeMounts},
+		{"write HPA", 0, true, s.VolumeMounts},
+		{"root", 1, false, []VolumeMount{{Name: "a", ClaimName: "a", MountPath: "/"}}},
+		{"reserved", 1, false, []VolumeMount{{Name: "a", ClaimName: "a", MountPath: "/proc/a"}}},
+		{"overlap", 1, false, []VolumeMount{{Name: "a", ClaimName: "a", MountPath: "/data"}, {Name: "b", ClaimName: "b", MountPath: "/data/sub"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if ValidateVolumeMounts(tc.mounts, tc.replicas, tc.hpa) == nil {
+				t.Fatal("unsafe volume config accepted")
+			}
+		})
+	}
+	ro := []VolumeMount{{Name: "data", ClaimName: "existing", MountPath: "/data", ReadOnly: true}}
+	if err = ValidateVolumeMounts(ro, 3, true); err != nil {
+		t.Fatal(err)
+	}
+}

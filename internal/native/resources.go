@@ -4,6 +4,7 @@ package native
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -50,22 +51,32 @@ type Resources struct {
 	Limits   map[string]string `json:"limits,omitempty"`
 }
 
+// VolumeMount references an independently provisioned PVC. The controller
+// never creates, adopts, resizes or deletes the claim.
+type VolumeMount struct {
+	Name      string `json:"name"`
+	ClaimName string `json:"claimName"`
+	MountPath string `json:"mountPath"`
+	ReadOnly  bool   `json:"readOnly,omitempty"`
+}
+
 type Spec struct {
-	Image            string      `json:"image,omitempty"`
-	ReleaseRef       *ReleaseRef `json:"releaseRef,omitempty"`
-	Kind             string      `json:"kind,omitempty"`
-	Port             int32       `json:"port,omitempty"`
-	ServicePort      int32       `json:"servicePort,omitempty"`
-	HealthPath       string      `json:"healthPath,omitempty"`
-	PreStopSleep     int32       `json:"preStopSleepSeconds,omitempty"`
-	Spread           bool        `json:"spread,omitempty"`
-	Replicas         *int32      `json:"replicas,omitempty"`
-	Resources        Resources   `json:"resources,omitempty"`
-	Scaling          *Scaling    `json:"scaling,omitempty"`
-	Route            *Route      `json:"route,omitempty"`
-	ConfigMapRefs    []string    `json:"configMapRefs,omitempty"`
-	SecretRefs       []string    `json:"secretRefs,omitempty"`
-	ImagePullSecrets []string    `json:"imagePullSecrets,omitempty"`
+	Image            string        `json:"image,omitempty"`
+	ReleaseRef       *ReleaseRef   `json:"releaseRef,omitempty"`
+	Kind             string        `json:"kind,omitempty"`
+	Port             int32         `json:"port,omitempty"`
+	ServicePort      int32         `json:"servicePort,omitempty"`
+	HealthPath       string        `json:"healthPath,omitempty"`
+	PreStopSleep     int32         `json:"preStopSleepSeconds,omitempty"`
+	Spread           bool          `json:"spread,omitempty"`
+	Replicas         *int32        `json:"replicas,omitempty"`
+	Resources        Resources     `json:"resources,omitempty"`
+	Scaling          *Scaling      `json:"scaling,omitempty"`
+	Route            *Route        `json:"route,omitempty"`
+	ConfigMapRefs    []string      `json:"configMapRefs,omitempty"`
+	SecretRefs       []string      `json:"secretRefs,omitempty"`
+	ImagePullSecrets []string      `json:"imagePullSecrets,omitempty"`
+	VolumeMounts     []VolumeMount `json:"volumeMounts,omitempty"`
 }
 
 func (s Spec) servicePort() int32 {
@@ -174,6 +185,9 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 			}
 		}
 	}
+	if err := ValidateVolumeMounts(s.VolumeMounts, s.replicas(), s.Scaling != nil); err != nil {
+		return s, err
+	}
 	if r := s.Route; r != nil {
 		if !routes {
 			return s, fmt.Errorf("routing is disabled; enable Gateway API support on the operator")
@@ -188,6 +202,39 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 		}
 	}
 	return s, nil
+}
+
+// ValidateVolumeMounts deliberately does not infer or promise a PVC's access
+// mode. Writable claims use one replica and Recreate. Read-only volumes may
+// scale only if the independently provisioned storage supports it.
+func ValidateVolumeMounts(mounts []VolumeMount, replicas int64, autoscaling bool) error {
+	if len(mounts) > 16 {
+		return fmt.Errorf("at most 16 existing PVC mounts are supported")
+	}
+	names, claims, paths := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, m := range mounts {
+		if len(validation.IsDNS1123Label(m.Name)) != 0 || len(validation.IsDNS1123Subdomain(m.ClaimName)) != 0 || names[m.Name] || claims[m.ClaimName] || paths[m.MountPath] {
+			return fmt.Errorf("PVC mounts require unique valid names, claims and paths")
+		}
+		if len(m.MountPath) > 256 || !strings.HasPrefix(m.MountPath, "/") || path.Clean(m.MountPath) != m.MountPath || m.MountPath == "/" || strings.ContainsAny(m.MountPath, " \t\r\n") {
+			return fmt.Errorf("PVC mount path must be a canonical absolute non-root path")
+		}
+		for _, reserved := range []string{"/proc", "/sys", "/dev", "/var/run/secrets", "/run/secrets"} {
+			if m.MountPath == reserved || strings.HasPrefix(m.MountPath, reserved+"/") {
+				return fmt.Errorf("reserved PVC mount path")
+			}
+		}
+		for other := range paths {
+			if strings.HasPrefix(m.MountPath, other+"/") || strings.HasPrefix(other, m.MountPath+"/") {
+				return fmt.Errorf("overlapping PVC mount paths")
+			}
+		}
+		if !m.ReadOnly && (autoscaling || replicas > 1) {
+			return fmt.Errorf("writable PVC mounts require at most one replica and no autoscaling")
+		}
+		names[m.Name], claims[m.ClaimName], paths[m.MountPath] = true, true, true
+	}
+	return nil
 }
 
 // Every child has an immutable UID selector and controller reference. Names
@@ -254,6 +301,15 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 		container["envFrom"] = env
 	}
 	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}, "containers": []any{container}}
+	if len(s.VolumeMounts) > 0 {
+		var volumes, mounts []any
+		for _, m := range s.VolumeMounts {
+			volumes = append(volumes, map[string]any{"name": m.Name, "persistentVolumeClaim": map[string]any{"claimName": m.ClaimName, "readOnly": m.ReadOnly}})
+			mounts = append(mounts, map[string]any{"name": m.Name, "mountPath": m.MountPath, "readOnly": m.ReadOnly})
+		}
+		pod["volumes"] = volumes
+		container["volumeMounts"] = mounts
+	}
 	if s.Spread {
 		var constraints []any
 		for _, key := range []string{"kubernetes.io/hostname", "topology.kubernetes.io/zone"} {
@@ -269,6 +325,9 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 		pod["imagePullSecrets"] = refs
 	}
 	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": map[string]any{"labels": labels(app)}, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
+	if len(s.VolumeMounts) > 0 {
+		spec["strategy"] = map[string]any{"type": "Recreate"}
+	}
 	if s.Scaling == nil {
 		spec["replicas"] = s.replicas()
 	}

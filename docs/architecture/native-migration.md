@@ -22,7 +22,7 @@ cutover. The plan is intentionally conservative.
 | CPU HPA | Standard CPU utilization only. Stage without HPA; reviewed bounds restored only by explicit activation. |
 | Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API exists; migration never changes traffic. Review hostname/port mapping, DNS dependencies, TLS, ingress and NetworkPolicy manually. |
 | Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
-| Persistent volume / addon data | Native PostgreSQL renderer exists; this workflow blocks pod volumes and Recreate. CSI backup/restore, PVC mounts and verified data transfer are separate requirements. |
+| Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Actual data copy, CSI backup/restore and addon-specific data remain external. |
 | Cron, ad-hoc Job, model/GPU and training | Not covered by this workflow; native Build Jobs are not general-purpose app Jobs. |
 | Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
 | Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; app-specific PDB/priority and project/environment mapping are not automatically migrated. |
@@ -89,6 +89,28 @@ command. Native controller owns generated children; it never adopts unrelated
 objects. A custom admission webhook is trusted Kubernetes infrastructure; if it
 changes the proposed spec, the migration refuses to continue. Inspect any
 unexpected mutation immediately.
+
+## Existing PVC migration
+
+Volume data is never copied, resized, deleted or adopted by Luncur. Back up
+source data independently (CSI snapshots or database/application-specific
+backup), restore it into a **different** bound filesystem PVC with the same
+name in the target namespace, and verify the restore. Luncur checks claim/PV
+identity, capacity, access mode and explicit supported volume mounts. Native
+writable mounts allow only one replica without an HPA and use Recreate to
+avoid overlapping writers; read-only multi-replica mounts need compatible
+RWX/ROX storage. ConfigMap/Secret/hostPath/raw block or custom subPath volumes
+are not migrated by this command.
+
+Include `--restored-volumes` on **both** plan and apply for this procedure.
+After source quiescence, verify final application-consistent data sync on the
+same target claim and add `--confirm-volume-restore` to activate (including
+dry-run). Never use the flag as a substitute for checking the data. If the
+claim identity or spec/resourceVersion changes, discard the staging plan and
+review a fresh one. Kubernetes metadata cannot prove content integrity;
+production backups, restore drills, encryption and storage failover must be
+validated separately. Rollback/GC never owns the independently provisioned
+PVCs.
 
 ## Activate and cut over
 

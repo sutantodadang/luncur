@@ -124,6 +124,19 @@ spec:
                   type: array
                   maxItems: 32
                   items: {type: string, minLength: 1, maxLength: 253}
+                volumeMounts:
+                  type: array
+                  maxItems: 16
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, claimName, mountPath]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 63}
+                      claimName: {type: string, minLength: 1, maxLength: 253}
+                      mountPath: {type: string, minLength: 2, maxLength: 256, pattern: '^/[^\s]+$'}
+                      readOnly: {type: boolean}
                 imagePullSecrets:
                   type: array
                   maxItems: 32
@@ -131,6 +144,8 @@ spec:
               x-kubernetes-validations:
                 - rule: has(self.image) != has(self.releaseRef)
                   message: exactly one of image or releaseRef is required
+                - rule: "!has(self.volumeMounts) || self.volumeMounts.all(v, has(v.readOnly) && v.readOnly) || (!has(self.scaling) && (!has(self.replicas) || self.replicas <= 1))"
+                  message: writable PVC mounts require at most one replica and no autoscaling
                 - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route) && !has(self.servicePort) && !has(self.healthPath) && !has(self.preStopSleepSeconds)"
                   message: web applications require a port; workers cannot have web-only fields
             status:

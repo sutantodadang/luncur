@@ -30,7 +30,8 @@ type Request struct {
 	TargetNamespace string `json:"targetNamespace"`
 	Name            string `json:"name"`
 	// Image is an independently verified digest pin of the same repository.
-	Image string `json:"verifiedImage,omitempty"`
+	Image           string `json:"verifiedImage,omitempty"`
+	RestoredVolumes bool   `json:"restoredVolumes,omitempty"`
 }
 
 type Reference struct {
@@ -40,21 +41,32 @@ type Reference struct {
 	TargetVersion string `json:"targetVersion"`
 }
 
+type VolumeClaim struct {
+	Name           string `json:"name"`
+	SourceIdentity string `json:"sourceIdentity"`
+	TargetIdentity string `json:"targetIdentity"`
+	SourcePV       string `json:"sourcePV"`
+	TargetPV       string `json:"targetPV"`
+	SourceCapacity string `json:"sourceCapacity"`
+	TargetCapacity string `json:"targetCapacity"`
+}
+
 type Plan struct {
-	Version              int         `json:"version"`
-	Request              Request     `json:"request"`
-	SourceUID            string      `json:"sourceUID"`
-	SourceNamespaceUID   string      `json:"sourceNamespaceUID"`
-	TargetNamespaceUID   string      `json:"targetNamespaceUID"`
-	SourceGeneration     int64       `json:"sourceGeneration"`
-	SourceServiceVersion string      `json:"sourceServiceVersion,omitempty"`
-	SourceHPAVersion     string      `json:"sourceHPAVersion,omitempty"`
-	SourceImage          string      `json:"sourceImage"`
-	Desired              native.Spec `json:"desiredAfterManualCutover"`
-	References           []Reference `json:"references,omitempty"`
-	Blockers             []string    `json:"blockers"`
-	Warnings             []string    `json:"warnings"`
-	ID                   string      `json:"planID"`
+	Version              int           `json:"version"`
+	Request              Request       `json:"request"`
+	SourceUID            string        `json:"sourceUID"`
+	SourceNamespaceUID   string        `json:"sourceNamespaceUID"`
+	TargetNamespaceUID   string        `json:"targetNamespaceUID"`
+	SourceGeneration     int64         `json:"sourceGeneration"`
+	SourceServiceVersion string        `json:"sourceServiceVersion,omitempty"`
+	SourceHPAVersion     string        `json:"sourceHPAVersion,omitempty"`
+	SourceImage          string        `json:"sourceImage"`
+	Desired              native.Spec   `json:"desiredAfterManualCutover"`
+	References           []Reference   `json:"references,omitempty"`
+	VolumeClaims         []VolumeClaim `json:"volumeClaims,omitempty"`
+	Blockers             []string      `json:"blockers"`
+	Warnings             []string      `json:"warnings"`
+	ID                   string        `json:"planID"`
 }
 
 func (r Request) validate() error {
@@ -113,7 +125,7 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 			p.block("custom rolling update strategy requires manual migration")
 		}
 	}
-	if dep.Spec.Paused || dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType || dep.Spec.MinReadySeconds != 0 {
+	if dep.Spec.Paused || dep.Spec.MinReadySeconds != 0 {
 		p.block("paused, Recreate or custom minReadySeconds Deployment requires manual migration")
 	}
 	ps := dep.Spec.Template.Spec.DeepCopy()
@@ -272,7 +284,16 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 		p.block("custom PriorityClass unsupported")
 	}
 	if len(ps.Volumes) != 0 || len(c.VolumeMounts) != 0 || len(c.VolumeDevices) != 0 {
-		p.block("volumes require independently verified backup/restore; automatic migration is not supported")
+		if !r.RestoredVolumes {
+			p.block("PVC migration requires --restored-volumes and separately verified backup/restore")
+		}
+		translateVolumes(&p, ps, c)
+		if len(p.Desired.VolumeMounts) > 0 {
+			p.warn("PVC contents are not inspected; verify independent restore and final data sync after legacy quiescence before activation. Native uses Recreate and never owns claims.")
+		}
+	}
+	if dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType && len(p.Desired.VolumeMounts) == 0 {
+		p.block("Recreate Deployment without supported PVC mounts requires manual migration")
 	}
 	if len(c.Env) != 0 || len(c.Command) != 0 || len(c.Args) != 0 || c.WorkingDir != "" {
 		p.block("inline env, command, arguments or working directory overrides require manual migration")
@@ -440,4 +461,40 @@ func probeConfig(p *Plan, c *corev1.Container) {
 		return
 	}
 	p.block("custom health probes must be migrated manually")
+}
+
+func translateVolumes(p *Plan, ps *corev1.PodSpec, c *corev1.Container) {
+	if len(c.VolumeDevices) != 0 {
+		p.block("raw block volumes are unsupported")
+	}
+	claims := map[string]*corev1.PersistentVolumeClaimVolumeSource{}
+	for _, v := range ps.Volumes {
+		pvc := v.PersistentVolumeClaim
+		copy := v.VolumeSource
+		copy.PersistentVolumeClaim = nil
+		if pvc == nil || !reflect.DeepEqual(copy, corev1.VolumeSource{}) || pvc.ClaimName == "" || claims[v.Name] != nil {
+			p.block("only explicitly referenced PVC volumes are supported")
+			continue
+		}
+		claims[v.Name] = pvc
+	}
+	for _, m := range c.VolumeMounts {
+		v := claims[m.Name]
+		if v == nil || m.SubPath != "" || m.SubPathExpr != "" || m.MountPropagation != nil || m.RecursiveReadOnly != nil {
+			p.block("unsupported PVC mount options")
+			continue
+		}
+		p.Desired.VolumeMounts = append(p.Desired.VolumeMounts, native.VolumeMount{Name: m.Name, ClaimName: v.ClaimName, MountPath: m.MountPath, ReadOnly: m.ReadOnly || v.ReadOnly})
+		delete(claims, m.Name)
+	}
+	if len(claims) > 0 {
+		p.block("unmounted or unsupported source PVCs require manual migration")
+	}
+	replicas := int64(1)
+	if p.Desired.Replicas != nil {
+		replicas = int64(*p.Desired.Replicas)
+	}
+	if err := native.ValidateVolumeMounts(p.Desired.VolumeMounts, replicas, p.Desired.Scaling != nil); err != nil {
+		p.block(err.Error())
+	}
 }
