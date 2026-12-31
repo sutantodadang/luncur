@@ -40,6 +40,9 @@ import (
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/secret"
+	selfupdaterepositories "github.com/sutantodadang/luncur/internal/selfupdate/repositories"
+	selfupdaterouters "github.com/sutantodadang/luncur/internal/selfupdate/routers"
+	selfupdateservices "github.com/sutantodadang/luncur/internal/selfupdate/services"
 	"github.com/sutantodadang/luncur/internal/settings/repositories"
 	"github.com/sutantodadang/luncur/internal/settings/services"
 	sshkeysrepositories "github.com/sutantodadang/luncur/internal/sshkeys/repositories"
@@ -101,6 +104,7 @@ type server struct {
 	statusPages    statuspagesservices.StatusPageService
 	appMetrics     appmetricsservices.MetricsService
 	account        accountservices.AccountService
+	update         selfupdateservices.UpdateService
 
 	src             *build.Source
 	builderImage    string
@@ -284,6 +288,11 @@ func newServer(d Deps) *server {
 		)
 		statusPageService = statuspagesservices.NewService(statuspagesrepositories.NewStoreStatusPageRepository(d.Store))
 	}
+	var imageUpdater selfupdaterepositories.ImageUpdater
+	if d.Kube != nil {
+		imageUpdater = d.Kube
+	}
+	updateService := selfupdateservices.NewSelfUpdateService(imageUpdater, systemNamespace)
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
@@ -296,6 +305,7 @@ func newServer(d Deps) *server {
 		appMetrics:      metricsService,
 		statusPages:     statusPageService,
 		account:         accountService,
+		update:          updateService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -510,7 +520,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "POST /v1/projects/{project}/addons/{name}/upgrade", s.authed(s.handleUpgradeAddon))
 	routeEnv(mux, "POST /v1/projects/{project}/addons/{name}/restore", s.authed(s.handleRestoreAddon))
 	routeEnv(mux, "GET /v1/projects/{project}/addons/{name}/url", s.authed(s.handleAddonURL))
-	mux.HandleFunc("POST /v1/system/update", s.adminOnly(s.handleSystemUpdate))
 	mux.HandleFunc("POST /v1/system/argo-install", s.adminOnly(s.handleArgoInstall))
 	mux.HandleFunc("GET /v1/settings/{key}", s.adminOnly(s.handleGetSetting))
 	mux.HandleFunc("PUT /v1/settings/{key}", s.adminOnly(s.handleSetSetting))
@@ -647,6 +656,10 @@ func (s *server) handler() http.Handler {
 		RenderPage: s.renderPage,
 		CSRF:       s.csrf,
 		Flash:      flash,
+	})
+	selfupdaterouters.RegisterRoutes(mux, selfupdaterouters.Dependencies{
+		Service:   s.update,
+		AdminOnly: s.adminOnly,
 	})
 	s.uiRoutes(mux)
 
