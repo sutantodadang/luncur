@@ -180,7 +180,11 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	if cpu.Cmp(resource.MustParse("50m")) != 0 || memory.Cmp(resource.MustParse("256Mi")) != 0 {
 		t.Fatalf("LimitRange did not default resource requirements: %v", got)
 	}
+	// API validation rejects privileged=true combined with escalation=false
+	// before Pod Security admission runs. Supply a structurally valid
+	// privileged pod so the rejection actually establishes tenant policy.
 	pod.Spec.Containers[0].SecurityContext.Privileged = &yes
+	pod.Spec.Containers[0].SecurityContext.AllowPrivilegeEscalation = &yes
 	_, err = client.CoreV1().Pods(a).Create(ctx, pod, dry)
 	forbidden("privileged tenant pod", err)
 	if !strings.Contains(err.Error(), "PodSecurity") {
