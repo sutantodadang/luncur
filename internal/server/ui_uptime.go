@@ -43,31 +43,6 @@ func (s *server) uiIncidents(p store.Project) []store.Incident {
 	return list
 }
 
-// handleUIUptime is handlePutUptime's UI twin (Observe tab).
-func (s *server) handleUIUptime(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	enabled := r.PostFormValue("enabled") != ""
-	external := r.PostFormValue("external") != ""
-	path := r.PostFormValue("path")
-	if err := s.setUptime(a, &enabled, &external, &path); err != nil {
-		flash(w, "err", err.Error())
-	} else {
-		flash(w, "ok", "uptime check saved")
-	}
-	uiRedirect(w, r, p, a, tabObserve)
-}
-
 // handleUIStatusPage publishes/unpublishes the project's status page.
 func (s *server) handleUIStatusPage(w http.ResponseWriter, r *http.Request, u store.User) {
 	p, ok := s.uiProjectWrite(w, r, u)

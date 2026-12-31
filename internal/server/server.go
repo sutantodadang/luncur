@@ -72,6 +72,9 @@ import (
 	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
 	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
 	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
+	uptimerepositories "github.com/sutantodadang/luncur/internal/uptime/repositories"
+	uptimerouters "github.com/sutantodadang/luncur/internal/uptime/routers"
+	uptimeservices "github.com/sutantodadang/luncur/internal/uptime/services"
 	webhookrepositories "github.com/sutantodadang/luncur/internal/webhooks/repositories"
 	webhookrouters "github.com/sutantodadang/luncur/internal/webhooks/routers"
 	webhookservices "github.com/sutantodadang/luncur/internal/webhooks/services"
@@ -132,6 +135,7 @@ type server struct {
 	templates      templateservices.TemplateService
 	webhooks       webhookservices.Service
 	rollbacks      rollbackservices.Service
+	uptime         uptimeservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -401,6 +405,7 @@ func newServer(d Deps) *server {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
 		s.rollbacks = s.newRollbackService(d.Store)
+		s.uptime = s.newUptimeService(d.Store)
 	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
@@ -523,6 +528,7 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/sweeps", s.authed(s.handleListSweeps))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/sweeps/{id}", s.authed(s.handleGetSweep))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/sweeps/{id}/stop", s.authed(s.handleStopSweep))
+	mux.HandleFunc("GET /v1/insights", s.authed(s.handleInsights))
 	mux.HandleFunc("POST /v1/projects/{project}/pipelines", s.authed(s.handleCreatePipeline))
 	mux.HandleFunc("GET /v1/projects/{project}/pipelines", s.authed(s.handleListPipelines))
 	mux.HandleFunc("GET /v1/projects/{project}/pipelines/{name}", s.authed(s.handleGetPipeline))
@@ -538,13 +544,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/autoscale", s.authed(s.handleAutoscaleApp))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/policy", s.authed(s.handleGetPolicy))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/rollout", s.authed(s.handleGetRollout))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/uptime", s.authed(s.handleGetUptime))
-	mux.HandleFunc("GET /v1/insights", s.authed(s.handleInsights))
-	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/uptime", s.authed(s.handlePutUptime))
-	mux.HandleFunc("GET /v1/projects/{project}/incidents", s.authed(s.handleListIncidents))
-	mux.HandleFunc("POST /v1/projects/{project}/incidents", s.authed(s.handleOpenIncident))
-	mux.HandleFunc("POST /v1/projects/{project}/incidents/{id}/updates", s.authed(s.handleIncidentUpdate))
-	mux.HandleFunc("POST /v1/projects/{project}/incidents/{id}/resolve", s.authed(s.handleResolveIncident))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/promote", s.authed(s.handleRolloutAction("promote")))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/rollout/abort", s.authed(s.handleRolloutAction("abort")))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/policy", s.authed(s.handlePutPolicy))
@@ -1001,6 +1000,83 @@ func (s *server) handler() http.Handler {
 			}
 			uiRedirect(w, r, sp, sa, tabShip)
 		},
+	})
+	uptimerouters.RegisterRoutes(mux, uptimerouters.Dependencies{
+		Service: s.uptime,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveEnvRead: func(w http.ResponseWriter, r *http.Request, u store.User) (uptimerouters.ResolvedApp, bool) {
+			p, env, ok := s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return uptimerouters.ResolvedApp{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return uptimerouters.ResolvedApp{}, false
+			}
+			return uptimeResolved(p, env, a), true
+		},
+		ResolveEnvWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (uptimerouters.ResolvedApp, bool) {
+			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return uptimerouters.ResolvedApp{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return uptimerouters.ResolvedApp{}, false
+			}
+			return uptimeResolved(p, env, a), true
+		},
+		ResolveProjectRead: func(w http.ResponseWriter, r *http.Request, u store.User) (uptimerepositories.Project, bool) {
+			p, ok := s.requireProject(w, u, r.PathValue("project"))
+			if !ok {
+				return uptimerepositories.Project{}, false
+			}
+			return uptimeProject(p), true
+		},
+		ResolveProjectWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (uptimerepositories.Project, bool) {
+			p, ok := s.requireProjectWrite(w, u, r.PathValue("project"))
+			if !ok {
+				return uptimerepositories.Project{}, false
+			}
+			return uptimeProject(p), true
+		},
+		ResolveUIApp: func(w http.ResponseWriter, r *http.Request, u store.User) (uptimerepositories.Project, uptimerepositories.App, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return uptimerepositories.Project{}, uptimerepositories.App{}, false
+			}
+			a, ok := s.uiApp(w, r, p)
+			if !ok {
+				return uptimerepositories.Project{}, uptimerepositories.App{}, false
+			}
+			return uptimeProject(p), uptimeApp(a), true
+		},
+		ResolveUIProject: func(w http.ResponseWriter, r *http.Request, u store.User) (uptimerepositories.Project, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return uptimerepositories.Project{}, false
+			}
+			return uptimeProject(p), true
+		},
+		Flash: flash,
+		RedirectAppUI: func(w http.ResponseWriter, r *http.Request, p uptimerepositories.Project, a uptimerepositories.App) {
+			sp, err := s.st.GetProjectByID(p.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			sa, err := s.st.GetAppByID(a.ID)
+			if err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			uiRedirect(w, r, sp, sa, tabObserve)
+		},
+		RedirectProjectUI: func(w http.ResponseWriter, r *http.Request, p uptimerepositories.Project) {
+			http.Redirect(w, r, "/ui/projects/"+p.Name, http.StatusSeeOther)
+		},
+		InvalidateStatus: s.invalidateStatus,
 	})
 	s.uiRoutes(mux)
 
