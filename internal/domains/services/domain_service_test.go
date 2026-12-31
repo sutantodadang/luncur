@@ -187,7 +187,9 @@ func TestRetryDeleteAndJSON(t *testing.T) {
 	if got := DomainJSON(store.Domain{Hostname: "a.example.com"}, ""); got["dns_warning"] != nil {
 		t.Fatalf("empty warning included: %+v", got)
 	}
-	if CertSecretName("web", "www.example.com") != CertSecretName("web", "www.example.com") {
+	n1 := CertSecretName("web", "www.example.com")
+	n2 := CertSecretName("web", "www.example.com")
+	if n1 == "" || n1 != n2 {
 		t.Fatal("cert secret name not deterministic")
 	}
 }
