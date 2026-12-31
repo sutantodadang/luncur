@@ -189,42 +189,6 @@ func (s *server) handleUIAccountEmail(w http.ResponseWriter, r *http.Request, u 
 	http.Redirect(w, r, "/ui/account?ok=email", http.StatusSeeOther)
 }
 
-// handleUITokens lists the caller's own tokens — the UI twin of
-// GET /v1/tokens. The web session rides the same table (name "session").
-func (s *server) handleUITokens(w http.ResponseWriter, r *http.Request, u store.User) {
-	tokens, err := s.st.ListTokens(u.ID)
-	if err != nil {
-		log.Printf("ui tokens: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	s.renderPage(w, r, "tokens.html", map[string]any{
-		"User": u, "Tokens": tokens,
-		"CSRF": s.csrf(w, r), "IsAdmin": u.Role == "admin",
-	})
-}
-
-// handleUITokenRevoke revokes one of the caller's tokens. Revoking the
-// current session's token logs the browser out on the next request.
-func (s *server) handleUITokenRevoke(w http.ResponseWriter, r *http.Request, u store.User) {
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid token id", http.StatusBadRequest)
-		return
-	}
-	if err := s.st.RevokeToken(u.ID, id); err != nil && !errors.Is(err, store.ErrNotFound) {
-		log.Printf("ui revoke token: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	flash(w, "ok", "token revoked")
-	http.Redirect(w, r, "/ui/tokens", http.StatusSeeOther)
-}
-
 func (s *server) handleUIInviteCreate(w http.ResponseWriter, r *http.Request, u store.User) {
 	if !s.uiAdmin(w, u) {
 		return

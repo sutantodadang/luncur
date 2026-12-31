@@ -115,7 +115,7 @@ func TestListAndDeleteUsers(t *testing.T) {
 	s := openTest(t)
 	a, _ := s.CreateUser("a@example.com", "password123", "admin")
 	b, _ := s.CreateUser("b@example.com", "password123", "member")
-	if _, err := s.CreateToken(b.ID, "t1"); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO api_tokens (user_id, hash, name) VALUES (?, 'hash-t1', 't1')`, b.ID); err != nil {
 		t.Fatal(err)
 	}
 	list, err := s.ListUsers()
@@ -132,7 +132,8 @@ func TestListAndDeleteUsers(t *testing.T) {
 		t.Fatalf("second delete: %v", err)
 	}
 	// Cascade: b's token is gone.
-	if l, _ := s.ListTokens(b.ID); len(l) != 0 {
-		t.Fatalf("tokens survived user delete: %+v", l)
+	var remaining int
+	if err := s.db.QueryRow(`SELECT count(*) FROM api_tokens WHERE user_id = ?`, b.ID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("tokens survived user delete: count=%d err=%v", remaining, err)
 	}
 }

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -31,7 +32,7 @@ func seedUserToken(t *testing.T, st *store.Store, email, role string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := st.CreateToken(u.ID, "test")
+	tok, err := testTokenService(st).CreateAPI(context.Background(), u.ID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
