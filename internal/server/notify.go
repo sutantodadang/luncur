@@ -6,10 +6,8 @@ import (
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
 )
 
-const defaultNotifyEvents = notificationservices.DefaultEvents
 const errTailLimit = notificationservices.ErrTailLimit
 
-var notifyEventNames = notificationservices.EventNames
 var notifyFormats = notificationservices.Formats
 
 func validNotifyEvents(v string) bool              { return notificationservices.ValidEvents(v) }
@@ -59,13 +57,9 @@ func (s *server) sendNotify(ev notifyEvent) {
 	}
 }
 
-func notifySubjectLine(ev notifyEvent) string {
-	return notificationservices.SubjectLine(toNotificationsEvent(ev))
-}
 func notifyMessage(ev notifyEvent) string {
 	return notificationservices.Message(toNotificationsEvent(ev))
 }
-func notifyStatus(event string) string { return notificationservices.Status(event) }
 
 func buildNotifyPayload(format, chat string, ev notifyEvent, now time.Time) ([]byte, error) {
 	return notificationservices.BuildPayload(format, chat, toNotificationsEvent(ev), now)
