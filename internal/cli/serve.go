@@ -16,6 +16,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	auditexporters "github.com/sutantodadang/luncur/internal/audit/exporters"
+	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/build"
 	"github.com/sutantodadang/luncur/internal/gitssh"
 	"github.com/sutantodadang/luncur/internal/kube"
@@ -53,6 +55,7 @@ func runStartupKubeOperation(timeout time.Duration, operation func(context.Conte
 
 func serveCmd() *cobra.Command {
 	var dbPath, listen, bootstrap, kubeconfig, secretKeyFile, externalIP string
+	var auditExportURL string
 	var dataDir, builderImage, registryHost string
 	var sshListen, sshHostKeyFile string
 	var certProvider, gatewayProvider, acmeEmail string
@@ -61,6 +64,14 @@ func serveCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Run the luncur API server",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			var auditExporter auditservices.AuditExporter
+			if auditExportURL != "" {
+				exporter, err := auditexporters.NewHTTPAuditExporter(auditExportURL, nil)
+				if err != nil {
+					return err
+				}
+				auditExporter = exporter
+			}
 			st, err := store.Open(dbPath)
 			if err != nil {
 				return err
@@ -187,6 +198,7 @@ func serveCmd() *cobra.Command {
 				RegistryHost:  registryHost,
 				SecretKeyPath: keyFile,
 				Version:       version,
+				AuditExporter: auditExporter,
 			})
 			srv := &http.Server{
 				Addr:              listen,
@@ -264,5 +276,6 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&certProvider, "cert-provider", "", "TLS cert provider to persist: builtin, traefik, or cert-manager (empty keeps the existing setting)")
 	cmd.Flags().StringVar(&gatewayProvider, "gateway-provider", "", "gateway provider to persist: traefik or seimbang (empty keeps existing setting)")
 	cmd.Flags().StringVar(&acmeEmail, "acme-email", "", "email for Let's Encrypt account registration (empty keeps the existing setting)")
+	cmd.Flags().StringVar(&auditExportURL, "audit-export-url", "", "optional trusted HTTP audit collector URL (metadata only, async best-effort)")
 	return cmd
 }
