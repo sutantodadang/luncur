@@ -62,6 +62,7 @@ import (
 	logsrouters "github.com/sutantodadang/luncur/internal/logs/routers"
 	logsservices "github.com/sutantodadang/luncur/internal/logs/services"
 	"github.com/sutantodadang/luncur/internal/mail"
+	mailerservices "github.com/sutantodadang/luncur/internal/mailer/services"
 	netpolservices "github.com/sutantodadang/luncur/internal/netpolicy/services"
 	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
@@ -193,7 +194,8 @@ type server struct {
 	nowFn  func() time.Time
 
 	// mailer builds the invite Mailer from settings; tests override it.
-	mailer func() (mail.Mailer, error)
+	mailer    func() (mail.Mailer, error)
+	mailerSvc mailerservices.Service
 
 	// dnsProvider builds the DNS-01 provider from settings; tests override.
 	dnsProvider    func() (dns.Provider, error)
