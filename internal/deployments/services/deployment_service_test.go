@@ -9,14 +9,13 @@ import (
 )
 
 type fakeDeploymentRepo struct {
-	createErr     error
-	createCalls   int
-	rolledBack    bool
-	lastParams    repositories.CreateParams
-	stored        map[string]repositories.Deployment
-	notFound      bool
-	unfinishedErr error
-	err           error
+	createErr   error
+	createCalls int
+	rolledBack  bool
+	lastParams  repositories.CreateParams
+	stored      map[string]repositories.Deployment
+	notFound    bool
+	err         error
 }
 
 func newFakeDeploymentRepo() *fakeDeploymentRepo {
