@@ -17,6 +17,9 @@ import (
 
 	"github.com/sutantodadang/luncur/internal/acme"
 	"github.com/sutantodadang/luncur/internal/ai"
+	appmetricsrepositories "github.com/sutantodadang/luncur/internal/appmetrics/repositories"
+	appmetricsrouters "github.com/sutantodadang/luncur/internal/appmetrics/routers"
+	appmetricsservices "github.com/sutantodadang/luncur/internal/appmetrics/services"
 	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
 	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
@@ -89,6 +92,7 @@ type server struct {
 	doctor         doctorservices.DoctorService
 	backup         backupservices.BackupService
 	invites        invitesservices.InviteService
+	appMetrics     appmetricsservices.MetricsService
 
 	src             *build.Source
 	builderImage    string
@@ -252,15 +256,21 @@ func newServer(d Deps) *server {
 		inviteService = invitesservices.NewInviteManagementService(invitesrepositories.NewSQLiteInviteRepository(d.Store.DB()))
 	}
 	var doctorService doctorservices.DoctorService
+	var metricsService appmetricsservices.MetricsService
 	if d.Store != nil {
 		var kubeDep doctorservices.Kubernetes
+		var kubeMetrics appmetricsrepositories.KubeMetrics
 		if d.Kube != nil {
 			kubeDep = d.Kube
+			kubeMetrics = appmetricsrepositories.NewKubeMetricsAdapter(d.Kube)
 		}
 		doctorService = doctorservices.NewCheckService(
 			doctorrepositories.NewStoreDoctorRepository(d.Store),
 			kubeDep,
 			doctorrepositories.NewRegistryDoctorRepository(registryHost),
+		)
+		metricsService = appmetricsservices.NewAppMetricsService(
+			appmetricsrepositories.NewStoreMetricsRepository(d.Store), kubeMetrics,
 		)
 	}
 	s := &server{
@@ -272,6 +282,7 @@ func newServer(d Deps) *server {
 		tokens:          tokenService,
 		doctor:          doctorService,
 		invites:         inviteService,
+		appMetrics:      metricsService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -370,7 +381,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /metrics/prometheus", s.handlePrometheus)
 	mux.HandleFunc("POST /v1/login", s.rateLimited(s.handleLogin))
 	mux.HandleFunc("GET /v1/me", s.authed(s.handleMe))
 	mux.HandleFunc("PUT /v1/me/password", s.authed(s.handleChangePassword))
@@ -473,7 +483,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleDeleteOverride))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/raw", s.authed(s.handleRawManifest))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/logs", s.authed(s.handleRuntimeLogs))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/metrics", s.authed(s.handleAppMetrics))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/metrics/history", s.authed(s.handleAppMetricsHistory))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/pods", s.authed(s.handleAppPods))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/forward", s.authed(s.handleForwardApp))
@@ -584,6 +593,22 @@ func (s *server) handler() http.Handler {
 		EmailInvite: func(r *http.Request, addr string, inv invitesrepositories.Invite) error {
 			return s.emailInvite(r, addr, inv)
 		},
+	})
+	appmetricsrouters.RegisterRoutes(mux, appmetricsrouters.Dependencies{
+		Service: s.appMetrics,
+		Authed:  s.authed,
+		ResolveApp: func(w http.ResponseWriter, r *http.Request, u store.User) (string, string, int64, bool) {
+			p, env, ok := s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return "", "", 0, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return "", "", 0, false
+			}
+			return env.Namespace, a.Name, a.ID, true
+		},
+		Token: func(context.Context) (string, error) { return s.sealedSetting("metrics_token") },
 	})
 	s.uiRoutes(mux)
 
