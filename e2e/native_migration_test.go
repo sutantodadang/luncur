@@ -15,7 +15,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
@@ -147,7 +149,7 @@ func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Inte
 	if err != nil || after.UID != source.UID || after.Generation != source.Generation || *after.Spec.Replicas != 1 {
 		t.Fatalf("source changed: %v", err)
 	}
-	if _, err = s.Activate(ctx, p, st.UID, true); err == nil {
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil {
 		t.Fatal("activation accepted while legacy source still desired replicas")
 	}
 	scale, err := kube.AppsV1().Deployments(req.SourceNamespace).GetScale(ctx, req.Name, metav1.GetOptions{})
@@ -167,7 +169,7 @@ func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Inte
 	}); err != nil {
 		t.Fatal(err)
 	}
-	proposed, err := s.Activate(ctx, p, st.UID, true)
+	proposed, err := s.Activate(ctx, p, st.UID, true, false)
 	if err != nil || proposed.Replicas != 1 || proposed.Staged {
 		t.Fatalf("activation admission dry-run: %+v %v", proposed, err)
 	}
@@ -194,5 +196,66 @@ func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Inte
 	}
 	if _, err = kube.CoreV1().Secrets(req.SourceNamespace).Get(ctx, secretName, metav1.GetOptions{}); err != nil {
 		t.Fatal("source config was deleted:", err)
+	}
+	exerciseNativeExistingPVC(t, ctx, kube, client, req.TargetNamespace)
+}
+
+// The claim is deliberately Pending with no automatic provisioner; zero
+// replicas avoid mounting it. This verifies real API admission, ownership
+// boundaries and the generated workload, not storage contents or restore.
+func exerciseNativeExistingPVC(t *testing.T, ctx context.Context, kube kubernetes.Interface, client dynamic.Interface, ns string) {
+	t.Helper()
+	noClass := ""
+	claim, err := kube.CoreV1().PersistentVolumeClaims(ns).Create(ctx, &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "independent-data"},
+		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: &noClass, AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := client.Resource(native.ApplicationGVR).Namespace(ns)
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": native.APIVersion, "kind": native.Kind, "metadata": map[string]any{"name": "pvc-demo", "namespace": ns},
+		"spec": map[string]any{"kind": "worker", "image": "registry.invalid/app@sha256:" + strings.Repeat("a", 64), "replicas": int64(0), "volumeMounts": []any{map[string]any{"name": "data", "claimName": claim.Name, "mountPath": "/data"}}},
+	}}
+	unsafe := app.DeepCopy()
+	_ = unstructured.SetNestedField(unsafe.Object, int64(2), "spec", "replicas")
+	if _, err = apps.Create(ctx, unsafe, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsInvalid(err) {
+		t.Fatalf("writable PVC with multiple replicas not rejected: %v", err)
+	}
+	if _, err = apps.Create(ctx, app, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		d, e := kube.AppsV1().Deployments(ns).Get(ctx, "native-pvc-demo", metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return false, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		if d.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType || len(d.Spec.Template.Spec.Volumes) != 1 || d.Spec.Template.Spec.Volumes[0].PersistentVolumeClaim.ClaimName != claim.Name || *d.Spec.Replicas != 0 {
+			t.Fatal("unsafe PVC Deployment")
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	propagation := metav1.DeletePropagationForeground
+	if err = apps.Delete(ctx, "pvc-demo", metav1.DeleteOptions{PropagationPolicy: &propagation}); err != nil {
+		t.Fatal(err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		_, e := apps.Get(ctx, "pvc-demo", metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return true, nil
+		}
+		return false, e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := kube.CoreV1().PersistentVolumeClaims(ns).Get(ctx, claim.Name, metav1.GetOptions{})
+	if err != nil || got.UID != claim.UID || len(got.OwnerReferences) != 0 {
+		t.Fatalf("independent PVC changed: %v", err)
 	}
 }

@@ -81,6 +81,9 @@ func (s Service) inventory(ctx context.Context, req Request, checkTarget bool) (
 	if target.Labels["app.kubernetes.io/managed-by"] == "luncur" {
 		p.block("target must not be managed by legacy Luncur")
 	}
+	if err := s.checkVolumes(ctx, &p); err != nil {
+		return Plan{}, err
+	}
 	if err := s.checkRefs(ctx, &p); err != nil {
 		return Plan{}, err
 	}
@@ -370,7 +373,7 @@ func (s Service) Rollback(ctx context.Context, namespace, name, expectedUID stri
 // by its own owner and no legacy Pods remain. Traffic remains private.
 // The caller must freeze concurrent deployment/config/scale operations;
 // Kubernetes cannot transact across all source and destination objects.
-func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string, dryRun bool) (Status, error) {
+func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string, dryRun bool, volumesConfirmed bool) (Status, error) {
 	expectedID := reviewed.ID
 	if reviewed.Version != 1 || expectedID == "" || expectedUID == "" {
 		return Status{}, fmt.Errorf("reviewed plan and target UID required")
@@ -380,6 +383,9 @@ func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string
 	}
 	if reviewed.Desired.Replicas == nil || (*reviewed.Desired.Replicas == 0 && reviewed.Desired.Scaling == nil) || reviewed.Desired.Route != nil {
 		return Status{}, fmt.Errorf("reviewed plan has no active workload or unexpectedly contains a route")
+	}
+	if len(reviewed.Desired.VolumeMounts) > 0 && (!reviewed.Request.RestoredVolumes || !volumesConfirmed) {
+		return Status{}, fmt.Errorf("verify final PVC restore after source quiescence and explicitly confirm it before activation")
 	}
 	req := reviewed.Request
 	if err := req.validate(); err != nil {
@@ -400,7 +406,7 @@ func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string
 	if err != nil {
 		return Status{}, err
 	}
-	if len(current.Blockers) > 0 || current.SourceUID != reviewed.SourceUID || current.SourceNamespaceUID != reviewed.SourceNamespaceUID || current.TargetNamespaceUID != reviewed.TargetNamespaceUID || current.SourceImage != reviewed.SourceImage || current.SourceServiceVersion != reviewed.SourceServiceVersion || !reflect.DeepEqual(current.References, reviewed.References) {
+	if len(current.Blockers) > 0 || current.SourceUID != reviewed.SourceUID || current.SourceNamespaceUID != reviewed.SourceNamespaceUID || current.TargetNamespaceUID != reviewed.TargetNamespaceUID || current.SourceImage != reviewed.SourceImage || current.SourceServiceVersion != reviewed.SourceServiceVersion || !reflect.DeepEqual(current.References, reviewed.References) || !reflect.DeepEqual(current.VolumeClaims, reviewed.VolumeClaims) {
 		return Status{}, fmt.Errorf("source, target or configuration changed; do not activate")
 	}
 	if current.Desired.Replicas == nil || *current.Desired.Replicas != 0 || current.Desired.Scaling != nil || current.SourceHPAVersion != "" {
@@ -469,4 +475,56 @@ func sameSpec(a, b map[string]any) bool {
 	left, e1 := json.Marshal(a)
 	right, e2 := json.Marshal(b)
 	return e1 == nil && e2 == nil && string(left) == string(right)
+}
+
+func (s Service) checkVolumes(ctx context.Context, p *Plan) error {
+	for _, m := range p.Desired.VolumeMounts {
+		a, err := s.Kube.CoreV1().PersistentVolumeClaims(p.Request.SourceNamespace).Get(ctx, m.ClaimName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			p.block("source PVC missing: " + m.ClaimName)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read source PVC %s: %w", m.ClaimName, err)
+		}
+		b, err := s.Kube.CoreV1().PersistentVolumeClaims(p.Request.TargetNamespace).Get(ctx, m.ClaimName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			p.block("restore and pre-provision target PVC: " + m.ClaimName)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read target PVC %s: %w", m.ClaimName, err)
+		}
+		if !boundFilesystem(a) || !boundFilesystem(b) || a.UID == b.UID || a.Spec.VolumeName == b.Spec.VolumeName {
+			p.block("PVCs must be distinct, Bound filesystem claims backed by different PVs: " + m.ClaimName)
+		}
+		if !m.ReadOnly && !hasAccess(b, corev1.ReadWriteOnce, corev1.ReadWriteMany, corev1.ReadWriteOncePod) {
+			p.block("target PVC does not advertise writable access: " + m.ClaimName)
+		}
+		multi := p.Desired.Replicas != nil && *p.Desired.Replicas > 1 || p.Desired.Scaling != nil && p.Desired.Scaling.MaxReplicas > 1
+		if multi && !hasAccess(b, corev1.ReadOnlyMany, corev1.ReadWriteMany) {
+			p.block("multi-replica restored PVC requires RWX or ROX access: " + m.ClaimName)
+		}
+		sourceCap, targetCap := a.Status.Capacity[corev1.ResourceStorage], b.Status.Capacity[corev1.ResourceStorage]
+		sourceReq := a.Spec.Resources.Requests[corev1.ResourceStorage]
+		if sourceCap.Sign() <= 0 || targetCap.Cmp(sourceCap) < 0 || targetCap.Cmp(sourceReq) < 0 {
+			p.block("target PVC capacity is insufficient: " + m.ClaimName)
+		}
+		p.VolumeClaims = append(p.VolumeClaims, VolumeClaim{Name: m.ClaimName, SourceIdentity: identity(a), TargetIdentity: identity(b), SourcePV: a.Spec.VolumeName, TargetPV: b.Spec.VolumeName, SourceCapacity: sourceCap.String(), TargetCapacity: targetCap.String()})
+	}
+	return nil
+}
+func boundFilesystem(p *corev1.PersistentVolumeClaim) bool {
+	return p.DeletionTimestamp == nil && identity(p) != "" && p.Status.Phase == corev1.ClaimBound && p.Spec.VolumeName != "" && (p.Spec.VolumeMode == nil || *p.Spec.VolumeMode == corev1.PersistentVolumeFilesystem)
+}
+
+func hasAccess(p *corev1.PersistentVolumeClaim, modes ...corev1.PersistentVolumeAccessMode) bool {
+	for _, a := range p.Spec.AccessModes {
+		for _, m := range modes {
+			if a == m {
+				return true
+			}
+		}
+	}
+	return false
 }

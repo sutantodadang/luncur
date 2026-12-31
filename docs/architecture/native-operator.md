@@ -41,6 +41,32 @@ route:
 
 The route config belongs under `spec`. The controller reports progress until the route reports Accepted and ResolvedRefs for the current generation. This is not external HTTP reachability or a certificate probe. Remove all application routes before disabling Gateway mode. Restrict allowed hostnames and namespace attachment on your gateway/admission configuration; only trusted users should create routes.
 
+## Existing persistent volumes (opt-in)
+
+A native web or worker Application can mount independently provisioned
+same-namespace filesystem PVCs. No PVC is created, resized, adopted or
+deleted by the operator; administrators own backup/restore and storage lifecycle.
+
+```yaml
+spec:
+  image: registry.example.com/app@sha256:<verified-digest>
+  kind: worker
+  replicas: 1
+  volumeMounts:
+    - name: data
+      claimName: restored-data
+      mountPath: /data
+```
+
+Mount names, claims and canonical paths must be unique; root, overlapping
+and reserved paths are rejected. At most 16 PVCs are supported. Any writable
+mount limits the Application to one replica without HPA; all volume-bearing
+Deployments use Recreate so old and new Pods do not overlap during replacement.
+For read-only multi-replica mounts provision appropriate shared storage;
+Kubernetes/CSI enforce attachment and access mode. This does not provide
+state replication or guarantee zero downtime/storage HA. Deleting an
+Application does not delete the referenced PVC.
+
 ## Immutable releases and promotion
 
 Update existing experimental installations by applying the updated native Kustomize manifests **before** starting a new operator image. Both the Application and Release CRDs and the updated read-only Release RBAC are required. Existing direct-image Applications still work without changes.

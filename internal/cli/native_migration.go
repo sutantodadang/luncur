@@ -19,13 +19,14 @@ func migrateCmd() *cobra.Command {
 	root := &cobra.Command{Use: "migrate", Short: "Plan explicit runtime migrations"}
 	native := &cobra.Command{Use: "native", Short: "Stage a supported legacy workload in a separate native namespace"}
 	var source, target, kubeconfig, kubeContext, image, planID, uid, planFile string
-	var activationDryRun bool
+	var activationDryRun, restoredVolumes, confirmVolumeRestore bool
 	var dryRun bool
 	native.PersistentFlags().StringVar(&source, "source-namespace", "", "Legacy workload namespace (plan/apply)")
 	native.PersistentFlags().StringVarP(&target, "namespace", "n", "", "Existing restricted native namespace")
 	native.PersistentFlags().StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig path (standard loading rules by default)")
 	native.PersistentFlags().StringVar(&kubeContext, "context", "", "Kubernetes context (current context by default)")
 	native.PersistentFlags().StringVar(&image, "image", "", "Independently verified digest-pinned source image (plan/apply)")
+	native.PersistentFlags().BoolVar(&restoredVolumes, "restored-volumes", false, "Plan/apply independently restored, same-name target PVCs")
 	connect := func() (nativemigration.Service, error) {
 		loading := clientcmd.NewDefaultClientConfigLoadingRules()
 		loading.ExplicitPath = kubeconfig
@@ -42,7 +43,7 @@ func migrateCmd() *cobra.Command {
 		return nativemigration.Service{Kube: typed, Dynamic: dyn}, err
 	}
 	request := func(name string) nativemigration.Request {
-		return nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: name, Image: image}
+		return nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: name, Image: image, RestoredVolumes: restoredVolumes}
 	}
 	printJSON := func(cmd *cobra.Command, v any) error {
 		e := json.NewEncoder(cmd.OutOrStdout())
@@ -147,7 +148,7 @@ func migrateCmd() *cobra.Command {
 		}
 		ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
 		defer cancel()
-		result, err := s.Activate(ctx, reviewed, uid, activationDryRun)
+		result, err := s.Activate(ctx, reviewed, uid, activationDryRun, confirmVolumeRestore)
 		if err != nil {
 			return err
 		}
@@ -156,6 +157,7 @@ func migrateCmd() *cobra.Command {
 	activate.Flags().StringVar(&planFile, "plan-file", "", "Previously reviewed plan JSON")
 	activate.Flags().StringVar(&uid, "uid", "", "Untouched staging Application UID")
 	activate.Flags().BoolVar(&activationDryRun, "dry-run", false, "Server-side dry-run; do not activate")
+	activate.Flags().BoolVar(&confirmVolumeRestore, "confirm-volume-restore", false, "Confirm final target PVC restore and data integrity after source Pods stopped")
 	native.AddCommand(plan, apply, status, rollback, activate)
 	root.AddCommand(native)
 	return root
