@@ -48,6 +48,7 @@ nav:
   - Native runtime (experimental):
       - Operator: architecture/native-operator.md
       - Build pipeline: architecture/native-build.md
+      - PostgreSQL add-on: architecture/native-postgres.md
       - Live dashboard: architecture/native-dashboard.md
       - Dashboard team access: architecture/native-dashboard-team.md
       - Dashboard mutations: architecture/native-dashboard-mutations.md

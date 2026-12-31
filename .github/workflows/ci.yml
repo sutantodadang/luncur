@@ -80,6 +80,27 @@ jobs:
         env:
           KUBECONFIG: /home/runner/.kube/config
           LUNCUR_NATIVE_BUILD_TEST_IMAGE: luncur-native-builder:e2e
+      - name: Validate optional PostgreSQL manifests against upstream CNPG schemas
+        # CRDs only, not the operator or a running DB. Immutable upstream v1.28.1
+        # revision and Git blob identities prevent unnoticed schema drift.
+        env:
+          KUBECONFIG: /home/runner/.kube/config
+          LUNCUR_CNPG_SCHEMA_TEST: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cnpg-schemas
+          revision=1ecc48340a5fcc7243773bb8d84e59e24d6909a3
+          for entry in clusters:ed9004568dd24bb48829ecc605d4c6a642139363 backups:b1182954bee3abbd9c2fb399bc2fc9cc7225a75b scheduledbackups:adce85ef425f0568a56a074594779109a367c086; do
+            resource=${entry%:*}
+            sha=${entry#*:}
+            file="/tmp/cnpg-schemas/$resource.yaml"
+            curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+              "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/$revision/config/crd/bases/postgresql.cnpg.io_$resource.yaml" -o "$file"
+            test "$(git hash-object "$file")" = "$sha"
+            kubectl apply --server-side -f "$file"
+            kubectl wait --for=condition=Established "crd/$resource.postgresql.cnpg.io" --timeout=60s
+          done
+          go test -tags e2e ./e2e -run '^TestNativePostgresSchema$' -count=1 -v -timeout 2m
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
