@@ -1,31 +1,15 @@
-package cli
+package sshkey
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 )
 
-// defaultPubKeyPath returns the first standard public key found in ~/.ssh.
-func defaultPubKeyPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	for _, name := range []string{"id_ed25519.pub", "id_rsa.pub", "id_ecdsa.pub"} {
-		p := filepath.Join(home, ".ssh", name)
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
-	}
-	return "", fmt.Errorf("no public key found in ~/.ssh (looked for id_ed25519.pub, id_rsa.pub, id_ecdsa.pub); pass a path explicitly")
-}
-
-func sshKeyCmd() *cobra.Command {
+// NewCommand builds the `luncur ssh-key` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "ssh-key",
 		Short: "Manage SSH public keys for git push",
@@ -37,32 +21,15 @@ func sshKeyCmd() *cobra.Command {
 		Short: "Register a public key",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
 			path := ""
 			if len(args) == 1 {
 				path = args[0]
-			} else if path, err = defaultPubKeyPath(); err != nil {
-				return err
 			}
-			b, err := os.ReadFile(path)
+			resolvedName, fp, err := svc.Add(path, name)
 			if err != nil {
 				return err
 			}
-			if name == "" {
-				if h, err := os.Hostname(); err == nil {
-					name = h
-				} else {
-					name = "key"
-				}
-			}
-			fp, err := c.AddSSHKey(name, string(b))
-			if err != nil {
-				return err
-			}
-			cmd.Printf("added %s (%s)\n", name, fp)
+			cmd.Printf("added %s (%s)\n", resolvedName, fp)
 			return nil
 		},
 	}
@@ -73,11 +40,7 @@ func sshKeyCmd() *cobra.Command {
 		Short: "List registered keys",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			keys, err := c.ListSSHKeys()
+			keys, err := svc.List()
 			if err != nil {
 				return err
 			}
@@ -95,15 +58,11 @@ func sshKeyCmd() *cobra.Command {
 		Short: "Remove a key",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
 			id, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
 				return fmt.Errorf("invalid id %q", args[0])
 			}
-			return c.DeleteSSHKey(id)
+			return svc.Remove(id)
 		},
 	}
 
