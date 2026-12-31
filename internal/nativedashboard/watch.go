@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"sync"
 
+	"github.com/sutantodadang/luncur/internal/metrics"
 	"github.com/sutantodadang/luncur/internal/native"
 	"github.com/sutantodadang/luncur/internal/nativebuild"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,40 +63,55 @@ type Dashboard struct {
 	registrations []cache.ResourceEventHandlerRegistration
 	kinds         []string
 	scope         []resource
+	reg           *metrics.Registry
+	m             *dashboardMetrics
 }
 
-// New constructs the read-only dashboard; Run starts the watches.
+// New constructs the read-only dashboard with its own metrics registry.
 func New(client dynamic.Interface, cfg Config) (*Dashboard, error) {
+	return NewWithMetrics(client, cfg, metrics.NewRegistry())
+}
+
+// NewWithMetrics lets the caller share a registry with Kubernetes transport
+// instrumentation and serve it on the configured metrics listener.
+func NewWithMetrics(client dynamic.Interface, cfg Config, reg *metrics.Registry) (*Dashboard, error) {
 	if client == nil {
 		return nil, fmt.Errorf("dashboard requires a Kubernetes client")
 	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	if reg == nil {
+		return nil, fmt.Errorf("dashboard requires a metrics registry")
+	}
 	res := resources(cfg)
 	sources := make([]source, 0, len(res))
 	for _, r := range res {
 		sources = append(sources, r.source)
 	}
-	d := &Dashboard{hub: newHub(sources, cfg.MaxClients), scope: res}
+	m := newDashboardMetrics(reg)
+	d := &Dashboard{hub: newHubWithMetrics(sources, cfg.MaxClients, m), scope: res, reg: reg, m: m}
 	for _, r := range res {
-		i, reg, err := d.informer(client, r)
+		i, registration, err := d.informer(client, r)
 		if err != nil {
 			return nil, err
 		}
 		d.informers = append(d.informers, i)
-		d.registrations = append(d.registrations, reg)
+		d.registrations = append(d.registrations, registration)
 		d.kinds = append(d.kinds, r.source.Kind)
 	}
 	return d, nil
 }
+
+// Metrics exposes this dashboard's Prometheus text endpoint.
+func (d *Dashboard) Metrics() http.Handler { return d.reg.Handler() }
 
 func boolPtr(v bool) *bool { return &v }
 
 func (d *Dashboard) informer(client dynamic.Interface, r resource) (cache.SharedIndexInformer, cache.ResourceEventHandlerRegistration, error) {
 	ri := client.Resource(r.gvr).Namespace(r.source.Namespace)
 	kind := r.source.Kind
-	health := &watchHealth{hub: d.hub, kind: kind}
+	health := &watchHealth{hub: d.hub, kind: kind, m: d.m}
 	lw := &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
 			o.LabelSelector = r.selector
@@ -192,17 +209,24 @@ type watchHealth struct {
 	hub   *hub
 	kind  string
 	epoch uint64
+	m     *dashboardMetrics
 }
 
 func (h *watchHealth) failed() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.m != nil {
+		h.m.watchErrors.With(h.kind).Inc()
+	}
 	h.hub.updateSource(h.kind, nil, boolPtr(false), boolPtr(true))
 }
 func (h *watchHealth) wrap(ctx context.Context, w watch.Interface) watch.Interface {
 	h.mu.Lock()
 	h.epoch++
 	id := h.epoch
+	if h.m != nil {
+		h.m.watchConnections.With(h.kind).Inc()
+	}
 	h.hub.updateSource(h.kind, nil, boolPtr(true), boolPtr(false))
 	h.mu.Unlock()
 	wrapped := &observedWatch{delegate: w, done: make(chan struct{}), events: make(chan watch.Event)}

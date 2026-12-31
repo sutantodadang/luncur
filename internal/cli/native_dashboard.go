@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/sutantodadang/luncur/internal/metrics"
 	"github.com/sutantodadang/luncur/internal/nativedashboard"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -22,7 +24,7 @@ import (
 func nativeDashboardCmd() *cobra.Command {
 	var config nativedashboard.Config
 	var port int
-	var kubeconfig, kubeContext, teamURL, certFile, keyFile string
+	var kubeconfig, kubeContext, teamURL, certFile, keyFile, metricsAddr string
 	var inCluster, enableMutations bool
 	cmd := &cobra.Command{Use: "native-dashboard", Short: "Run the native Kubernetes dashboard (local or authenticated TLS)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if err := config.Validate(); err != nil {
@@ -66,11 +68,13 @@ func nativeDashboardCmd() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("kube config: %w", err)
 		}
+		reg := metrics.NewRegistry()
+		metrics.InstrumentRestConfig(cfg, reg)
 		client, err := dynamic.NewForConfig(cfg)
 		if err != nil {
 			return err
 		}
-		d, err := nativedashboard.New(client, config)
+		d, err := nativedashboard.NewWithMetrics(client, config, reg)
 		if err != nil {
 			return err
 		}
@@ -93,6 +97,13 @@ func nativeDashboardCmd() *cobra.Command {
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		if metricsAddr != "" {
+			go func() {
+				if err := metrics.Serve(ctx, metricsAddr, d.Metrics()); err != nil && ctx.Err() == nil {
+					log.Printf("dashboard metrics listener: %v", err)
+				}
+			}()
+		}
 		watchCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		watchDone := make(chan struct{})
@@ -147,6 +158,7 @@ func nativeDashboardCmd() *cobra.Command {
 	flags.StringVar(&certFile, "tls-cert-file", "", "TLS certificate chain for team mode")
 	flags.StringVar(&keyFile, "tls-key-file", "", "TLS private key for team mode")
 	flags.IntVar(&config.MaxClients, "max-clients", 128, "Maximum concurrent event streams per dashboard process")
+	flags.StringVar(&metricsAddr, "metrics-address", "", "Optional Prometheus metrics listen address (empty disables)")
 	flags.StringVar(&kubeconfig, "kubeconfig", "", "Kubeconfig path (standard loading rules by default)")
 	flags.StringVar(&kubeContext, "context", "", "Kubernetes context (default current)")
 	flags.BoolVar(&inCluster, "in-cluster", false, "Use the pod's service account for shared watches")

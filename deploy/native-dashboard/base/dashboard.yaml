@@ -59,6 +59,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: luncur-native-dashboard
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
     spec:
       serviceAccountName: luncur-native-dashboard
       terminationGracePeriodSeconds: 15
@@ -80,10 +84,12 @@ spec:
         - name: dashboard
           image: luncur-native:dev
           imagePullPolicy: IfNotPresent
-          args: [native-dashboard, --in-cluster, --namespace=luncur-apps]
+          args: [native-dashboard, --in-cluster, --namespace=luncur-apps, --metrics-address=:9090]
           ports:
             - name: http
               containerPort: 8080
+            - name: metrics
+              containerPort: 9090
           resources:
             requests: {cpu: 50m, memory: 64Mi}
             limits: {cpu: "1", memory: 256Mi}

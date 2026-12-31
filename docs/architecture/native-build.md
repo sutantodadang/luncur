@@ -63,6 +63,12 @@ luncur native-release promote hello hello-v1 -n luncur-apps
 
 The Build controller accepts the digest only from the successful runner container of an owned Job Pod; it records the repository selected at start so a configuration change cannot mislabel an existing build. Releases refer to digest, not the per-build push tag. Use registry retention policies that keep referenced digests available. Publishing a Release with an existing name fails instead of modifying it. The Release's source Build UID and commit are recorded, but are not a cryptographic attestation.
 
+## Metrics
+
+Pass `--metrics-address=:9090` to expose Prometheus metrics for Build
+reconciliations, queue depth, watch errors and build outcomes. The sample
+manifests enable this port. See [native observability](native-observability.md).
+
 ## Failure and retention
 
 A Build is immutable. The controller first records an attempt in status, then creates a deterministic UID-owned Job. It will not automatically re-create a lost/deleted Job or retry an ambiguous create across failover; create a new Build if necessary. Kubernetes Jobs are not an exactly-once execution guarantee, so pushes must tolerate retry at the infrastructure level. Job failures and missing/invalid digests do not create Releases. The Job uses backoff limit zero, a bounded deadline, and one Pod at a time; the actual BuildKit compute must be separately limited and cancelled/cleaned up by its operator when clients disconnect.

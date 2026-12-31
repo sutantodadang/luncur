@@ -42,6 +42,13 @@ Each replica limits simultaneous SSE clients (default 128, configurable with `--
 
 The initial dashboard is read-only by design. It shows the equivalent Kubernetes inspection command on every resource row and updates automatically after changes made with kubectl or native release/build commands. The default read-only mode does not replace the legacy panel or provide raw env editing, build submission, promotion, log querying or destructive actions. The optional [team mode](native-dashboard-team.md) authorizes read access by default, with [explicit authenticated Application mutations](native-dashboard-mutations.md) available separately. Audit/log retention remains in external collectors.
 
+## Metrics
+
+Pass `--metrics-address=:9090` (or a loopback address) to expose Prometheus
+metrics for HTTP requests, SSE connections, slow consumers, dropped events and
+watch health on a separate listener. It is disabled by default and never uses
+the dashboard's public/loopback origin. See [native observability](native-observability.md).
+
 ## Validate
 
 ```sh

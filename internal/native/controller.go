@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sutantodadang/luncur/internal/metrics"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,13 +34,29 @@ type Controller struct {
 	routes    bool
 	workers   int
 	queue     workqueue.TypedRateLimitingInterface[string]
+	reg       *metrics.Registry
+	m         *metrics.ControllerMetrics
+	mu        sync.Mutex
+	rollouts  map[string]rolloutState
 }
 
+// New constructs a controller with its own metrics registry.
 func New(client dynamic.Interface, namespace string, routes bool, workers int) (*Controller, error) {
+	return NewWithMetrics(client, namespace, routes, workers, metrics.NewRegistry())
+}
+
+// NewWithMetrics lets the caller share a registry with Kubernetes transport
+// instrumentation and serve it on the configured metrics listener.
+func NewWithMetrics(client dynamic.Interface, namespace string, routes bool, workers int, reg *metrics.Registry) (*Controller, error) {
 	if client == nil || namespace == "" || workers < 1 || workers > 32 {
 		return nil, fmt.Errorf("native controller needs a client, namespace and 1–32 workers")
 	}
-	return &Controller{client: client, namespace: namespace, routes: routes, workers: workers, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}, nil
+	if reg == nil {
+		return nil, fmt.Errorf("native controller needs a metrics registry")
+	}
+	c := &Controller{client: client, namespace: namespace, routes: routes, workers: workers, queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[string]())}
+	c.initMetrics(reg)
+	return c, nil
 }
 
 func (c *Controller) Run(ctx context.Context) error {
@@ -50,10 +67,16 @@ func (c *Controller) Run(ctx context.Context) error {
 	// Only cache our children, not every workload in a busy namespace.
 	children := dynamicinformer.NewFilteredDynamicSharedInformerFactory(c.client, 0, c.namespace, func(o *metav1.ListOptions) { o.LabelSelector = managedLabel + "=" + manager })
 	ai := apps.ForResource(ApplicationGVR).Informer()
+	if err := c.onWatchError(ai); err != nil {
+		return err
+	}
 	if err := ai.AddIndexers(cache.Indexers{releaseIndex: indexReleaseReference}); err != nil {
 		return err
 	}
 	releases := apps.ForResource(ReleaseGVR).Informer()
+	if err := c.onWatchError(releases); err != nil {
+		return err
+	}
 	enqueueRelease := func(obj any) { c.enqueueRelease(ai.GetIndexer(), obj) }
 	if _, err := releases.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: enqueueRelease,
@@ -87,6 +110,9 @@ func (c *Controller) Run(ctx context.Context) error {
 	synced := []cache.InformerSynced{ai.HasSynced, releases.HasSynced}
 	for _, gvr := range gvrs {
 		inf := children.ForResource(gvr).Informer()
+		if err := c.onWatchError(inf); err != nil {
+			return err
+		}
 		if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: c.enqueueChild, UpdateFunc: func(old, new any) { c.enqueueChild(old); c.enqueueChild(new) }, DeleteFunc: c.enqueueChild}); err != nil {
 			return err
 		}
@@ -97,12 +123,14 @@ func (c *Controller) Run(ctx context.Context) error {
 	defer func() { cancel(); apps.Shutdown(); children.Shutdown() }()
 	syncCtx, stopSync := context.WithTimeout(ctx, time.Minute)
 	defer stopSync()
+	syncStart := time.Now()
 	if !cache.WaitForCacheSync(syncCtx.Done(), synced...) {
 		if ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("native controller: informer sync failed")
 	}
+	c.m.InformerSynced(time.Since(syncStart))
 	var wg sync.WaitGroup
 	for i := 0; i < c.workers; i++ {
 		wg.Add(1)
@@ -118,9 +146,16 @@ func (c *Controller) Run(ctx context.Context) error {
 	return nil
 }
 
+func (c *Controller) onWatchError(inf cache.SharedIndexInformer) error {
+	return inf.SetWatchErrorHandlerWithContext(func(context.Context, *cache.Reflector, error) {
+		c.m.WatchError()
+	})
+}
+
 func (c *Controller) enqueueApp(obj any) {
 	if app, ok := obj.(*unstructured.Unstructured); ok && app.GetNamespace() == c.namespace {
 		c.queue.Add(app.GetName())
+		c.m.SetQueueDepth(c.queue.Len())
 	}
 }
 func (c *Controller) enqueueChild(obj any) {
@@ -134,6 +169,7 @@ func (c *Controller) enqueueChild(obj any) {
 	ref := metav1.GetControllerOf(child)
 	if ref != nil && ref.APIVersion == APIVersion && ref.Kind == Kind {
 		c.queue.Add(ref.Name)
+		c.m.SetQueueDepth(c.queue.Len())
 	}
 }
 func (c *Controller) process(ctx context.Context) bool {
@@ -141,7 +177,10 @@ func (c *Controller) process(ctx context.Context) bool {
 	if shutdown {
 		return false
 	}
-	defer c.queue.Done(key)
+	defer func() {
+		c.queue.Done(key)
+		c.m.SetQueueDepth(c.queue.Len())
+	}()
 	if ctx.Err() != nil {
 		c.queue.Forget(key)
 		return false
@@ -149,14 +188,24 @@ func (c *Controller) process(ctx context.Context) bool {
 	// Bound a stuck API call; retries use exponential backoff with global rate limiting.
 	op, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := c.reconcile(op, key); errors.Is(err, errRemovalPending) && ctx.Err() == nil {
+	start := time.Now()
+	err := c.reconcile(op, key)
+	elapsed := time.Since(start)
+	c.m.WorkqueueProcess(elapsed)
+	result := "success"
+	if errors.Is(err, errRemovalPending) && ctx.Err() == nil {
+		result = "requeue"
 		c.queue.Forget(key)
 		c.queue.AddAfter(key, time.Second)
+		c.m.Reconcile(result, elapsed)
 	} else if err != nil && ctx.Err() == nil {
+		result = "error"
 		log.Printf("native reconcile %s/%s: %v", c.namespace, key, err)
 		c.queue.AddRateLimited(key)
+		c.m.Reconcile(result, elapsed)
 	} else {
 		c.queue.Forget(key)
+		c.m.Reconcile(result, elapsed)
 	}
 	return true
 }

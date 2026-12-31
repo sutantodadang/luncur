@@ -1,0 +1,87 @@
+# Optional Prometheus Operator resources. Apply only when the monitoring
+# CRDs are installed. The base native manifests do not require them.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: luncur-native
+  namespace: luncur-native-system
+spec:
+  selector:
+    matchLabels:
+      luncur.dev/metrics: "true"
+  namespaceSelector:
+    matchNames: [luncur-native-system]
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: luncur-native
+  namespace: luncur-native-system
+spec:
+  groups:
+    - name: luncur-native.rules
+      rules:
+        - alert: LuncurReconcileErrors
+          expr: sum by (controller) (rate(luncur_reconcile_total{result="error"}[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Luncur controller reconciliations are failing
+            description: Controller {{ $labels.controller }} has retried failed reconciliations for 10 minutes.
+        - alert: LuncurKubernetesAPIThrottling
+          expr: sum by (method) (rate(luncur_kubernetes_api_requests_total{result="throttled"}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Luncur control plane is being throttled by the Kubernetes API
+            description: HTTP method {{ $labels.method }} received throttling responses for 5 minutes.
+        - alert: LuncurWatchErrors
+          expr: sum by (controller) (rate(luncur_watch_errors_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Luncur informer watches are failing
+            description: Controller {{ $labels.controller }} keeps receiving watch errors.
+        - alert: LuncurInformerNotSynced
+          expr: min by (controller) (luncur_informer_synced) == 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: Luncur informer cache is not synchronized
+            description: Controller {{ $labels.controller }} has not completed initial cache sync.
+        - alert: LuncurBuildFailures
+          expr: sum(rate(luncur_builds_total{result="failed"}[15m])) > 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: Luncur native builds are failing
+            description: Recent native Build jobs reached the Failed phase.
+        - alert: LuncurSSESlowConsumers
+          expr: sum(rate(luncur_sse_slow_consumers_total[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Luncur dashboard is disconnecting slow SSE clients
+            description: Bounded SSE buffers are filling faster than clients read them.
+        - alert: LuncurDashboardErrorRate
+          expr: |
+            sum(rate(luncur_http_requests_total{status="5xx"}[5m]))
+              / clamp_min(sum(rate(luncur_http_requests_total[5m])), 1)
+              > 0.05
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: Luncur dashboard 5xx error rate exceeds 5 percent
+            description: The native dashboard is returning server errors for 10 minutes.
