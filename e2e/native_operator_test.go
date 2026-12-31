@@ -180,6 +180,9 @@ func TestNativeOperatorRoundTrip(t *testing.T) {
 		}
 	}
 	exerciseNativeReleases(t, ctx, client, ns, apps, releases, deployments)
+	stop()
+	stop = nil
+	t.Run("replica-failover", func(t *testing.T) { exerciseNativeReplicaFailover(t, cfgPath, cfg, client) })
 }
 
 // Keep these Applications scaled to zero: exercise actual CRD admission,
