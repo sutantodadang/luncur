@@ -98,8 +98,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/projects/{project}/status-page", s.uiPage(s.handleUIStatusPage))
 	mux.HandleFunc("POST /ui/projects/{project}/incidents", s.uiPage(s.handleUIIncident))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/rollout/{action}", s.uiPage(s.handleUIRolloutAction))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/webhook", s.uiPage(s.handleUIWebhookEnable))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/webhook/disable", s.uiPage(s.handleUIWebhookDisable))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/env", s.uiPage(s.handleUIEnvSet))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/env/bulk", s.uiPage(s.handleUIEnvBulk))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/env/delete", s.uiPage(s.handleUIEnvUnset))
