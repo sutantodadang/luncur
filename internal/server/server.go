@@ -40,6 +40,8 @@ import (
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
 	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
+	domainsrouters "github.com/sutantodadang/luncur/internal/domains/routers"
+	domainservices "github.com/sutantodadang/luncur/internal/domains/services"
 	envcopyrouters "github.com/sutantodadang/luncur/internal/envcopy/routers"
 	envcopyservices "github.com/sutantodadang/luncur/internal/envcopy/services"
 	gatewayservices "github.com/sutantodadang/luncur/internal/gateway/services"
@@ -160,6 +162,7 @@ type server struct {
 	envCopy        envcopyservices.Service
 	preview        previewservices.Service
 	gpuQuota       gpuquotaservices.Service
+	domains        domainservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -430,6 +433,7 @@ func newServer(d Deps) *server {
 	s.logs = s.newLogsService()
 	s.gpuQuota = s.newGPUQuotaService(d.Store, d.Kube)
 	s.preview = s.newPreviewService(d.Store)
+	s.domains = s.newDomainsService(d.Store)
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
@@ -580,10 +584,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleListVolumes))
 	routeEnv(mux, "PATCH /v1/projects/{project}/apps/{app}/volumes/{name}", s.authed(s.handleUpdateVolume))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/volumes/{name}", s.authed(s.handleDeleteVolume))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/domains", s.authed(s.handleAddDomain))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/domains", s.authed(s.handleListDomains))
-	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/domains/{hostname}", s.authed(s.handleDeleteDomain))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/domains/{hostname}/retry", s.authed(s.handleRetryDomain))
 	mux.HandleFunc("PUT /v1/projects/{project}/s3", s.authed(s.handleSetProjectS3))
 	mux.HandleFunc("GET /v1/projects/{project}/s3", s.authed(s.handleGetProjectS3))
 	mux.HandleFunc("DELETE /v1/projects/{project}/s3", s.authed(s.handleDeleteProjectS3))
@@ -1176,6 +1176,28 @@ func (s *server) handler() http.Handler {
 			}
 		},
 		Flash: flash,
+	})
+	domainsrouters.RegisterRoutes(mux, domainsrouters.Dependencies{
+		Service: s.domains,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveEnvRead: func(w http.ResponseWriter, r *http.Request, u store.User) (store.Project, store.Environment, bool) {
+			return s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+		},
+		ResolveEnvWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (store.Project, store.Environment, bool) {
+			return s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+		},
+		ResolveApp: func(w http.ResponseWriter, p store.Project, env store.Environment, name string) (store.App, bool) {
+			return s.requireApp(w, p, env, name)
+		},
+		RefuseEjected:         s.refuseEjected,
+		ResolveUIProjectWrite: s.uiProjectWrite,
+		ResolveUIApp:          s.uiApp,
+		ResolveUIAppEnv:       s.uiAppEnv,
+		Flash:                 flash,
+		RedirectApp: func(w http.ResponseWriter, r *http.Request, p store.Project, a store.App) {
+			uiRedirect(w, r, p, a, tabWire)
+		},
 	})
 	s.uiRoutes(mux)
 
