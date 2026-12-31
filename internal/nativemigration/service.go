@@ -73,6 +73,9 @@ func (s Service) inventory(ctx context.Context, req Request, checkTarget bool) (
 	if target.Labels["app.kubernetes.io/managed-by"] == "luncur" {
 		p.block("target must not be managed by legacy Luncur")
 	}
+	if err := s.checkRelease(ctx, &p); err != nil {
+		return Plan{}, err
+	}
 	if err := s.checkVolumes(ctx, &p); err != nil {
 		return Plan{}, err
 	}
@@ -119,6 +122,30 @@ func (s Service) deploymentPlan(ctx context.Context, req Request) (Plan, error) 
 		}
 	}
 	return translate(req, dep, svc, hpa), nil
+}
+
+// Select an independently published target Release for approver review.
+// Never manufacture a Release or bypass publisher/approver admission.
+// The UID and verified source digest are rechecked during apply and activation.
+func (s Service) checkRelease(ctx context.Context, p *Plan) error {
+	if p.Request.ReleaseName == "" {
+		return nil
+	}
+	ref, spec, err := native.ReadRelease(ctx, s.Dynamic, p.Request.TargetNamespace, p.Request.ReleaseName)
+	if apierrors.IsNotFound(err) {
+		p.block("publish the matching target Release before migration")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read valid target Release: %w", err)
+	}
+	if spec.Image != p.Desired.Image {
+		p.block("target Release digest must match the verified source image exactly")
+		return nil
+	}
+	p.Desired.Image = ""
+	p.Desired.ReleaseRef = &ref
+	return nil
 }
 
 // Compare explicitly provisioned destination configuration in memory. Only

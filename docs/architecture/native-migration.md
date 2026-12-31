@@ -1,9 +1,9 @@
 # Legacy to native migration (experimental)
 
-This is an additive, opt-in workflow for one supported Deployment at a time.
+This is an additive, opt-in workflow for one supported Deployment or CronJob at a time.
 It is not an in-place database conversion, a general-purpose Kubernetes
 migration tool, or a replacement for the existing installer. No commands here
-change the legacy Deployment, SQLite database, namespace, data or routing.
+change the legacy workload, SQLite database, namespace, data or routing.
 Do not switch the default runtime or advertise seamless upgrade until the
 remaining feature gaps and production acceptance checks are closed.
 
@@ -26,7 +26,7 @@ cutover. The plan is intentionally conservative.
 | Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; ad-hoc Jobs, model/GPU and training remain unsupported, and Build Jobs are not general-purpose app Jobs. |
 | Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
 | Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; app-specific PDB/priority and project/environment mapping are not automatically migrated. |
-| Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion and promotion workflow are manual. |
+| Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion is manual. Protected tenants can stage using an independently published matching Release. |
 | Backup schedules, notifications, uptime, metrics, status pages, audit history, AI/MCP, templates and addons | Not yet feature-equivalent in native mode. Keep legacy available until alternatives or explicit migration paths exist. |
 
 ## Prerequisites and boundaries
@@ -37,7 +37,8 @@ cutover. The plan is intentionally conservative.
   namespace with restricted Pod Security and its native controller installed.
 * The caller needs read access to the two namespaces, source Deployment,
   Services, HPAs, Pods, referenced Secrets/ConfigMaps in both namespaces and
-  destination native resources. Mutations require create/patch/delete access to
+  destination native resources, including Release read access when using
+  `--release`. Mutations require create/patch/delete access to
   the destination Application only. Keep these migration privileges separate
   from ordinary team access. No cluster-admin credential is manufactured.
 * Review and provision target configuration and registry credentials through
@@ -54,7 +55,16 @@ cutover. The plan is intentionally conservative.
   database/volume data outside this tool.
 * A protected-release admission policy may reject direct images. Use the
   established separate publisher/approver workflow for that tenant; this
-  migration must not bypass admission policies.
+  migration must not bypass admission policies. Have the authorized publisher
+  create an immutable target Release with the exact verified source digest.
+  Use the exclusive approver's credentials, with explicit read-only source
+  and destination inventory permissions, for plan/apply/activate. Supply
+  `--release=<name>` on **both** plan and apply. If the source still uses a
+  mutable tag, supply an independently verified `--image` as well. The
+  reviewed Application selects the Release by name and UID instead of a
+  direct image. A deleted/recreated, terminating or digest-mismatched Release
+  blocks apply/activation. Migration never publishes, modifies or deletes
+  Releases, and Kubernetes still authorizes every mutation.
 
 ## Plan and stage
 

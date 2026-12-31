@@ -43,6 +43,16 @@ func releaseForAction(ctx context.Context, client dynamic.Interface, namespace, 
 	return release, spec, err
 }
 
+// ReadRelease returns the immutable identity and validated spec of one
+// Release using the caller's existing namespace-scoped read permission.
+func ReadRelease(ctx context.Context, client dynamic.Interface, namespace, name string) (ReleaseRef, ReleaseSpec, error) {
+	release, spec, err := releaseForAction(ctx, client, namespace, name)
+	if err != nil {
+		return ReleaseRef{}, ReleaseSpec{}, err
+	}
+	return ReleaseRef{Name: release.GetName(), UID: release.GetUID()}, spec, nil
+}
+
 // ExportRelease reads only one release using the caller's Kubernetes
 // identity. Uploading the record is the responsibility of an external storage
 // client (e.g. aws s3 cp); release reconciliation never depends on that client.

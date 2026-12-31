@@ -34,6 +34,7 @@ type Request struct {
 	Name            string `json:"name"`
 	// Image is an independently verified digest pin of the same repository.
 	Image           string `json:"verifiedImage,omitempty"`
+	ReleaseName     string `json:"releaseName,omitempty"`
 	RestoredVolumes bool   `json:"restoredVolumes,omitempty"`
 	WorkloadKind    string `json:"workloadKind,omitempty"`
 }
@@ -74,6 +75,9 @@ type Plan struct {
 }
 
 func (r Request) validate() error {
+	if r.ReleaseName != "" && len(validation.IsDNS1123Subdomain(r.ReleaseName)) != 0 {
+		return fmt.Errorf("target Release name must be a DNS subdomain")
+	}
 	if r.WorkloadKind != "" && r.WorkloadKind != "deployment" && r.WorkloadKind != "cron" {
 		return fmt.Errorf("workload kind must be deployment or cron")
 	}
