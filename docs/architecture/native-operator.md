@@ -98,6 +98,10 @@ The external client supplies its own credentials (e.g. workload identity or SSO)
 * The manifest runs restricted workloads with service-account token automount disabled; the operator has no Secret read or cluster-admin permission. Keep the system namespace separate from tenants. Application authors are trusted to deploy code and therefore to access Secret/ConfigMap references in their own workload namespace; use separate namespaces for distinct trust boundaries. Use Kubernetes RBAC, quotas and network/admission policies per namespace. Do not bind untrusted users to the operator role. Configure Kubernetes Secret encryption at rest and protect etcd snapshots.
 * The install includes a **controller failover mechanism**, not a guarantee of highly available Kubernetes, Gateway, stateful apps or storage. Deploy on an HA Kubernetes cluster (e.g. K3s with three server nodes), with independent worker nodes and reachable external services to survive a node failure. Set a unique Lease name/role and separate RoleBinding for each additional watched namespace. No built-in proxy is running in the native mode: application traffic never passes through the controller.
 
+## Optional tenant provisioning
+
+For new isolated application namespaces, see [native application tenants](native-tenancy.md). The offline tenant bundle generator provides restricted Pod Security, quota and defaults, default-deny network policies, scoped team roles, and a dedicated two-replica operator with its own precreated Lease. It does not modify an existing installation.
+
 ## History and large data
 
 | Data | Storage | Native core behavior |
@@ -132,3 +136,26 @@ For Git-to-image builds with independently provisioned BuildKit, see [native bui
 ## Native live dashboard
 
 The optional read-only [native live dashboard](native-dashboard.md) watches namespaced resources and streams updates to a responsive browser UI without a Luncur database.
+
+### Automated failover verification
+
+The Kind pull-request workflow builds the Luncur binary from the commit under
+test and installs the two-replica operator and loopback-only dashboard with
+their real namespace-scoped RBAC. The HA end-to-end scenario:
+
+* Identifies the current leader via the coordination Lease, deletes its Pod,
+  writes a new desired replica count and waits for another live Pod to hold the
+  Lease and reconcile the write without replacing the application's Deployment.
+* Opens an SSE connection to each dashboard Pod, removes one, confirms its
+  stream disconnects, and observes fresh state through the surviving replica
+  and a new snapshot connection without a shared session/cache.
+* Rolls the operator Deployment and verifies another successful reconcile,
+  retaining the original application Deployment UID.
+
+The operator, build operator and dashboard manifests each protect one replica
+from voluntary eviction with a PodDisruptionBudget. A PDB does not prevent
+involuntary Pod/node loss, guarantee a zero-downtime rollout or make a
+single-node Kubernetes control plane highly available. This CI test exercises
+process failover on a disposable cluster; validate control-plane quorum,
+worker/node failure, external identity, Gateway and storage failure separately
+on the production topology.
