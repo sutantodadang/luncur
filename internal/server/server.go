@@ -401,7 +401,7 @@ func newServer(d Deps) *server {
 		httpClient:      &http.Client{Timeout: 5 * time.Second},
 		mon:             newMonitor(),
 		loginLimiter:    newRateLimiter(time.Now),
-		statusLimiter:   &rateLimiter{hits: map[string]int{}, now: time.Now, limit: statusLimit},
+		statusLimiter:   newRateLimiterWithLimit(time.Now, statusLimit),
 	}
 	if d.Store != nil {
 		s.backup = backupservices.NewBackupManagementService(backupservices.Dependencies{

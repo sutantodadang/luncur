@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"net"
 	"net/http"
 
 	statuspagesrepositories "github.com/sutantodadang/luncur/internal/statuspages/repositories"
@@ -27,15 +26,7 @@ func (s *server) setStatusPage(p store.Project, slug, title string, apps []strin
 }
 
 func (s *server) statusLimited(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		if s.statusLimiter.allow(ip) {
-			next(w, r)
-			return
-		}
+	return s.statusLimiter.Middleware(next, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many requests", http.StatusTooManyRequests)
-	}
+	})
 }
