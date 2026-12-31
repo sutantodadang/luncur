@@ -3,11 +3,13 @@ package nativedashboard
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -249,5 +251,183 @@ func TestNativeDashboardTeamOrigin(t *testing.T) {
 	}
 	if u, err := TeamOrigin(testOrigin + "/"); err != nil || u.String() != testOrigin {
 		t.Fatalf("canonicalization: %v %v", u, err)
+	}
+}
+
+func TestNativeDashboardConcurrentReviewCoalescing(t *testing.T) {
+	var identities, permissions atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	var revoked atomic.Bool
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/apis/authentication.k8s.io/v1/selfsubjectreviews":
+			n := identities.Add(1)
+			if n == 1 {
+				close(entered)
+				<-release
+			}
+			if r.Header.Get("Authorization") == "Bearer other" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(authnv1.SelfSubjectReview{Status: authnv1.SelfSubjectReviewStatus{UserInfo: authnv1.UserInfo{Username: "oidc:alice", Groups: []string{"system:authenticated"}}}})
+		case "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			permissions.Add(1)
+			_ = json.NewEncoder(w).Encode(authzv1.SelfSubjectAccessReview{Status: authzv1.SubjectAccessReviewStatus{Allowed: !revoked.Load()}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer api.Close()
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	access, err := newTeamAccess(testConfig(api), resources(Config{Namespace: "apps"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const clients = 50
+	results := make(chan int, clients)
+	go func() { results <- access.authorize(ctx, "same-token") }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for range clients - 1 {
+		go func() { results <- access.authorize(ctx, "same-token") }()
+	}
+	// Wait for all followers to join the still-running review.
+	for {
+		access.mu.Lock()
+		flight := access.inflight[sha256.Sum256([]byte("same-token"))]
+		joined := flight != nil && flight.waiters == clients-1
+		access.mu.Unlock()
+		if joined {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("followers did not join")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	// Another credential must not share a successful authorization even
+	// when it arrives while the first review is in flight.
+	if status := access.authorize(ctx, "other"); status != http.StatusUnauthorized {
+		t.Fatalf("different token shared credentials: %d", status)
+	}
+	once.Do(func() { close(release) })
+	for range clients {
+		select {
+		case status := <-results:
+			if status != http.StatusOK {
+				t.Fatalf("valid joined request status %d", status)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if identities.Load() != 2 || permissions.Load() != int32(len(access.scope)*2) {
+		t.Fatalf("unexpected API reviews: identity=%d permission=%d", identities.Load(), permissions.Load())
+	}
+	access.mu.Lock()
+	n := len(access.inflight)
+	access.mu.Unlock()
+	if n != 0 {
+		t.Fatal("completed review retained")
+	}
+	// There is no success TTL/cache: the very next request sees revocation.
+	revoked.Store(true)
+	if status := access.authorize(ctx, "same-token"); status != http.StatusForbidden || identities.Load() != 3 {
+		t.Fatalf("revocation not rechecked: %d, identities=%d", status, identities.Load())
+	}
+}
+
+func TestNativeDashboardRenewalJitterDoesNotExtendLease(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for range 100 {
+		delay := renewalDelay(accessLease)
+		if delay > accessLease || delay < accessLease-accessLease/6 {
+			t.Fatalf("invalid auth lease jitter %s", delay)
+		}
+		seen[delay] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("renewal interval not jittered")
+	}
+}
+
+func TestNativeDashboardReviewFollowerBoundAndCancellation(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer api.Close()
+	var once sync.Once
+	defer once.Do(func() { close(release) })
+	a, err := newTeamAccess(testConfig(api), resources(Config{Namespace: "apps"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	results := make(chan int, maxReviewWaiters+1)
+	go func() { results <- a.authorize(ctx, "token") }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	follower, stopFollower := context.WithCancel(ctx)
+	defer stopFollower()
+	go func() { results <- a.authorize(follower, "token") }()
+	for range maxReviewWaiters - 1 {
+		go func() { results <- a.authorize(ctx, "token") }()
+	}
+	waiters := func(want int) {
+		t.Helper()
+		for {
+			a.mu.Lock()
+			flight := a.inflight[sha256.Sum256([]byte("token"))]
+			ready := flight != nil && flight.waiters == want
+			a.mu.Unlock()
+			if ready {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("expected %d waiters", want)
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	waiters(maxReviewWaiters)
+	if status := a.authorize(ctx, "token"); status != http.StatusServiceUnavailable {
+		t.Fatalf("review waiter limit bypassed: %d", status)
+	}
+	stopFollower()
+	select {
+	case status := <-results:
+		if status != http.StatusServiceUnavailable {
+			t.Fatalf("canceled follower authorized: %d", status)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	waiters(maxReviewWaiters - 1)
+	once.Do(func() { close(release) })
+	for range maxReviewWaiters {
+		select {
+		case status := <-results:
+			if status != http.StatusForbidden {
+				t.Fatalf("failed leader review granted access: %d", status)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 	}
 }
