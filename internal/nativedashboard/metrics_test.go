@@ -62,12 +62,24 @@ func TestNativeDashboardMetrics(t *testing.T) {
 	if e := stream.next(t); e.name != "upsert" {
 		t.Fatalf("expected upsert, got %+v", e)
 	}
+	text := ""
+	deadline := time.Now().Add(time.Second)
 	rec := httptest.NewRecorder()
-	d.Metrics().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("metrics status %d", rec.Code)
+	for {
+		rec = httptest.NewRecorder()
+		d.Metrics().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("metrics status %d", rec.Code)
+		}
+		text = rec.Body.String()
+		if strings.Contains(text, "luncur_sse_events_sent_total 1") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("event counter not observed:\n%s", text)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	text := rec.Body.String()
 	for _, want := range []string{
 		`luncur_sse_active_connections 1`,
 		`luncur_sse_connections_total 1`,
@@ -85,7 +97,7 @@ func TestNativeDashboardMetrics(t *testing.T) {
 		}
 	}
 	cancel()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(2 * time.Second)
 	for {
 		rec = httptest.NewRecorder()
 		d.Metrics().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
