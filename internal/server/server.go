@@ -37,6 +37,7 @@ import (
 	cronrouters "github.com/sutantodadang/luncur/internal/cron/routers"
 	cronservices "github.com/sutantodadang/luncur/internal/cron/services"
 	"github.com/sutantodadang/luncur/internal/dns"
+	dnsproviderservices "github.com/sutantodadang/luncur/internal/dnsprovider/services"
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
 	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
@@ -193,7 +194,8 @@ type server struct {
 	mailer func() (mail.Mailer, error)
 
 	// dnsProvider builds the DNS-01 provider from settings; tests override.
-	dnsProvider func() (dns.Provider, error)
+	dnsProvider    func() (dns.Provider, error)
+	dnsProviderSvc dnsproviderservices.Service
 
 	// sweepMLflowURLFn resolves an app's attached mlflow addon to its
 	// in-cluster tracking URL ("" when none); defaults to sweepMLflowURL.
