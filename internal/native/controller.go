@@ -92,7 +92,8 @@ func (c *Controller) Run(ctx context.Context) error {
 		return err
 	}
 	if _, err := ai.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: c.enqueueApp,
+		AddFunc:    c.enqueueApp,
+		DeleteFunc: c.enqueueApp,
 		UpdateFunc: func(old, new any) {
 			a, ok := old.(*unstructured.Unstructured)
 			b, ok2 := new.(*unstructured.Unstructured)
@@ -153,6 +154,11 @@ func (c *Controller) onWatchError(inf cache.SharedIndexInformer) error {
 }
 
 func (c *Controller) enqueueApp(obj any) {
+	// Serialize deletion cleanup with reconciliation of the same name. A
+	// delete event may arrive while a status write is still in flight.
+	if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tomb.Obj
+	}
 	if app, ok := obj.(*unstructured.Unstructured); ok && app.GetNamespace() == c.namespace {
 		c.queue.Add(app.GetName())
 		c.m.SetQueueDepth(c.queue.Len())
@@ -219,12 +225,14 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 	// parent's resourceVersion; child ownership is verified before every write.
 	app, err := c.resource(ApplicationGVR).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		c.forgetRollout(name)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	if app.GetDeletionTimestamp() != nil {
+		c.forgetRollout(name)
 		return nil
 	}
 	spec, err := decodeSpec(app, c.routes)

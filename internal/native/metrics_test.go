@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,7 +11,9 @@ import (
 	"github.com/sutantodadang/luncur/internal/metrics"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ktesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 )
 
 func nativeMetricsText(t *testing.T, c *Controller) string {
@@ -72,6 +75,60 @@ func TestNativeControllerMetrics(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
+// Historical UIDs must not accumulate forever in a long-running control plane.
+// Same-name recreation and tombstones must both release obsolete metric state.
+func TestNativeRolloutRetention(t *testing.T) {
+	ctx := context.Background()
+	app := testApp()
+	oldUID := app.GetUID()
+	client := testClient(app)
+	c := testController(t, client, false)
+	defer c.queue.ShutDown()
+	c.observeDeployment(app, "Progressing")
+	if len(c.rollouts) != 1 {
+		t.Fatal("initial rollout not tracked")
+	}
+	app.SetUID(types.UID("replacement"))
+	c.observeDeployment(app, "Progressing")
+	if len(c.rollouts) != 1 || c.rollouts[app.GetName()].uid != "replacement" {
+		t.Fatalf("same-name replacement leaked rollout: %+v", c.rollouts)
+	}
+	// A stale deletion tombstone is just a queued reconciliation. A new
+	// live object of the same name still wins over the obsolete UID.
+	tomb := app.DeepCopy()
+	tomb.SetUID(oldUID)
+	if _, err := c.resource(ApplicationGVR).Update(ctx, app, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c.enqueueApp(cache.DeletedFinalStateUnknown{Key: app.GetNamespace() + "/" + app.GetName(), Obj: tomb})
+	if !c.process(ctx) || len(c.rollouts) != 1 || c.rollouts[app.GetName()].uid != "replacement" {
+		t.Fatal("obsolete tombstone removed live rollout state")
+	}
+	if err := c.resource(ApplicationGVR).Delete(ctx, app.GetName(), metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c.enqueueApp(cache.DeletedFinalStateUnknown{Key: app.GetNamespace() + "/" + app.GetName(), Obj: app})
+	if !c.process(ctx) || len(c.rollouts) != 0 {
+		t.Fatalf("deleted rollout retained: %+v", c.rollouts)
+	}
+}
+
+func TestNativeRolloutChurnBounded(t *testing.T) {
+	ctx := context.Background()
+	c := testController(t, testClient(), false)
+	defer c.queue.ShutDown()
+	for i := range 1000 {
+		app := testApp()
+		app.SetName(fmt.Sprintf("app-%d", i))
+		app.SetUID(types.UID(fmt.Sprintf("uid-%d", i)))
+		c.observeDeployment(app, "Progressing")
+		c.enqueueApp(cache.DeletedFinalStateUnknown{Key: app.GetNamespace() + "/" + app.GetName(), Obj: app})
+		if !c.process(ctx) || len(c.rollouts) != 0 {
+			t.Fatalf("rollout leak after deletion %d: %d", i, len(c.rollouts))
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 )
 
 type rolloutState struct {
+	uid     string
 	gen     int64
 	start   time.Time
 	outcome string
@@ -48,15 +49,15 @@ func (c *Controller) observeDeployment(app *unstructured.Unstructured, phase str
 	var duration time.Duration
 	record := false
 	c.mu.Lock()
-	r, ok := c.rollouts[uid]
-	if !ok || r.gen != gen {
+	r, ok := c.rollouts[app.GetName()]
+	if !ok || r.uid != uid || r.gen != gen {
 		if terminal && oldGen == gen && oldPhase == phase {
-			c.rollouts[uid] = rolloutState{gen: gen, outcome: phase}
+			c.rollouts[app.GetName()] = rolloutState{uid: uid, gen: gen, outcome: phase}
 			c.mu.Unlock()
 			return
 		}
-		r = rolloutState{gen: gen, start: now}
-		c.rollouts[uid] = r
+		r = rolloutState{uid: uid, gen: gen, start: now}
+		c.rollouts[app.GetName()] = r
 	}
 	if terminal && r.outcome == "" && !(oldGen == gen && oldPhase == phase) {
 		result = "succeeded"
@@ -66,10 +67,19 @@ func (c *Controller) observeDeployment(app *unstructured.Unstructured, phase str
 		duration = now.Sub(r.start)
 		record = true
 		r.outcome = phase
-		c.rollouts[uid] = r
+		c.rollouts[app.GetName()] = r
 	}
 	c.mu.Unlock()
 	if record {
 		c.m.Deployment(result, duration)
 	}
+}
+
+// Called from the name-keyed work queue, after any earlier reconciliation
+// has finished. Keep at most one tracked generation per live Application
+// name; recreation with a different UID replaces the previous one.
+func (c *Controller) forgetRollout(name string) {
+	c.mu.Lock()
+	delete(c.rollouts, name)
+	c.mu.Unlock()
 }
