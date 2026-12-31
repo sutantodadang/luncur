@@ -65,6 +65,7 @@ import (
 	netpolservices "github.com/sutantodadang/luncur/internal/netpolicy/services"
 	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
+	panelservices "github.com/sutantodadang/luncur/internal/panel/services"
 	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
 	podsrouters "github.com/sutantodadang/luncur/internal/pods/routers"
 	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
@@ -169,6 +170,7 @@ type server struct {
 	gpuQuota       gpuquotaservices.Service
 	domains        domainservices.Service
 	netpolicy      netpolservices.Service
+	panel          panelservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -440,6 +442,7 @@ func newServer(d Deps) *server {
 	s.logs = s.newLogsService()
 	s.gpuQuota = s.newGPUQuotaService(d.Store, d.Kube)
 	s.netpolicy = s.newNetpolicyService(d.Store, d.Kube)
+	s.panel = s.newPanelService(d.Store, d.Kube)
 	s.preview = s.newPreviewService(d.Store)
 	s.domains = s.newDomainsService(d.Store)
 	if d.Store != nil {
