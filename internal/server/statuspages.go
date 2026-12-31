@@ -26,10 +26,6 @@ func (s *server) setStatusPage(p store.Project, slug, title string, apps []strin
 	}, slug, title, apps, enabled)
 }
 
-func (s *server) publicStatusView(ctx context.Context, slug string) (publicStatus, error) {
-	return s.statusPages.PublicView(ctx, slug)
-}
-
 func (s *server) statusLimited(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ip, _, err := net.SplitHostPort(r.RemoteAddr)
