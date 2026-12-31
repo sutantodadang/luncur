@@ -27,14 +27,12 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/logout", s.handleUILogout)
 	mux.HandleFunc("GET /ui/register", s.handleUIRegisterPage)
 	mux.HandleFunc("POST /ui/register", s.handleUIRegister)
-	mux.HandleFunc("GET /ui/users", s.uiPage(s.handleUIUsers))
 	// Event ticker poll target and Session Transcript fragment (DESIGN.md
 	// "Event ticker" / "Session Transcript") — both read-only, both scoped
 	// per-user inside their handlers (see transcript.go), so no admin gate
 	// belongs here.
 	mux.HandleFunc("GET /ui/ticker", s.uiPage(s.handleUITicker))
 	mux.HandleFunc("GET /ui/transcript", s.uiPage(s.handleUITranscript))
-	mux.HandleFunc("POST /ui/users/delete", s.uiPage(s.handleUIUserDelete))
 	mux.HandleFunc("GET /ui/settings", s.uiPage(s.handleUISettings))
 	mux.HandleFunc("POST /ui/settings", s.uiPage(s.handleUISettingsSet))
 	settingsrouters.RegisterSettingSecretRoute(mux, s.settingSecrets, isUISealedSetting, s.uiAdminPage)
