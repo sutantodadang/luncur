@@ -21,7 +21,6 @@ type fakeRepo struct {
 	createErr    error
 
 	gotSweep    repositories.Sweep
-	gotTrials   []repositories.SweepTrial
 	listSweeps  []repositories.Sweep
 	listTrials  []repositories.SweepTrial
 	err         error
@@ -232,7 +231,7 @@ func TestDelegationAndErrorPropagation(t *testing.T) {
 }
 
 func TestValidationErrorMessageFormatting(t *testing.T) {
-	var err error = validationErrorf("bad %s", "x")
+	err := validationErrorf("bad %s", "x")
 	if !strings.Contains(err.Error(), "bad x") {
 		t.Fatalf("message = %q", err.Error())
 	}
