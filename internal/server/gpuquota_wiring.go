@@ -20,10 +20,6 @@ func quotaProject(p store.Project) gpuquotarepositories.Project {
 	return gpuquotarepositories.Project{ID: p.ID, Name: p.Name, Namespace: p.Namespace, GPUQuota: p.GPUQuota}
 }
 
-func (s *server) setGPUQuota(ctx context.Context, p store.Project, n int64) error {
-	return s.gpuQuota.SetGPUQuota(ctx, quotaProject(p), n)
-}
-
 func (s *server) setProjectQuota(ctx context.Context, p store.Project, cpuMilli, memMB int64) error {
 	return s.gpuQuota.SetProjectQuota(ctx, quotaProject(p), cpuMilli, memMB)
 }
