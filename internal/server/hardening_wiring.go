@@ -42,14 +42,6 @@ func (s *server) workloadDefaults() (cpu, mem int64) {
 	return s.hardeningService().WorkloadDefaults(context.Background())
 }
 
-func (s *server) supportsPreStopSleep() bool {
-	return s.hardeningService().SupportsPreStopSleep()
-}
-
-func (s *server) priorityClassFor(kind string) string {
-	return s.hardeningService().PriorityClassFor(kind)
-}
-
 func (s *server) hardenInput(in *render.Input, a store.App) {
 	s.hardeningService().HardenInput(context.Background(), in, hardeningservices.App{ID: a.ID, Kind: a.Kind})
 }
