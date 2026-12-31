@@ -281,7 +281,7 @@ func (s Service) Apply(ctx context.Context, req Request, expected string, dryRun
 		return Status{}, fmt.Errorf("stage Application: %w", err)
 	}
 	if !status(created).Staged {
-		return status(created), fmt.Errorf("Application created but admission changed staging spec; inspect %s/%s immediately", req.TargetNamespace, req.Name)
+		return status(created), fmt.Errorf("application created but admission changed staging spec; inspect %s/%s immediately", req.TargetNamespace, req.Name)
 	}
 	return status(created), nil
 }
