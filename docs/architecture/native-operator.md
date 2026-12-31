@@ -28,7 +28,7 @@ kubectl -n luncur-apps delete svc native-hello
 # The operator recreates the owned Service from the Application on watch events.
 ```
 
-Change `spec.image` to a new **digest** (recommended) or tag to deploy a new image; change it back to roll back the desired image. This is ordinary Kubernetes rolling deployment rather than the legacy Luncur rollout engine. Do not use `kubectl rollout undo` for these Deployments: the controller will reconcile them to the declared spec again. `spec.kind: worker` omits the port and Service. Optional `scaling: {minReplicas: 2, maxReplicas: 10, targetCPU: 70}` enables a CPU HPA if metrics-server is present; the HPA owns the replica count instead of the operator. When changing scaling modes, confirm HPA convergence and capacity; the operator does not promise zero disruption for scaling transitions. `configMapRefs`, `secretRefs` and `imagePullSecrets` refer only to resources in the same namespace. Reference a new ConfigMap/Secret name or image revision to trigger a rollout if environment values change; updating an existing referenced object does not restart Pods automatically. Application images must support the restricted pod security profile (non-root, no extra Linux capabilities). Deleting an Application lets Kubernetes garbage collect its owned children, without touching unrelated resources or external data.
+Change `spec.image` to a new **digest** (recommended) or tag to deploy a new image; change it back to roll back the desired image. This is ordinary Kubernetes rolling deployment rather than the legacy Luncur rollout engine. Do not use `kubectl rollout undo` for these Deployments: the controller will reconcile them to the declared spec again. `spec.kind: worker` omits the port and Service. Optional `servicePort` separates the ClusterIP/Gateway backend port from the container port, `healthPath` uses standard HTTP startup/readiness/liveness probes, `preStopSleepSeconds` (0–25) supports bounded termination draining, and `spread: true` adds soft hostname/zone distribution. Optional `scaling: {minReplicas: 2, maxReplicas: 10, targetCPU: 70}` enables a CPU HPA if metrics-server is present; the HPA owns the replica count instead of the operator. When changing scaling modes, confirm HPA convergence and capacity; the operator does not promise zero disruption for scaling transitions. `configMapRefs`, `secretRefs` and `imagePullSecrets` refer only to resources in the same namespace. Reference a new ConfigMap/Secret name or image revision to trigger a rollout if environment values change; updating an existing referenced object does not restart Pods automatically. Application images must support the restricted pod security profile (non-root, no extra Linux capabilities). Deleting an Application lets Kubernetes garbage collect its owned children, without touching unrelated resources or external data.
 
 For Gateway API support, use `kubectl apply -k deploy/native-gateway` **instead** (requires a working Gateway API implementation, an existing Gateway with an appropriate listener and AllowedRoutes, DNS/TLS managed externally). Add an application route, e.g.:
 
@@ -161,6 +161,12 @@ separate operator namespaces, quota, API-server limits and monitoring.
   Results from local/Kind regressions are not a production capacity promise.
 
 ### Migrate deliberately
+
+The opt-in [legacy migration workflow](native-migration.md) plans and stages
+supported Deployments in a distinct namespace, with a reviewed fingerprint,
+server-side dry-run and guarded activation/abandonment. It does not convert
+legacy state or switch traffic automatically. See its compatibility audit.
+
 
 Do not deploy a native controller to adopt existing legacy Deployments.
 Inventory current applications (including image digest, domains, environment

@@ -446,3 +446,40 @@ func TestNativeApplyMigratesOnlyOwnCreateManager(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeLegacyHealthAndServicePort(t *testing.T) {
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, int64(80), "spec", "servicePort")
+	_ = unstructured.SetNestedField(app.Object, "/health", "spec", "healthPath")
+	_ = unstructured.SetNestedField(app.Object, int64(5), "spec", "preStopSleepSeconds")
+	_ = unstructured.SetNestedField(app.Object, true, "spec", "spread")
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"gatewayName": "public", "hostnames": []any{"demo.example.com"}}, "spec", "route")
+	s, err := decodeSpec(app, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := renderDeployment(app, s)
+	containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
+	c := containers[0].(map[string]any)
+	for _, probe := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
+		if stringField(c, probe, "httpGet", "path") != "/health" {
+			t.Fatalf("missing %s", probe)
+		}
+	}
+	if integer(c, "lifecycle", "preStop", "sleep", "seconds") != 5 {
+		t.Fatal("preStop lost")
+	}
+	spread, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "topologySpreadConstraints")
+	if len(spread) != 2 {
+		t.Fatal("spread lost")
+	}
+	ports, _, _ := unstructured.NestedSlice(renderService(app, s).Object, "spec", "ports")
+	if integer(ports[0].(map[string]any), "port") != 80 {
+		t.Fatal("Service port lost")
+	}
+	rules, _, _ := unstructured.NestedSlice(renderRoute(app, s).Object, "spec", "rules")
+	backends, _, _ := unstructured.NestedSlice(rules[0].(map[string]any), "backendRefs")
+	if integer(backends[0].(map[string]any), "port") != 80 {
+		t.Fatal("Gateway backend port lost")
+	}
+}

@@ -1,0 +1,472 @@
+package nativemigration
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"sort"
+
+	"github.com/sutantodadang/luncur/internal/native"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+)
+
+// Service uses the caller's Kubernetes credentials. It never changes the
+// source namespace and never creates/deletes user configuration or storage.
+type Service struct {
+	Kube    kubernetes.Interface
+	Dynamic dynamic.Interface
+}
+
+func (s Service) Plan(ctx context.Context, req Request) (Plan, error) {
+	return s.inventory(ctx, req, true)
+}
+
+func (s Service) inventory(ctx context.Context, req Request, checkTarget bool) (Plan, error) {
+	if err := req.validate(); err != nil {
+		return Plan{}, err
+	}
+	source, err := s.Kube.CoreV1().Namespaces().Get(ctx, req.SourceNamespace, metav1.GetOptions{})
+	if err != nil {
+		return Plan{}, fmt.Errorf("read source namespace: %w", err)
+	}
+	target, err := s.Kube.CoreV1().Namespaces().Get(ctx, req.TargetNamespace, metav1.GetOptions{})
+	if err != nil {
+		return Plan{}, fmt.Errorf("read target namespace: %w", err)
+	}
+	if source.UID == "" || target.UID == "" || source.UID == target.UID || source.DeletionTimestamp != nil || target.DeletionTimestamp != nil {
+		return Plan{}, fmt.Errorf("distinct live namespaces required")
+	}
+	dep, err := s.Kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		return Plan{}, fmt.Errorf("read source Deployment (cron, job and model workloads require manual migration): %w", err)
+	}
+	svc, err := s.Kube.CoreV1().Services(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		svc = nil
+	} else if err != nil {
+		return Plan{}, fmt.Errorf("read source Service: %w", err)
+	}
+	hpas, err := s.Kube.AutoscalingV2().HorizontalPodAutoscalers(req.SourceNamespace).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil {
+		return Plan{}, fmt.Errorf("inspect source HPAs: %w", err)
+	}
+	if hpas.Continue != "" {
+		return Plan{}, fmt.Errorf("too many source HPAs; narrow migration namespace")
+	}
+	var hpa *autoscalingv2.HorizontalPodAutoscaler
+	for _, item := range hpas.Items {
+		if item.Spec.ScaleTargetRef.Kind == "Deployment" && item.Spec.ScaleTargetRef.Name == req.Name {
+			if hpa != nil {
+				return Plan{}, fmt.Errorf("multiple source HPAs target Deployment")
+			}
+			hpa = item.DeepCopy()
+		}
+	}
+	p := translate(req, dep, svc, hpa)
+	p.SourceNamespaceUID, p.TargetNamespaceUID = string(source.UID), string(target.UID)
+	if target.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
+		p.block("target namespace must enforce restricted Pod Security")
+	}
+	if target.Labels["app.kubernetes.io/managed-by"] == "luncur" {
+		p.block("target must not be managed by legacy Luncur")
+	}
+	if err := s.checkRefs(ctx, &p); err != nil {
+		return Plan{}, err
+	}
+	if checkTarget {
+		if err := s.checkDestination(ctx, &p); err != nil {
+			return Plan{}, err
+		}
+	}
+	sort.Strings(p.Blockers)
+	if err := p.seal(); err != nil {
+		return Plan{}, err
+	}
+	return p, nil
+}
+
+// Compare explicitly provisioned destination configuration in memory. Only
+// names/UIDs/resourceVersions are included in plan output; data never leaves
+// the Kubernetes API client. This prevents a migration from inventing or
+// transferring credentials into an unintended namespace.
+func (s Service) checkRefs(ctx context.Context, p *Plan) error {
+	type key struct{ kind, name string }
+	seen := map[key]bool{}
+	for _, group := range []struct {
+		kind  string
+		names []string
+	}{
+		{"ConfigMap", p.Desired.ConfigMapRefs}, {"Secret", p.Desired.SecretRefs}, {"Secret", p.Desired.ImagePullSecrets},
+	} {
+		for _, name := range group.names {
+			if seen[key{group.kind, name}] {
+				continue
+			}
+			seen[key{group.kind, name}] = true
+			if name == "" {
+				continue
+			}
+			ref := Reference{Kind: group.kind, Name: name}
+			if group.kind == "ConfigMap" {
+				a, err := s.Kube.CoreV1().ConfigMaps(p.Request.SourceNamespace).Get(ctx, name, metav1.GetOptions{})
+				if apierrors.IsNotFound(err) {
+					p.block("missing source ConfigMap " + name)
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("cannot read source ConfigMap %s", name)
+				}
+				b, err := s.Kube.CoreV1().ConfigMaps(p.Request.TargetNamespace).Get(ctx, name, metav1.GetOptions{})
+				if apierrors.IsNotFound(err) {
+					p.block("pre-provision target ConfigMap " + name)
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("cannot read target ConfigMap %s", name)
+				}
+				if a.DeletionTimestamp != nil || b.DeletionTimestamp != nil || !reflect.DeepEqual(a.Data, b.Data) || !reflect.DeepEqual(a.BinaryData, b.BinaryData) {
+					p.block("ConfigMap differs or is terminating: " + name)
+				}
+				ref.SourceVersion, ref.TargetVersion = identity(a), identity(b)
+			} else {
+				a, err := s.Kube.CoreV1().Secrets(p.Request.SourceNamespace).Get(ctx, name, metav1.GetOptions{})
+				if apierrors.IsNotFound(err) {
+					p.block("missing source Secret " + name)
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("cannot read source Secret %s", name)
+				}
+				b, err := s.Kube.CoreV1().Secrets(p.Request.TargetNamespace).Get(ctx, name, metav1.GetOptions{})
+				if apierrors.IsNotFound(err) {
+					p.block("pre-provision target Secret " + name)
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("cannot read target Secret %s", name)
+				}
+				if !transferableSecret(a) || !transferableSecret(b) {
+					p.block("unsupported Secret type or lifecycle: " + name)
+				}
+				if a.Type != b.Type || !reflect.DeepEqual(a.Data, b.Data) {
+					p.block("Secret differs: " + name)
+				}
+				ref.SourceVersion, ref.TargetVersion = identity(a), identity(b)
+			}
+			if ref.SourceVersion == "" || ref.TargetVersion == "" {
+				p.block("configuration reference lacks persisted identity: " + name)
+			}
+			p.References = append(p.References, ref)
+		}
+	}
+	sort.Slice(p.References, func(i, j int) bool {
+		if p.References[i].Kind != p.References[j].Kind {
+			return p.References[i].Kind < p.References[j].Kind
+		}
+		return p.References[i].Name < p.References[j].Name
+	})
+	return nil
+}
+
+func identity(obj metav1.Object) string {
+	if obj.GetUID() == "" || obj.GetResourceVersion() == "" {
+		return ""
+	}
+	return string(obj.GetUID()) + ":" + obj.GetResourceVersion()
+}
+func transferableSecret(s *corev1.Secret) bool {
+	return s.DeletionTimestamp == nil && (s.Type == corev1.SecretTypeOpaque || s.Type == corev1.SecretTypeDockerConfigJson || s.Type == corev1.SecretTypeDockercfg || s.Type == "")
+}
+
+func (s Service) checkDestination(ctx context.Context, p *Plan) error {
+	// Known native child names are reserved. Do not implicitly adopt objects
+	// in the target namespace, even if they appear compatible.
+	for _, item := range []struct {
+		gvr  schema.GroupVersionResource
+		name string
+	}{
+		{native.ApplicationGVR, p.Request.Name},
+		{schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, "native-" + p.Request.Name},
+		{schema.GroupVersionResource{Version: "v1", Resource: "services"}, "native-" + p.Request.Name},
+		{schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, "native-" + p.Request.Name},
+		{schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, "native-" + p.Request.Name},
+	} {
+		_, err := s.Dynamic.Resource(item.gvr).Namespace(p.Request.TargetNamespace).Get(ctx, item.name, metav1.GetOptions{})
+		if err == nil {
+			p.block("destination object already exists: " + item.gvr.Resource + "/" + item.name)
+		} else if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("inspect destination %s: %w", item.gvr.Resource, err)
+		}
+	}
+	return nil
+}
+
+func stageObject(p Plan) (*unstructured.Unstructured, error) {
+	desired := p.Desired
+	zero := int32(0)
+	desired.Replicas, desired.Scaling, desired.Route = &zero, nil, nil
+	spec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&desired)
+	if err != nil {
+		return nil, err
+	}
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": native.APIVersion, "kind": native.Kind,
+		"metadata": map[string]any{
+			"name": p.Request.Name, "namespace": p.Request.TargetNamespace,
+			"annotations": map[string]any{annotationPlan: p.ID, annotationSource: p.Request.SourceNamespace + "/" + p.Request.Name, "luncur.dev/migration-source-uid": p.SourceUID, "luncur.dev/migration-target-namespace-uid": p.TargetNamespaceUID, "luncur.dev/migration-staged": "true"},
+			"labels":      map[string]any{"app.kubernetes.io/managed-by": migrationManager},
+		},
+		"spec": spec,
+	}}
+	// Record a digest of only the staged spec (never Secret values). Rollback
+	// refuses an edited or activated Application, even if scaled to zero again.
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	annotations := app.GetAnnotations()
+	annotations["luncur.dev/migration-staged-spec"] = digest(raw)
+	app.SetAnnotations(annotations)
+	return app, nil
+}
+
+func digest(raw []byte) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
+
+// Apply re-plans live state, compares the reviewed fingerprint, and POSTs
+// one new suspended Application. No source, route, HPA, PVC or Secret write.
+func (s Service) Apply(ctx context.Context, req Request, expected string, dryRun bool) (Status, error) {
+	if len(expected) != 64 {
+		return Status{}, fmt.Errorf("reviewed --plan-id required")
+	}
+	p, err := s.Plan(ctx, req)
+	if err != nil {
+		return Status{}, err
+	}
+	if p.ID != expected {
+		return Status{}, fmt.Errorf("plan changed; review a fresh plan")
+	}
+	if len(p.Blockers) != 0 {
+		return Status{}, fmt.Errorf("migration blocked; review plan blockers")
+	}
+	app, err := stageObject(p)
+	if err != nil {
+		return Status{}, err
+	}
+	r := s.Dynamic.Resource(native.ApplicationGVR).Namespace(req.TargetNamespace)
+	// Always preflight real admission. An admission controller may default
+	// or mutate the request: refuse to submit if it changes the staged spec.
+	preview, err := r.Create(ctx, app.DeepCopy(), metav1.CreateOptions{FieldManager: migrationManager, DryRun: []string{metav1.DryRunAll}})
+	if err != nil {
+		return Status{}, fmt.Errorf("stage admission dry-run: %w", err)
+	}
+	if !status(preview).Staged {
+		return Status{}, fmt.Errorf("admission changed the staging spec; refusing to create")
+	}
+	if dryRun {
+		return status(preview), nil
+	}
+	created, err := r.Create(ctx, app, metav1.CreateOptions{FieldManager: migrationManager})
+	if err != nil {
+		return Status{}, fmt.Errorf("stage Application: %w", err)
+	}
+	if !status(created).Staged {
+		return status(created), fmt.Errorf("application created but admission changed staging spec; inspect %s/%s immediately", req.TargetNamespace, req.Name)
+	}
+	return status(created), nil
+}
+
+type Status struct {
+	Namespace  string `json:"namespace"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	PlanID     string `json:"planID"`
+	Source     string `json:"source"`
+	Generation int64  `json:"generation"`
+	Replicas   int64  `json:"replicas"`
+	Phase      string `json:"phase,omitempty"`
+	Staged     bool   `json:"staged"`
+}
+
+func status(a *unstructured.Unstructured) Status {
+	an := a.GetAnnotations()
+	replicas, hasReplicas, replicaErr := unstructured.NestedInt64(a.Object, "spec", "replicas")
+	phase, _, _ := unstructured.NestedString(a.Object, "status", "phase")
+	_, scaling, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "scaling")
+	_, route, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "route")
+	spec, _, _ := unstructured.NestedMap(a.Object, "spec")
+	raw, err := json.Marshal(spec)
+	staged := err == nil && replicaErr == nil && hasReplicas && a.GetDeletionTimestamp() == nil && a.GetLabels()["app.kubernetes.io/managed-by"] == migrationManager && an["luncur.dev/migration-staged"] == "true" && an["luncur.dev/migration-staged-spec"] == digest(raw) && a.GetGeneration() == 1 && replicas == 0 && !scaling && !route
+	return Status{Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), Replicas: replicas, Phase: phase, Staged: staged}
+}
+
+func (s Service) Status(ctx context.Context, namespace, name string) (Status, error) {
+	if err := targetValid(namespace, name); err != nil {
+		return Status{}, err
+	}
+	a, err := s.Dynamic.Resource(native.ApplicationGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return Status{}, err
+	}
+	if a.GetAnnotations()[annotationPlan] == "" || a.GetLabels()["app.kubernetes.io/managed-by"] != migrationManager {
+		return Status{}, fmt.Errorf("not an Application staged by migration")
+	}
+	return status(a), nil
+}
+
+func targetValid(namespace, name string) error {
+	// Use the same namespace/name policy as Plan; a dummy distinct source
+	// avoids granting these commands broader scope.
+	source := "migration-source-validation"
+	if namespace == source {
+		source = "migration-source-check"
+	}
+	return (Request{SourceNamespace: source, TargetNamespace: namespace, Name: name}).validate()
+}
+
+// Rollback only abandons an untouched, never-activated staging Application.
+// The UID and RV preconditions protect against name reuse and concurrent edits.
+// Foreground GC may remove its native children, never the legacy source.
+func (s Service) Rollback(ctx context.Context, namespace, name, expectedUID string) error {
+	if err := targetValid(namespace, name); err != nil {
+		return err
+	}
+	if expectedUID == "" {
+		return fmt.Errorf("explicit --uid from migration status required")
+	}
+	r := s.Dynamic.Resource(native.ApplicationGVR).Namespace(namespace)
+	a, err := r.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if !status(a).Staged || a.GetAnnotations()[annotationPlan] == "" || string(a.GetUID()) != expectedUID || a.GetResourceVersion() == "" {
+		return fmt.Errorf("refusing rollback: wrong UID or staging Application changed/activated")
+	}
+	ns, err := s.Kube.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if string(ns.UID) != a.GetAnnotations()["luncur.dev/migration-target-namespace-uid"] {
+		return fmt.Errorf("target namespace identity changed")
+	}
+	uid := types.UID(expectedUID)
+	rv := a.GetResourceVersion()
+	policy := metav1.DeletePropagationForeground
+	return r.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}, PropagationPolicy: &policy})
+}
+
+// Activate restores the reviewed desired replica count/HPA on an untouched
+// staging Application, only after the legacy Deployment has been stopped
+// by its own owner and no legacy Pods remain. Traffic remains private.
+// The caller must freeze concurrent deployment/config/scale operations;
+// Kubernetes cannot transact across all source and destination objects.
+func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string, dryRun bool) (Status, error) {
+	expectedID := reviewed.ID
+	if reviewed.Version != 1 || expectedID == "" || expectedUID == "" {
+		return Status{}, fmt.Errorf("reviewed plan and target UID required")
+	}
+	if err := reviewed.seal(); err != nil || reviewed.ID != expectedID || len(reviewed.Blockers) > 0 {
+		return Status{}, fmt.Errorf("invalid or blocked reviewed plan")
+	}
+	if reviewed.Desired.Replicas == nil || (*reviewed.Desired.Replicas == 0 && reviewed.Desired.Scaling == nil) || reviewed.Desired.Route != nil {
+		return Status{}, fmt.Errorf("reviewed plan has no active workload or unexpectedly contains a route")
+	}
+	req := reviewed.Request
+	if err := req.validate(); err != nil {
+		return Status{}, err
+	}
+	r := s.Dynamic.Resource(native.ApplicationGVR).Namespace(req.TargetNamespace)
+	app, err := r.Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		return Status{}, err
+	}
+	st := status(app)
+	if !st.Staged || st.PlanID != expectedID || st.UID != expectedUID || app.GetResourceVersion() == "" {
+		return Status{}, fmt.Errorf("target is not the untouched staging Application for this reviewed plan")
+	}
+	// Verify even metadata that status does not show, including the namespace
+	// identity. Do not proceed after same-name source/target recreation.
+	current, err := s.inventory(ctx, req, false)
+	if err != nil {
+		return Status{}, err
+	}
+	if len(current.Blockers) > 0 || current.SourceUID != reviewed.SourceUID || current.SourceNamespaceUID != reviewed.SourceNamespaceUID || current.TargetNamespaceUID != reviewed.TargetNamespaceUID || current.SourceImage != reviewed.SourceImage || current.SourceServiceVersion != reviewed.SourceServiceVersion || !reflect.DeepEqual(current.References, reviewed.References) {
+		return Status{}, fmt.Errorf("source, target or configuration changed; do not activate")
+	}
+	if current.Desired.Replicas == nil || *current.Desired.Replicas != 0 || current.Desired.Scaling != nil || current.SourceHPAVersion != "" {
+		return Status{}, fmt.Errorf("stop legacy scaling and remove its HPA through the legacy owner before activation")
+	}
+	// Scaling to zero and removing the HPA are the only intentional changes.
+	// Compare the rest of the supported workload contract to the review.
+	before, after := reviewed.Desired, current.Desired
+	before.Replicas, before.Scaling = nil, nil
+	after.Replicas, after.Scaling = nil, nil
+	if !reflect.DeepEqual(before, after) {
+		return Status{}, fmt.Errorf("legacy workload settings changed; re-plan migration")
+	}
+	pods, err := s.Kube.CoreV1().Pods(req.SourceNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name, Limit: 1})
+	if err != nil {
+		return Status{}, fmt.Errorf("inspect legacy Pods: %w", err)
+	}
+	if len(pods.Items) != 0 || pods.Continue != "" {
+		return Status{}, fmt.Errorf("legacy Pods still exist; wait for termination before activation")
+	}
+	// Recheck the stage payload against data in the reviewed plan rather than
+	// trusting only the annotational fingerprint on the live object.
+	expected, err := stageObject(reviewed)
+	if err != nil {
+		return Status{}, err
+	}
+	if status(expected).PlanID != st.PlanID || expected.GetAnnotations()["luncur.dev/migration-staged-spec"] != app.GetAnnotations()["luncur.dev/migration-staged-spec"] || app.GetAnnotations()["luncur.dev/migration-target-namespace-uid"] != reviewed.TargetNamespaceUID || app.GetAnnotations()["luncur.dev/migration-source-uid"] != reviewed.SourceUID {
+		return Status{}, fmt.Errorf("staging identity differs from reviewed plan")
+	}
+	desired, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&reviewed.Desired)
+	if err != nil {
+		return Status{}, err
+	}
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": expectedUID},
+		{"op": "test", "path": "/metadata/resourceVersion", "value": app.GetResourceVersion()},
+		{"op": "replace", "path": "/spec", "value": desired},
+		{"op": "replace", "path": "/metadata/annotations/luncur.dev~1migration-staged", "value": "false"},
+	})
+	if err != nil {
+		return Status{}, err
+	}
+	preview, err := r.Patch(ctx, req.Name, types.JSONPatchType, patch, metav1.PatchOptions{FieldManager: migrationManager, DryRun: []string{metav1.DryRunAll}})
+	if err != nil {
+		return Status{}, fmt.Errorf("activation dry-run: %w", err)
+	}
+	spec, _, _ := unstructured.NestedMap(preview.Object, "spec")
+	if !sameSpec(spec, desired) {
+		return Status{}, fmt.Errorf("admission changed activation spec; refusing to activate")
+	}
+	if dryRun {
+		return status(preview), nil
+	}
+	activated, err := r.Patch(ctx, req.Name, types.JSONPatchType, patch, metav1.PatchOptions{FieldManager: migrationManager})
+	if err != nil {
+		return Status{}, fmt.Errorf("activate Application: %w", err)
+	}
+	spec, _, _ = unstructured.NestedMap(activated.Object, "spec")
+	if !sameSpec(spec, desired) {
+		return status(activated), fmt.Errorf("activation admitted an unexpected spec; inspect target immediately")
+	}
+	return status(activated), nil
+}
+
+func sameSpec(a, b map[string]any) bool {
+	left, e1 := json.Marshal(a)
+	right, e2 := json.Marshal(b)
+	return e1 == nil && e2 == nil && string(left) == string(right)
+}

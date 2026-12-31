@@ -55,6 +55,10 @@ type Spec struct {
 	ReleaseRef       *ReleaseRef `json:"releaseRef,omitempty"`
 	Kind             string      `json:"kind,omitempty"`
 	Port             int32       `json:"port,omitempty"`
+	ServicePort      int32       `json:"servicePort,omitempty"`
+	HealthPath       string      `json:"healthPath,omitempty"`
+	PreStopSleep     int32       `json:"preStopSleepSeconds,omitempty"`
+	Spread           bool        `json:"spread,omitempty"`
 	Replicas         *int32      `json:"replicas,omitempty"`
 	Resources        Resources   `json:"resources,omitempty"`
 	Scaling          *Scaling    `json:"scaling,omitempty"`
@@ -62,6 +66,13 @@ type Spec struct {
 	ConfigMapRefs    []string    `json:"configMapRefs,omitempty"`
 	SecretRefs       []string    `json:"secretRefs,omitempty"`
 	ImagePullSecrets []string    `json:"imagePullSecrets,omitempty"`
+}
+
+func (s Spec) servicePort() int32 {
+	if s.ServicePort != 0 {
+		return s.ServicePort
+	}
+	return s.Port
 }
 
 func (s Spec) replicas() int64 {
@@ -107,7 +118,16 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	if s.Kind == "web" && (s.Port < 1 || s.Port > 65535) {
 		return s, fmt.Errorf("web applications require port 1–65535")
 	}
-	if s.Kind == "worker" && (s.Port != 0 || s.Route != nil) {
+	if s.ServicePort < 0 || s.ServicePort > 65535 {
+		return s, fmt.Errorf("invalid service port")
+	}
+	if s.HealthPath != "" && (len(s.HealthPath) > 256 || !strings.HasPrefix(s.HealthPath, "/") || strings.ContainsAny(s.HealthPath, " \t\r\n")) {
+		return s, fmt.Errorf("healthPath must be an absolute HTTP path up to 256 characters")
+	}
+	if s.PreStopSleep < 0 || s.PreStopSleep > 25 {
+		return s, fmt.Errorf("preStopSleepSeconds must be between 0 and 25")
+	}
+	if s.Kind == "worker" && (s.Port != 0 || s.Route != nil || s.ServicePort != 0 || s.HealthPath != "" || s.PreStopSleep != 0) {
 		return s, fmt.Errorf("worker applications cannot specify a port or route")
 	}
 	if s.replicas() < 0 || s.replicas() > 1000 {
@@ -211,6 +231,17 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 	if s.Kind == "web" {
 		container["ports"] = []any{map[string]any{"name": "http", "containerPort": int64(s.Port)}}
 		container["readinessProbe"] = map[string]any{"tcpSocket": map[string]any{"port": "http"}, "periodSeconds": int64(5), "failureThreshold": int64(3)}
+		if s.HealthPath != "" {
+			probe := func(period, failures, delay int64) map[string]any {
+				return map[string]any{"httpGet": map[string]any{"port": "http", "path": s.HealthPath}, "periodSeconds": period, "failureThreshold": failures, "initialDelaySeconds": delay}
+			}
+			container["readinessProbe"] = probe(5, 3, 0)
+			container["livenessProbe"] = probe(20, 3, 15)
+			container["startupProbe"] = probe(2, 30, 0)
+		}
+		if s.PreStopSleep > 0 {
+			container["lifecycle"] = map[string]any{"preStop": map[string]any{"sleep": map[string]any{"seconds": int64(s.PreStopSleep)}}}
+		}
 	}
 	var env []any
 	for _, name := range s.ConfigMapRefs {
@@ -223,6 +254,13 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 		container["envFrom"] = env
 	}
 	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}, "containers": []any{container}}
+	if s.Spread {
+		var constraints []any
+		for _, key := range []string{"kubernetes.io/hostname", "topology.kubernetes.io/zone"} {
+			constraints = append(constraints, map[string]any{"maxSkew": int64(1), "topologyKey": key, "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": map[string]any{"matchLabels": labels(app)}})
+		}
+		pod["topologySpreadConstraints"] = constraints
+	}
 	if len(s.ImagePullSecrets) > 0 {
 		refs := []any{}
 		for _, name := range s.ImagePullSecrets {
@@ -238,7 +276,7 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 }
 
 func renderService(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
-	return child(app, "v1", "Service", map[string]any{"type": "ClusterIP", "selector": labels(app), "ports": []any{map[string]any{"name": "http", "port": int64(s.Port), "targetPort": "http", "protocol": "TCP"}}})
+	return child(app, "v1", "Service", map[string]any{"type": "ClusterIP", "selector": labels(app), "ports": []any{map[string]any{"name": "http", "port": int64(s.servicePort()), "targetPort": "http", "protocol": "TCP"}}})
 }
 
 func renderHPA(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
@@ -255,5 +293,5 @@ func renderRoute(app *unstructured.Unstructured, s Spec) *unstructured.Unstructu
 	for _, host := range s.Route.Hostnames {
 		hosts = append(hosts, host)
 	}
-	return child(app, "gateway.networking.k8s.io/v1", "HTTPRoute", map[string]any{"parentRefs": []any{parent}, "hostnames": hosts, "rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": childName(app), "port": int64(s.Port), "weight": int64(1)}}}}})
+	return child(app, "gateway.networking.k8s.io/v1", "HTTPRoute", map[string]any{"parentRefs": []any{parent}, "hostnames": hosts, "rules": []any{map[string]any{"backendRefs": []any{map[string]any{"name": childName(app), "port": int64(s.servicePort()), "weight": int64(1)}}}}})
 }
