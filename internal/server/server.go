@@ -40,6 +40,8 @@ import (
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
 	doctorservices "github.com/sutantodadang/luncur/internal/doctor/services"
+	envcopyrouters "github.com/sutantodadang/luncur/internal/envcopy/routers"
+	envcopyservices "github.com/sutantodadang/luncur/internal/envcopy/services"
 	gatewayservices "github.com/sutantodadang/luncur/internal/gateway/services"
 	hardeningservices "github.com/sutantodadang/luncur/internal/hardening/services"
 	healthrepositories "github.com/sutantodadang/luncur/internal/health/repositories"
@@ -150,6 +152,7 @@ type server struct {
 	hardeningSvc   hardeningservices.Service
 	logs           logsservices.Service
 	users          usersservices.Service
+	envCopy        envcopyservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -425,6 +428,7 @@ func newServer(d Deps) *server {
 		s.uptime = s.newUptimeService(d.Store)
 		s.addonRestore = s.newAddonRestoreService(d.Store)
 		s.users = s.newUsersService(d.Store)
+		s.envCopy = s.newEnvCopyService(d.Store)
 	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
@@ -514,7 +518,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/projects/{project}/envs", s.authed(s.handleCreateEnv))
 	mux.HandleFunc("DELETE /v1/projects/{project}/envs/{env}", s.authed(s.handleDeleteEnv))
 	mux.HandleFunc("PUT /v1/projects/{project}/envs/{env}/default", s.authed(s.handleSetDefaultEnv))
-	mux.HandleFunc("POST /v1/projects/{project}/envs/copy", s.authed(s.handleCopyEnvSetup))
 	mux.HandleFunc("PUT /v1/projects/{project}/preview-base", s.authed(s.handleSetPreviewBase))
 	mux.HandleFunc("GET /v1/projects/{project}/previews", s.authed(s.handleListPreviews))
 	mux.HandleFunc("POST /v1/projects/{project}/previews", s.authed(s.handleCreatePreview))
@@ -1133,6 +1136,7 @@ func (s *server) handler() http.Handler {
 		CSRF:        func(w http.ResponseWriter, r *http.Request) string { return s.csrf(w, r) },
 		Flash:       flash,
 	})
+	envcopyrouters.RegisterRoutes(mux, s.envCopyDependencies())
 	s.uiRoutes(mux)
 
 	// Fallback for unmatched paths keeps every response envelope-compliant
