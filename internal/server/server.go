@@ -30,6 +30,9 @@ import (
 	backuprouters "github.com/sutantodadang/luncur/internal/backup/routers"
 	backupservices "github.com/sutantodadang/luncur/internal/backup/services"
 	"github.com/sutantodadang/luncur/internal/build"
+	cronrepositories "github.com/sutantodadang/luncur/internal/cron/repositories"
+	cronrouters "github.com/sutantodadang/luncur/internal/cron/routers"
+	cronservices "github.com/sutantodadang/luncur/internal/cron/services"
 	"github.com/sutantodadang/luncur/internal/dns"
 	doctorrepositories "github.com/sutantodadang/luncur/internal/doctor/repositories"
 	doctorrouters "github.com/sutantodadang/luncur/internal/doctor/routers"
@@ -113,6 +116,7 @@ type server struct {
 	update         selfupdateservices.UpdateService
 	pods           podsservices.PodService
 	health         healthservices.HealthService
+	cron           cronservices.CronService
 
 	src             *build.Source
 	builderImage    string
@@ -355,6 +359,25 @@ func newServer(d Deps) *server {
 			SecretKeyPath: d.SecretKeyPath,
 			Now:           func() time.Time { return s.nowFn() },
 		})
+		s.cron = cronservices.NewControlService(
+			cronrepositories.NewStoreCronRepository(d.Store, d.Kube),
+			func(ctx context.Context, app cronrepositories.App, suspend bool) error {
+				p, err := s.st.GetProjectByID(app.ProjectID)
+				if err != nil {
+					return err
+				}
+				env, err := s.st.GetEnvironmentByID(app.EnvironmentID)
+				if err != nil {
+					return err
+				}
+				a, err := s.st.GetAppByID(app.ID)
+				if err != nil {
+					return err
+				}
+				a.Suspended = suspend
+				return s.syncApp(ctx, p, env, a)
+			},
+		)
 	}
 	if d.Kube != nil {
 		s.execer = d.Kube
@@ -503,10 +526,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/env/bulk", s.authed(s.handleBulkSetEnv))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/env/{key}", s.authed(s.handleUnsetEnv))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/redeploy", s.authed(s.handleRedeploy))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/pause", s.authed(s.handlePauseCron))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/resume", s.authed(s.handleResumeCron))
-	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/trigger", s.authed(s.handleTriggerCron))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/cron-runs", s.authed(s.handleCronRuns))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/git-token", s.authed(s.handleSetGitToken))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/git-token", s.authed(s.handleDeleteGitToken))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleSetOverride))
@@ -695,6 +714,7 @@ func (s *server) handler() http.Handler {
 		Service: s.health,
 		Authed:  s.authed,
 		UIPage:  s.uiPage,
+
 		ResolveAPI: func(w http.ResponseWriter, r *http.Request, u store.User) (healthrouters.Resolved, bool) {
 			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
 			if !ok {
@@ -736,6 +756,52 @@ func (s *server) handler() http.Handler {
 				Redirect: func(w http.ResponseWriter, r *http.Request) {
 					uiRedirect(w, r, p, a, tabObserve)
 				},
+			}, true
+		},
+		Flash: flash,
+	})
+	cronrouters.RegisterRoutes(mux, cronrouters.Dependencies{
+		Service: s.cron,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (cronrepositories.App, bool) {
+			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return cronrepositories.App{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return cronrepositories.App{}, false
+			}
+			return cronrepositories.App{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, Name: a.Name, Kind: a.Kind, Ejected: a.Ejected, Suspended: a.Suspended, Namespace: env.Namespace}, true
+		},
+		ResolveRead: func(w http.ResponseWriter, r *http.Request, u store.User) (cronrepositories.App, bool) {
+			p, env, ok := s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return cronrepositories.App{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return cronrepositories.App{}, false
+			}
+			return cronrepositories.App{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, Name: a.Name, Kind: a.Kind, Ejected: a.Ejected, Suspended: a.Suspended, Namespace: env.Namespace}, true
+		},
+		ResolveUI: func(w http.ResponseWriter, r *http.Request, u store.User) (cronrouters.UIResolved, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return cronrouters.UIResolved{}, false
+			}
+			a, ok := s.uiApp(w, r, p)
+			if !ok {
+				return cronrouters.UIResolved{}, false
+			}
+			env, ok := s.uiAppEnv(w, a)
+			if !ok {
+				return cronrouters.UIResolved{}, false
+			}
+			return cronrouters.UIResolved{
+				App:      cronrepositories.App{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, Name: a.Name, Kind: a.Kind, Ejected: a.Ejected, Suspended: a.Suspended, Namespace: env.Namespace},
+				Redirect: func(w http.ResponseWriter, r *http.Request) { uiRedirect(w, r, p, a, tabJobs) },
 			}, true
 		},
 		Flash: flash,
