@@ -2,7 +2,6 @@ package server
 
 import (
 	"embed"
-	"net/http"
 
 	staticuirouters "github.com/sutantodadang/luncur/internal/staticui/routers"
 	staticuiservices "github.com/sutantodadang/luncur/internal/staticui/services"
@@ -31,8 +30,4 @@ func (s *server) uiStaticService() staticuiservices.Service {
 
 func (s *server) uiStaticRouter() *staticuirouters.Router {
 	return staticuirouters.NewRouter(staticuirouters.Dependencies{Service: s.uiStaticService()})
-}
-
-func (s *server) handleUIStatic(w http.ResponseWriter, r *http.Request) {
-	s.uiStaticRouter().Handle(w, r)
 }
