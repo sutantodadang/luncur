@@ -61,6 +61,7 @@ import (
 	logsrouters "github.com/sutantodadang/luncur/internal/logs/routers"
 	logsservices "github.com/sutantodadang/luncur/internal/logs/services"
 	"github.com/sutantodadang/luncur/internal/mail"
+	netpolservices "github.com/sutantodadang/luncur/internal/netpolicy/services"
 	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
 	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
@@ -166,6 +167,7 @@ type server struct {
 	forward        forwardservices.Service
 	gpuQuota       gpuquotaservices.Service
 	domains        domainservices.Service
+	netpolicy      netpolservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -435,6 +437,7 @@ func newServer(d Deps) *server {
 	s.hardeningSvc = s.newHardeningService(d.Store, d.Kube)
 	s.logs = s.newLogsService()
 	s.gpuQuota = s.newGPUQuotaService(d.Store, d.Kube)
+	s.netpolicy = s.newNetpolicyService(d.Store, d.Kube)
 	s.preview = s.newPreviewService(d.Store)
 	s.domains = s.newDomainsService(d.Store)
 	if d.Store != nil {
