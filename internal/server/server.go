@@ -67,6 +67,7 @@ import (
 	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
 	panelservices "github.com/sutantodadang/luncur/internal/panel/services"
+	podgcservices "github.com/sutantodadang/luncur/internal/podgc/services"
 	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
 	podsrouters "github.com/sutantodadang/luncur/internal/pods/routers"
 	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
@@ -172,6 +173,7 @@ type server struct {
 	domains        domainservices.Service
 	netpolicy      netpolservices.Service
 	panel          panelservices.Service
+	podgc          podgcservices.Service
 
 	src             *build.Source
 	builderImage    string
