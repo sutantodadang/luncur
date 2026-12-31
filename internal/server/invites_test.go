@@ -1,15 +1,22 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	invitesrepositories "github.com/sutantodadang/luncur/internal/invites/repositories"
+	invitesservices "github.com/sutantodadang/luncur/internal/invites/services"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/store"
 )
+
+func testInviteService(st *store.Store) *invitesservices.InviteManagementService {
+	return invitesservices.NewInviteManagementService(invitesrepositories.NewSQLiteInviteRepository(st.DB()))
+}
 
 func TestInviteEndpointsAdminOnly(t *testing.T) {
 	t.Parallel()
@@ -218,7 +225,7 @@ func TestInviteEmailSendFailure(t *testing.T) {
 	}
 
 	// Invite still exists.
-	invs, err := st.ListInvites()
+	invs, err := testInviteService(st).List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

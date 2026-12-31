@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/sutantodadang/luncur/internal/invites/repositories"
 	"github.com/sutantodadang/luncur/internal/mail"
 	"github.com/sutantodadang/luncur/internal/store"
 )
@@ -62,7 +63,7 @@ func requestBaseURL(r *http.Request) string {
 
 // emailInvite sends the registration link for inv to addr. Shared by the
 // API and UI invite-create handlers.
-func (s *server) emailInvite(r *http.Request, addr string, inv store.Invite) error {
+func (s *server) emailInvite(r *http.Request, addr string, inv repositories.Invite) error {
 	m, err := s.mailer()
 	if err != nil {
 		return err
