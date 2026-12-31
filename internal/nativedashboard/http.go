@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -186,6 +187,16 @@ func (d *Dashboard) stream(w http.ResponseWriter, r *http.Request, heartbeat, wr
 	d.streamAuthorized(w, r, heartbeat, writeTimeout, 0, nil)
 }
 
+// Spread periodic reviews across the final sixth of the configured interval
+// without ever extending a successful authorization beyond the lease.
+func renewalDelay(lease time.Duration) time.Duration {
+	window := lease / 6
+	if window <= 0 {
+		return lease
+	}
+	return lease - time.Duration(rand.Int64N(int64(window)+1))
+}
+
 func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, heartbeat, writeTimeout, lease time.Duration, check func(context.Context) int) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -267,8 +278,9 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 	var authDue <-chan time.Time
 	var expires time.Time
 	if check != nil {
-		expires = time.Now().Add(lease)
-		authTimer = time.NewTimer(lease)
+		delay := renewalDelay(lease)
+		expires = time.Now().Add(delay)
+		authTimer = time.NewTimer(delay)
 		defer authTimer.Stop()
 		authDue = authTimer.C
 	}
@@ -283,8 +295,9 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 			_ = write([]byte("event: access-lost\ndata: {}\n\n"))
 			return false
 		}
-		expires = time.Now().Add(lease)
-		authTimer.Reset(lease)
+		delay := renewalDelay(lease)
+		expires = time.Now().Add(delay)
+		authTimer.Reset(delay)
 		return true
 	}
 	for {

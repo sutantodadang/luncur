@@ -3,6 +3,7 @@ package nativedashboard
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
@@ -22,9 +24,10 @@ import (
 )
 
 const (
-	reviewTimeout = 8 * time.Second
-	accessLease   = 30 * time.Second
-	maxTokenBytes = 16 << 10
+	reviewTimeout    = 8 * time.Second
+	accessLease      = 30 * time.Second
+	maxTokenBytes    = 16 << 10
+	maxReviewWaiters = 64
 )
 
 // TeamOrigin validates the single, externally visible HTTPS origin. The team
@@ -53,10 +56,20 @@ func TeamOrigin(value string) (*url.URL, error) {
 // is authenticated by the caller's bearer token, not by the reader SA, and
 // no API-server impersonation, local JWT parsing or user/group headers are used.
 type teamAccess struct {
-	server *url.URL
-	client *http.Client
-	scope  []resource
-	slots  chan struct{}
+	server   *url.URL
+	client   *http.Client
+	scope    []resource
+	slots    chan struct{}
+	mu       sync.Mutex
+	inflight map[[sha256.Size]byte]*reviewFlight
+}
+
+// There is no completed-result cache. Only requests that overlap a live
+// review of the same exact token and fixed scope share that review.
+type reviewFlight struct {
+	done    chan struct{}
+	status  int
+	waiters int
 }
 
 func newTeamAccess(cfg *rest.Config, scope []resource) (*teamAccess, error) {
@@ -75,7 +88,7 @@ func newTeamAccess(cfg *rest.Config, scope []resource) (*teamAccess, error) {
 		return nil, fmt.Errorf("create Kubernetes review transport: %w", err)
 	}
 	return &teamAccess{
-		server: u, scope: scope, slots: make(chan struct{}, 16),
+		server: u, scope: scope, slots: make(chan struct{}, 16), inflight: make(map[[sha256.Size]byte]*reviewFlight),
 		client: &http.Client{Transport: transport, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			// Do not send bearer credentials to a redirected endpoint.
 			return http.ErrUseLastResponse
@@ -137,12 +150,59 @@ func (a *teamAccess) authorize(ctx context.Context, token string) int {
 	if token == "" {
 		return http.StatusUnauthorized
 	}
-	select {
-	case a.slots <- struct{}{}:
-		defer func() { <-a.slots }()
-	default:
+	if ctx.Err() != nil {
 		return http.StatusServiceUnavailable
 	}
+	key := sha256.Sum256([]byte(token))
+	a.mu.Lock()
+	if flight := a.inflight[key]; flight != nil {
+		if flight.waiters >= maxReviewWaiters {
+			a.mu.Unlock()
+			return http.StatusServiceUnavailable
+		}
+		flight.waiters++
+		a.mu.Unlock()
+		defer func() {
+			a.mu.Lock()
+			flight.waiters--
+			a.mu.Unlock()
+		}()
+		select {
+		case <-ctx.Done():
+			return http.StatusServiceUnavailable
+		case <-flight.done:
+			if ctx.Err() != nil {
+				return http.StatusServiceUnavailable
+			}
+			return flight.status
+		}
+	}
+	select {
+	case a.slots <- struct{}{}:
+	default:
+		a.mu.Unlock()
+		return http.StatusServiceUnavailable
+	}
+	flight := &reviewFlight{done: make(chan struct{})}
+	a.inflight[key] = flight
+	a.mu.Unlock()
+
+	// If the initiating request is canceled, every joined request fails
+	// closed. A subsequent request makes a fresh Kubernetes review.
+	status := a.authorizeFresh(ctx, token)
+	if ctx.Err() != nil {
+		status = http.StatusServiceUnavailable
+	}
+	a.mu.Lock()
+	flight.status = status
+	delete(a.inflight, key)
+	<-a.slots
+	close(flight.done)
+	a.mu.Unlock()
+	return status
+}
+
+func (a *teamAccess) authorizeFresh(ctx context.Context, token string) int {
 	ctx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
 	var identity authnv1.SelfSubjectReview

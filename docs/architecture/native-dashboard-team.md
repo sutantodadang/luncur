@@ -148,7 +148,7 @@ shown; this is not an OIDC-only token validator.
 
 The same shared cache and per-browser SSE stream from local mode are used.
 A stream is admitted only after its user's Kubernetes self-reviews succeed; the
-authorization lease is renewed every 30 seconds (before further resource events).
+authorization lease is renewed on a randomized 25–30 second interval (before further resource events). This spreads periodic review load without extending the 30-second maximum. Concurrent reviews of the exact same bearer token and fixed scope on a replica share only the in-flight result, with bounded waiters. Completed results are never cached, different credentials are never coalesced, and the next request performs a fresh Kubernetes review; errors or cancellation fail closed.
 A denied, expired, unauthenticated, or failed review terminates the stream.
 The browser immediately clears resource data upon access loss/disconnection and
 on pagehide, then reconnects to a fresh snapshot if authorization succeeds.
