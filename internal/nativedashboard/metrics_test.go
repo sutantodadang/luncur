@@ -64,7 +64,7 @@ func TestNativeDashboardMetrics(t *testing.T) {
 	}
 	text := ""
 	deadline := time.Now().Add(time.Second)
-	rec := httptest.NewRecorder()
+	var rec *httptest.ResponseRecorder
 	for {
 		rec = httptest.NewRecorder()
 		d.Metrics().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
