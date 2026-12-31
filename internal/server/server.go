@@ -45,6 +45,8 @@ import (
 	invitesservices "github.com/sutantodadang/luncur/internal/invites/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/mail"
+	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
+	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
 	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
 	podsrouters "github.com/sutantodadang/luncur/internal/pods/routers"
 	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
@@ -117,6 +119,7 @@ type server struct {
 	pods           podsservices.PodService
 	health         healthservices.HealthService
 	cron           cronservices.CronService
+	notifications  notificationservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -385,6 +388,19 @@ func newServer(d Deps) *server {
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
 	s.sweepMLflowURLFn = s.sweepMLflowURL
+	if d.Store != nil {
+		s.notifications = notificationservices.NewService(notificationservices.Dependencies{
+			Settings:   notificationsrepositories.NewStoreSettingsRepository(d.Store),
+			Secrets:    s.settingSecrets,
+			HTTPClient: func() *http.Client { return s.httpClient },
+			Mailer:     func() (mail.Mailer, error) { return s.mailer() },
+			Summarizer: func(ev notificationservices.Event) string { return s.aiNotifySummary(fromNotificationsEvent(ev)) },
+			RenderHTML: func(ev notificationservices.Event) (string, error) {
+				return renderNotifyHTML(fromNotificationsEvent(ev))
+			},
+			Now: time.Now,
+		})
+	}
 
 	s.fwdKey = make([]byte, 32)
 	if _, err := rand.Read(s.fwdKey); err != nil {
