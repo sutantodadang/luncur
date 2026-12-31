@@ -6,7 +6,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -211,21 +210,32 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 		}
 		defer func() { d.m.sseDuration.Observe(time.Since(streamStart).Seconds()) }()
 	}
-	snap, err := encodeSnapshot(initial)
+	snap, err := initial.encoded()
 	if err != nil {
 		http.Error(w, "snapshot unavailable", http.StatusInternalServerError)
 		return
+	}
+	// A slow consumer may have been evicted while a large initial snapshot
+	// was being assembled. Do not transmit a frame it can no longer follow.
+	select {
+	case <-sub.done:
+		w.Header().Set("Retry-After", "3")
+		http.Error(w, "dashboard stream no longer current", http.StatusServiceUnavailable)
+		return
+	case <-r.Context().Done():
+		return
+	default:
 	}
 	controller := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
-	write := func(data string) error {
+	write := func(data []byte) error {
 		deadlineErr := controller.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if deadlineErr != nil && !errors.Is(deadlineErr, http.ErrNotSupported) {
 			return deadlineErr
 		}
-		if _, err := io.WriteString(w, data); err != nil {
+		if _, err := w.Write(data); err != nil {
 			return err
 		}
 		if err := controller.Flush(); err != nil {
@@ -238,8 +248,8 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 		}
 		return nil
 	}
-	send := func(e event) error { return write("event: " + e.name + "\ndata: " + string(e.data) + "\n\n") }
-	if err = write("retry: 2000\n\n"); err != nil {
+	send := func(e event) error { return write(e.wire) }
+	if err = write([]byte("retry: 2000\n\n")); err != nil {
 		if d.m != nil {
 			d.m.sseSendErrors.Inc()
 		}
@@ -270,7 +280,7 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 			return true
 		}
 		if check(r.Context()) != http.StatusOK {
-			_ = write("event: access-lost\ndata: {}\n\n")
+			_ = write([]byte("event: access-lost\ndata: {}\n\n"))
 			return false
 		}
 		expires = time.Now().Add(lease)
@@ -312,7 +322,7 @@ func (d *Dashboard) streamAuthorized(w http.ResponseWriter, r *http.Request, hea
 			if !renew() {
 				return
 			}
-			if err = write("event: heartbeat\ndata: {}\n\n"); err != nil {
+			if err = write([]byte("event: heartbeat\ndata: {}\n\n")); err != nil {
 				if d.m != nil {
 					d.m.sseSendErrors.Inc()
 				}
