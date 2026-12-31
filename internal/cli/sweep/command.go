@@ -1,26 +1,24 @@
-package cli
+package sweep
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
 
-// sweepCmd is the "luncur sweep" parent command: start/ls/status/stop for
-// hyperparameter sweeps over a kind=job app.
-func sweepCmd() *cobra.Command {
+// NewCommand builds the `luncur sweep` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sweep",
 		Short: "Hyperparameter sweeps over a job app",
 	}
-	cmd.AddCommand(sweepStartCmd(), sweepListCmd(), sweepStatusCmd(), sweepStopCmd())
+	cmd.AddCommand(startCmd(svc), listCmd(svc), statusCmd(svc), stopCmd(svc))
 	return cmd
 }
 
-func sweepStartCmd() *cobra.Command {
+func startCmd(svc Service) *cobra.Command {
 	var project, params, metric, direction, framework string
 	var maxTrials, parallel, nodes int
 	var earlyStop bool
@@ -29,15 +27,7 @@ func sweepStartCmd() *cobra.Command {
 		Short: "Start a hyperparameter sweep for a job app",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			b, err := os.ReadFile(params)
-			if err != nil {
-				return fmt.Errorf("read %s: %w", params, err)
-			}
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			sw, err := c.StartSweep(project, args[0], string(b), metric, direction, maxTrials, parallel, earlyStop, nodes, framework)
+			sw, err := svc.Start(project, args[0], params, metric, direction, maxTrials, parallel, earlyStop, nodes, framework)
 			if err != nil {
 				return err
 			}
@@ -63,18 +53,14 @@ func sweepStartCmd() *cobra.Command {
 	return cmd
 }
 
-func sweepListCmd() *cobra.Command {
+func listCmd(svc Service) *cobra.Command {
 	var project string
 	cmd := &cobra.Command{
 		Use:   "ls <app>",
 		Short: "List a job app's sweeps",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			sweeps, err := c.ListSweeps(project, args[0])
+			sweeps, err := svc.List(project, args[0])
 			if err != nil {
 				return err
 			}
@@ -84,7 +70,7 @@ func sweepListCmd() *cobra.Command {
 				if sw.BestValue != nil {
 					best = fmt.Sprintf("%g", *sw.BestValue)
 				}
-				cmd.Printf("%s\t%s\t%s\t%d/%d\t%s\n", sw.ID, sw.Status, sw.Metric, sw.Counts["done"], sweepTrialTotal(sw.Counts), best)
+				cmd.Printf("%s\t%s\t%s\t%d/%d\t%s\n", sw.ID, sw.Status, sw.Metric, sw.Counts["done"], trialTotal(sw.Counts), best)
 			}
 			return nil
 		},
@@ -94,9 +80,9 @@ func sweepListCmd() *cobra.Command {
 	return cmd
 }
 
-// sweepTrialTotal sums a sweep's per-state trial counts into its total
+// trialTotal sums a sweep's per-state trial counts into its total
 // trial count.
-func sweepTrialTotal(counts map[string]int) int {
+func trialTotal(counts map[string]int) int {
 	n := 0
 	for _, v := range counts {
 		n += v
@@ -104,18 +90,14 @@ func sweepTrialTotal(counts map[string]int) int {
 	return n
 }
 
-func sweepStatusCmd() *cobra.Command {
+func statusCmd(svc Service) *cobra.Command {
 	var project, app string
 	cmd := &cobra.Command{
 		Use:   "status <id>",
 		Short: "Show a sweep's trials and best result",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			sw, err := c.GetSweep(project, app, args[0])
+			sw, err := svc.Status(project, app, args[0])
 			if err != nil {
 				return err
 			}
@@ -166,18 +148,14 @@ func compactParams(params map[string]string) string {
 	return strings.Join(parts, " ")
 }
 
-func sweepStopCmd() *cobra.Command {
+func stopCmd(svc Service) *cobra.Command {
 	var project, app string
 	cmd := &cobra.Command{
 		Use:   "stop <id>",
 		Short: "Stop a running sweep (idempotent)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			sw, err := c.StopSweep(project, app, args[0])
+			sw, err := svc.Stop(project, app, args[0])
 			if err != nil {
 				return err
 			}
