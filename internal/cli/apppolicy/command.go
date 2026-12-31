@@ -1,8 +1,7 @@
-package cli
+package apppolicy
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -10,10 +9,13 @@ import (
 	"github.com/sutantodadang/luncur/internal/client"
 )
 
-// appSetCmd shows or changes an app's reliability and rollout policy:
-// auto-rollback, rollout timeout, default probe, pod security level and
-// deploy strategy (rolling, canary, blue-green).
-func appSetCmd() *cobra.Command {
+// Updater is the service seam the command talks to.
+type Updater interface {
+	Update(project, env, app string, opts Options) (client.AppPolicy, error)
+}
+
+// NewCommand builds the `luncur app set` command.
+func NewCommand(updater Updater) *cobra.Command {
 	var project, env string
 	var autoRollback, probe, security, strategy, canarySteps string
 	var rolloutTimeout, canaryInterval, bluegreenKeep time.Duration
@@ -30,54 +32,44 @@ func appSetCmd() *cobra.Command {
   luncur app set web --project shop --strategy bluegreen --bluegreen-keep 10m`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			c.SetEnv(env)
-			patch := map[string]any{}
 			f := cmd.Flags()
+			var opts Options
 			if f.Changed("auto-rollback") {
-				on, err := parseOnOff(autoRollback)
+				on, err := ParseOnOff(autoRollback)
 				if err != nil {
 					return fmt.Errorf("--auto-rollback: %w", err)
 				}
-				patch["auto_rollback"] = on
+				opts.AutoRollback = &on
 			}
 			if f.Changed("rollout-timeout") {
-				patch["rollout_timeout"] = int(rolloutTimeout.Seconds())
+				opts.RolloutTimeout = &rolloutTimeout
 			}
 			if f.Changed("probe") {
-				patch["probe"] = probe
+				opts.Probe = &probe
 			}
 			if f.Changed("security") {
-				patch["security"] = security
+				opts.Security = &security
 			}
 			if f.Changed("strategy") {
-				patch["strategy"] = strategy
+				opts.Strategy = &strategy
 			}
 			if f.Changed("canary-steps") {
-				patch["canary_steps"] = canarySteps
+				opts.CanarySteps = &canarySteps
 			}
 			if f.Changed("canary-interval") {
-				patch["canary_interval"] = int(canaryInterval.Seconds())
+				opts.CanaryInterval = &canaryInterval
 			}
 			if f.Changed("canary-min-success") {
-				patch["canary_min_success"] = canaryMinSuccess
+				opts.CanaryMinSuccess = &canaryMinSuccess
 			}
 			if f.Changed("bluegreen-keep") {
-				patch["bluegreen_keep"] = int(bluegreenKeep.Seconds())
+				opts.BlueGreenKeep = &bluegreenKeep
 			}
-			var pol client.AppPolicy
-			if len(patch) == 0 {
-				pol, err = c.GetPolicy(project, args[0])
-			} else {
-				pol, err = c.SetPolicy(project, args[0], patch)
-			}
+			pol, err := updater.Update(project, env, args[0], opts)
 			if err != nil {
 				return err
 			}
-			printPolicy(cmd, pol)
+			cmd.Print(FormatPolicy(pol))
 			return nil
 		},
 	}
@@ -95,34 +87,4 @@ func appSetCmd() *cobra.Command {
 	f.IntVar(&canaryMinSuccess, "canary-min-success", 0, "minimum probe success rate (percent) a canary step must keep")
 	f.DurationVar(&bluegreenKeep, "bluegreen-keep", 0, "how long the old track stays up after a blue-green switch")
 	return cmd
-}
-
-func parseOnOff(s string) (bool, error) {
-	switch strings.ToLower(s) {
-	case "on", "true", "yes":
-		return true, nil
-	case "off", "false", "no":
-		return false, nil
-	}
-	return false, fmt.Errorf("want on or off, got %q", s)
-}
-
-func printPolicy(cmd *cobra.Command, p client.AppPolicy) {
-	onOff := map[bool]string{true: "on", false: "off"}
-	secs := func(n int) string { return (time.Duration(n) * time.Second).String() }
-	cmd.Printf("auto-rollback:   %s\n", onOff[p.AutoRollback])
-	cmd.Printf("rollout-timeout: %s\n", secs(p.RolloutTimeout))
-	cmd.Printf("probe:           %s\n", p.Probe)
-	cmd.Printf("security:        %s\n", p.Security)
-	cmd.Printf("strategy:        %s\n", p.Strategy)
-	switch p.Strategy {
-	case "canary":
-		steps := make([]string, len(p.CanarySteps))
-		for i, n := range p.CanarySteps {
-			steps[i] = fmt.Sprintf("%d%%", n)
-		}
-		cmd.Printf("canary:          %s, %s per step, min success %d%%\n", strings.Join(steps, " → "), secs(p.CanaryInterval), p.CanaryMinSuccess)
-	case "bluegreen":
-		cmd.Printf("bluegreen-keep:  %s\n", secs(p.BlueGreenKeep))
-	}
 }
