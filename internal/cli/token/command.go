@@ -1,4 +1,4 @@
-package cli
+package token
 
 import (
 	"fmt"
@@ -8,7 +8,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func tokenCmd() *cobra.Command {
+// NewCommand builds the `luncur token` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "token",
 		Short: "Manage your API tokens",
@@ -19,11 +20,7 @@ func tokenCmd() *cobra.Command {
 		Short: "List your tokens",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			tokens, err := c.ListTokens()
+			tokens, err := svc.List()
 			if err != nil {
 				return err
 			}
@@ -41,15 +38,11 @@ func tokenCmd() *cobra.Command {
 		Short: "Revoke a token",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
 			id, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
 				return fmt.Errorf("invalid id %q", args[0])
 			}
-			return c.RevokeToken(id)
+			return svc.Revoke(id)
 		},
 	}
 
