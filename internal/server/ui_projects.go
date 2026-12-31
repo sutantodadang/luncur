@@ -260,36 +260,3 @@ func (s *server) handleUIProjectDelete(w http.ResponseWriter, r *http.Request, u
 	flash(w, "ok", "project deleted")
 	http.Redirect(w, r, "/ui/", http.StatusSeeOther)
 }
-
-// handleUIPreviewDelete is handleDeletePreview's UI twin: same
-// teardownPreview core, redirect instead of a 204. 404s (plain text) on an
-// unknown name or a standing environment named by mistake, mirroring
-// handleDeletePreview's own guard.
-func (s *server) handleUIPreviewDelete(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	name := r.PostFormValue("name")
-	env, err := s.st.GetEnvironment(p.ID, name)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && env.Kind != "preview") {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		log.Printf("ui delete preview: get environment: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if err := s.teardownPreview(r.Context(), p, env); err != nil {
-		log.Printf("ui delete preview: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	flash(w, "ok", "preview deleted")
-	http.Redirect(w, r, "/ui/projects/"+p.Name, http.StatusSeeOther)
-}

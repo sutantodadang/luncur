@@ -62,6 +62,8 @@ import (
 	podsrepositories "github.com/sutantodadang/luncur/internal/pods/repositories"
 	podsrouters "github.com/sutantodadang/luncur/internal/pods/routers"
 	podsservices "github.com/sutantodadang/luncur/internal/pods/services"
+	previewrouters "github.com/sutantodadang/luncur/internal/preview/routers"
+	previewservices "github.com/sutantodadang/luncur/internal/preview/services"
 	rollbackrepositories "github.com/sutantodadang/luncur/internal/rollback/repositories"
 	rollbackrouters "github.com/sutantodadang/luncur/internal/rollback/routers"
 	rollbackservices "github.com/sutantodadang/luncur/internal/rollback/services"
@@ -156,6 +158,7 @@ type server struct {
 	logs           logsservices.Service
 	users          usersservices.Service
 	envCopy        envcopyservices.Service
+	preview        previewservices.Service
 	gpuQuota       gpuquotaservices.Service
 
 	src             *build.Source
@@ -426,6 +429,7 @@ func newServer(d Deps) *server {
 	s.hardeningSvc = s.newHardeningService(d.Store, d.Kube)
 	s.logs = s.newLogsService()
 	s.gpuQuota = s.newGPUQuotaService(d.Store, d.Kube)
+	s.preview = s.newPreviewService(d.Store)
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
@@ -522,14 +526,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{project}/envs/{env}", s.authed(s.handleDeleteEnv))
 	mux.HandleFunc("PUT /v1/projects/{project}/envs/{env}/default", s.authed(s.handleSetDefaultEnv))
 	mux.HandleFunc("PUT /v1/projects/{project}/preview-base", s.authed(s.handleSetPreviewBase))
-	mux.HandleFunc("GET /v1/projects/{project}/previews", s.authed(s.handleListPreviews))
-	mux.HandleFunc("POST /v1/projects/{project}/previews", s.authed(s.handleCreatePreview))
-	mux.HandleFunc("DELETE /v1/projects/{project}/previews/{name}", s.authed(s.handleDeletePreview))
-	mux.HandleFunc("POST /v1/projects/{project}/webhook/secret", s.authed(s.handleGenerateProjectWebhookSecret))
-	// Project build webhook: unauthenticated by design (HMAC/token
-	// verification IS the auth), same convention as the per-app deploy
-	// hook and pipeline trigger hooks below.
-	mux.HandleFunc("POST /v1/projects/{project}/webhook", s.handleProjectWebhook)
 	routeEnv(mux, "POST /v1/projects/{project}/apps", s.authed(s.handleCreateApp))
 	routeEnv(mux, "GET /v1/projects/{project}/apps", s.authed(s.handleListApps))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}", s.authed(s.handleGetApp))
@@ -1158,6 +1154,26 @@ func (s *server) handler() http.Handler {
 				return gpuquotarepositories.Project{}, false
 			}
 			return quotaProject(p), true
+		},
+		Flash: flash,
+	})
+	previewrouters.RegisterRoutes(mux, previewrouters.Dependencies{
+		Service: s.preview,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveProjectRead: func(w http.ResponseWriter, r *http.Request, u store.User) (store.Project, bool) {
+			return s.requireProject(w, u, r.PathValue("project"))
+		},
+		ResolveProjectWrite: func(w http.ResponseWriter, r *http.Request, u store.User) (store.Project, bool) {
+			return s.requireProjectWrite(w, u, r.PathValue("project"))
+		},
+		CheckKube: s.requireKube,
+		Replay:    s.webhookReplay,
+		MarkAudit: func(ctx context.Context, pattern string) {
+			if info := auditrouters.FromContext(ctx); info != nil {
+				info.Email = "webhook"
+				info.Pattern = pattern
+			}
 		},
 		Flash: flash,
 	})
