@@ -1,4 +1,4 @@
-package cli
+package volume
 
 import (
 	"fmt"
@@ -7,7 +7,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func volumeCmd() *cobra.Command {
+// NewCommand builds the `luncur volume` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "volume",
 		Short: "Manage persistent volumes for an app",
@@ -20,11 +21,7 @@ func volumeCmd() *cobra.Command {
 		Short: "Attach a persistent volume mounted at <path> (RWO; forces max 1 replica)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			v, err := c.AddVolume(addProject, args[0], addName, args[1], addSize)
+			v, err := svc.Add(addProject, args[0], addName, args[1], addSize)
 			if err != nil {
 				return err
 			}
@@ -47,11 +44,7 @@ func volumeCmd() *cobra.Command {
 		Short: "List an app's persistent volumes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			volumes, err := c.ListVolumes(listProject, args[0])
+			volumes, err := svc.List(listProject, args[0])
 			if err != nil {
 				return err
 			}
@@ -73,11 +66,7 @@ func volumeCmd() *cobra.Command {
 		Short: "Detach a volume (data is kept unless --purge)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			if err := c.RemoveVolume(removeProject, args[0], args[1], removePurge); err != nil {
+			if err := svc.Remove(removeProject, args[0], args[1], removePurge); err != nil {
 				return err
 			}
 			if removePurge {
