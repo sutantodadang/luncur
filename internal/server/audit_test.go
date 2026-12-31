@@ -1,19 +1,33 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
+func testAuditList(st *store.Store, limit, offset int, user, contains string) ([]auditrepositories.Entry, error) {
+	return auditrepositories.NewSQLiteAuditRepository(st.DB()).List(context.Background(), auditrepositories.Query{
+		Limit: limit, Offset: offset, User: user, Contains: contains,
+	})
+}
+
+func testAuditAppend(st *store.Store, email, action, target string) error {
+	return auditrepositories.NewSQLiteAuditRepository(st.DB()).Append(context.Background(), email, action, target)
+}
+
 func auditCount(t *testing.T, st *store.Store) int {
 	t.Helper()
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +47,7 @@ func TestAuditRecordsSuccessfulMutation(t *testing.T) {
 	if resp.StatusCode != 201 {
 		t.Fatalf("create project: want 201, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +129,7 @@ func TestAuditRecordsUIFormPost(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("ui invite create: want 303, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +154,11 @@ func TestUIAuditPaginationAndFilter(t *testing.T) {
 	}
 	// 54 scale rows + 1 login row = 55 total (auditPageSize is 50).
 	for i := 0; i < 54; i++ {
-		if err := st.AppendAudit("audit-pg@b.co", "POST /v1/scale", "/v1/scale"); err != nil {
+		if err := testAuditAppend(st, "audit-pg@b.co", "POST /v1/scale", "/v1/scale"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.AppendAudit("audit-pg@b.co", "POST /v1/login", "/v1/login"); err != nil {
+	if err := testAuditAppend(st, "audit-pg@b.co", "POST /v1/login", "/v1/login"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -209,7 +223,7 @@ func TestAuditRecordsLogin(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("login: want 200, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +263,7 @@ func TestAuditRecordsWebhookTrigger(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("webhook trigger: want 202, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +346,7 @@ func TestAuditRetentionZeroKeepsForever(t *testing.T) {
 	// Any mutating request triggers the opportunistic prune pass.
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"retainproj"}`).Body.Close()
 
-	list, err := st.ListAudit(0, 0, "ancient@b.co", "")
+	list, err := testAuditList(st, 0, 0, "ancient@b.co", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +369,7 @@ func TestAuditAPIAdminOnly(t *testing.T) {
 	}
 
 	for i := 0; i < 205; i++ {
-		if err := st.AppendAudit("seed@b.co", "act", "t"); err != nil {
+		if err := testAuditAppend(st, "seed@b.co", "act", "t"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -409,7 +423,7 @@ func TestUIAuditPageAdminOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit("someone@b.co", "POST /v1/projects", "/v1/projects"); err != nil {
+	if err := testAuditAppend(st, "someone@b.co", "POST /v1/projects", "/v1/projects"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -448,5 +462,51 @@ func TestUIAuditPageAdminOnly(t *testing.T) {
 	defer memberResp.Body.Close()
 	if memberResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("member: want 404 (same policy as /ui/users), got %d", memberResp.StatusCode)
+	}
+}
+
+type recordingAuditRepository struct {
+	appended  []string
+	entries   []auditrepositories.Entry
+	appendErr error
+}
+
+func (r *recordingAuditRepository) Append(_ context.Context, email, action, target string) error {
+	if r.appendErr != nil {
+		return r.appendErr
+	}
+	r.appended = append(r.appended, email+"|"+action+"|"+target)
+	return nil
+}
+
+func (r *recordingAuditRepository) List(_ context.Context, _ auditrepositories.Query) ([]auditrepositories.Entry, error) {
+	return r.entries, nil
+}
+
+func (r *recordingAuditRepository) Prune(_ context.Context, _ time.Time) (int64, error) {
+	return 0, nil
+}
+
+// TestAuditInjectedRepository verifies the configurable audit repository seam
+// and that an unavailable external backend does not fail the mutation.
+func TestAuditInjectedRepository(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	repo := &recordingAuditRepository{appendErr: errors.New("external audit unavailable")}
+	srv := newHTTPTest(t, Deps{Store: st, AuditRepository: repo})
+	admin := seedUserToken(t, st, "audit-injected@b.co", "admin")
+	resp := doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"injected"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mutation failed despite audit backend error: %d", resp.StatusCode)
+	}
+	if len(repo.appended) != 0 {
+		t.Fatalf("append recorded despite error: %+v", repo.appended)
+	}
+	repo.appendErr = nil
+	resp = doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"injected2"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || len(repo.appended) != 1 {
+		t.Fatalf("injected repository not used: status=%d appended=%+v", resp.StatusCode, repo.appended)
 	}
 }

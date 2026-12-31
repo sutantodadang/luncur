@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -209,7 +210,7 @@ func (s *server) handleWebhookTrigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if info := auditFrom(r.Context()); info != nil {
+	if info := auditrouters.FromContext(r.Context()); info != nil {
 		info.Email = "webhook"
 		info.Pattern = r.Pattern
 	}

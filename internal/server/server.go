@@ -17,6 +17,9 @@ import (
 
 	"github.com/sutantodadang/luncur/internal/acme"
 	"github.com/sutantodadang/luncur/internal/ai"
+	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
+	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/build"
 	"github.com/sutantodadang/luncur/internal/dns"
 	"github.com/sutantodadang/luncur/internal/kube"
@@ -50,6 +53,10 @@ type Deps struct {
 	Version         string // server build version, reported by doctor
 	NodeTokenPath   string // K3s node token ("" = up.NodeTokenPath); tests override
 	VastBaseURL     string // vast.ai API base ("" = production); tests override
+
+	// AuditRepository optionally replaces the default SQLite audit store
+	// (e.g. with an external PostgreSQL/HTTP provider).
+	AuditRepository auditrepositories.AuditRepository
 }
 
 type server struct {
@@ -58,6 +65,7 @@ type server struct {
 	kube           *kube.Client
 	externalIP     string
 	settingSecrets services.SettingSecretReader
+	audit          auditservices.AuditService
 
 	src             *build.Source
 	builderImage    string
@@ -195,10 +203,25 @@ func newServer(d Deps) *server {
 		dataPVC = "luncur-data"
 	}
 
+	var auditRepo auditrepositories.AuditRepository
+	if d.AuditRepository != nil {
+		auditRepo = d.AuditRepository
+	} else if d.Store != nil {
+		auditRepo = auditrepositories.NewSQLiteAuditRepository(d.Store.DB())
+	}
+	var auditService auditservices.AuditService
+	if auditRepo != nil {
+		var settings auditservices.SettingsReader
+		if d.Store != nil {
+			settings = d.Store
+		}
+		auditService = auditservices.NewAuditRecordingService(auditRepo, settings)
+	}
 	s := &server{
 		st:              d.Store,
 		sealer:          d.Sealer,
 		settingSecrets:  services.NewSettingSecretService(repositories.NewSettingSecretRepository(d.Store), d.Sealer),
+		audit:           auditService,
 		kube:            d.Kube,
 		externalIP:      externalIP,
 		builderImage:    builderImage,
@@ -424,7 +447,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("POST /v1/registry/gc", s.adminOnly(s.handleRegistryGC))
 	mux.HandleFunc("GET /v1/tokens", s.authed(s.handleListTokens))
 	mux.HandleFunc("DELETE /v1/tokens/{id}", s.authed(s.handleRevokeToken))
-	mux.HandleFunc("GET /v1/audit", s.adminOnly(s.handleListAudit))
 	mux.HandleFunc("GET /v1/doctor", s.adminOnly(s.handleDoctor))
 	mux.HandleFunc("GET /v1/ai/status", s.authed(s.handleAIStatus))
 	mux.HandleFunc("POST /v1/ai/explain", s.authed(s.handleAIExplain))
@@ -457,6 +479,14 @@ func (s *server) handler() http.Handler {
 	// either route (auditMiddleware, applied to the whole mux below, is it).
 	mux.HandleFunc("POST /hooks/pipelines/{id}", s.handlePipelineWebhookTrigger)
 
+	auditrouters.RegisterRoutes(mux, auditrouters.Dependencies{
+		Service:    s.audit,
+		AdminOnly:  s.adminOnly,
+		UIPage:     s.uiPage,
+		UIAdmin:    s.uiAdmin,
+		RenderPage: s.renderPage,
+		CSRF:       s.csrf,
+	})
 	s.uiRoutes(mux)
 
 	// Fallback for unmatched paths keeps every response envelope-compliant
@@ -476,7 +506,7 @@ func (s *server) handler() http.Handler {
 	// entirely. The /open click that mints their handoff token, on the
 	// panel host, IS audited like any other UI GET/POST through the normal
 	// chain below.
-	h := s.auditMiddleware(mux)
+	h := auditrouters.Middleware(s.audit, mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p, a, ok := s.forwardAppFromHost(r.Host); ok {
 			s.handleForwardHost(w, r, p, a)
