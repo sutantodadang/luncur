@@ -1,4 +1,4 @@
-package cli
+package audit
 
 import (
 	"fmt"
@@ -7,8 +7,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// auditCmd lists the audit log of successful mutating requests (admin only).
-func auditCmd() *cobra.Command {
+// NewCommand builds the `luncur audit` command.
+func NewCommand(svc Service) *cobra.Command {
 	var limit, offset int
 	var user, contains string
 	cmd := &cobra.Command{
@@ -16,11 +16,7 @@ func auditCmd() *cobra.Command {
 		Short: "Show the audit log of mutating requests (admin)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			entries, err := c.AuditList(limit, offset, user, contains)
+			entries, err := svc.List(limit, offset, user, contains)
 			if err != nil {
 				return err
 			}
