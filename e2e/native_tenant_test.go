@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ import (
 // validated, and policy/RBAC objects are applied to disposable namespaces.
 func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
@@ -66,6 +67,11 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 			// 25 objects or starting an operator workload.
 			if quota, ok := obj.(*corev1.ResourceQuota); ok {
 				quota.Spec.Hard["count/applications.luncur.dev"] = resource.MustParse("1")
+				if ns == a {
+					if err := waitForQuotaDiscovery(ctx, client, sys, quota); err != nil {
+						t.Fatal("quota evaluator discovery:", err)
+					}
+				}
 			}
 			if err := createTenantTestObject(ctx, client, obj); err != nil {
 				t.Fatalf("apply %T for %s: %v", obj, ns, err)
@@ -75,23 +81,9 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 			}
 		}
 	}
-	// Quota admission is asynchronous until usage is calculated by the
-	// resource quota controller. Wait for the generated quota to be active.
-	if err := wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		q, err := client.CoreV1().ResourceQuotas(a).Get(ctx, "luncur-tenant-budget", metav1.GetOptions{})
-		if err != nil {
-			return false, nil
-		}
-		for name := range q.Spec.Hard {
-			if _, ok := q.Status.Hard[name]; !ok {
-				return false, nil
-			}
-			if _, ok := q.Status.Used[name]; !ok {
-				return false, nil
-			}
-		}
-		return true, nil
-	}); err != nil {
+	// Verify the actual tenant quota, not the discovery probe. The controller
+	// calculates usage asynchronously after admission.
+	if err := waitForQuotaStatus(ctx, client, a, "luncur-tenant-budget"); err != nil {
 		t.Fatal("tenant quota not active:", err)
 	}
 	user := func(username string, groups ...string) *rest.Config {
@@ -155,7 +147,7 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	}
 	_, err = writer.Resource(native.ApplicationGVR).Namespace(a).Create(ctx, app("second"), metav1.CreateOptions{})
 	forbidden("Application quota", err)
-	if !strings.Contains(err.Error(), "exceeded quota") {
+	if !strings.Contains(err.Error(), "exceeded quota") || !strings.Contains(err.Error(), "luncur-tenant-budget") {
 		t.Fatalf("second create did not hit resource quota: %v", err)
 	}
 	operator := kube(user("system:serviceaccount:"+sys+":lnt-"+a, "system:serviceaccounts", "system:serviceaccounts:"+sys))
@@ -194,6 +186,64 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	if !strings.Contains(err.Error(), "PodSecurity") {
 		t.Fatalf("privileged pod was not rejected by Pod Security: %v", err)
 	}
+}
+
+// CRDs are established before their quota evaluators are necessarily
+// registered: the Kubernetes quota controller periodically discovers new
+// resources. A quota created too early can have hard limits but missing usage
+// until its next resync. Use fresh, disposable probes with the exact generated
+// budget to establish readiness before creating the actual tenant quota. This
+// does not edit quota status, relax the budget, or impersonate the controller.
+func waitForQuotaDiscovery(ctx context.Context, client kubernetes.Interface, ns string, budget *corev1.ResourceQuota) error {
+	var last error
+	for attempt := 0; ctx.Err() == nil; attempt++ {
+		name := fmt.Sprintf("luncur-quota-discovery-%d", attempt)
+		probe := &corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec:       *budget.Spec.DeepCopy(),
+		}
+		quotas := client.CoreV1().ResourceQuotas(ns)
+		if _, err := quotas.Create(ctx, probe, metav1.CreateOptions{}); err != nil {
+			return err
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		last = waitForQuotaStatus(probeCtx, client, ns, name)
+		cancel()
+		if err := quotas.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete discovery probe: %w", err)
+		}
+		if last == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("quota discovery did not converge: %w (last probe: %v)", ctx.Err(), last)
+}
+
+func waitForQuotaStatus(ctx context.Context, client kubernetes.Interface, ns, name string) error {
+	var missing []string
+	var last error
+	err := wait.PollUntilContextCancel(ctx, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		q, err := client.CoreV1().ResourceQuotas(ns).Get(ctx, name, metav1.GetOptions{})
+		last = err
+		if err != nil {
+			return false, nil
+		}
+		missing = nil
+		for resourceName, want := range q.Spec.Hard {
+			if hard, ok := q.Status.Hard[resourceName]; !ok || hard.Cmp(want) != 0 {
+				missing = append(missing, "hard:"+string(resourceName))
+			}
+			if _, ok := q.Status.Used[resourceName]; !ok {
+				missing = append(missing, "used:"+string(resourceName))
+			}
+		}
+		sort.Strings(missing)
+		return len(missing) == 0, nil
+	})
+	if err != nil {
+		return fmt.Errorf("quota %s/%s: %w; missing=%v; last get=%v", ns, name, err, missing, last)
+	}
+	return nil
 }
 
 // Explicit typed create calls make the server validate the actual rendered
