@@ -78,10 +78,6 @@ func (s *server) uptimeEnabled(a store.App, c store.UptimeCheck) bool {
 	return c.Enabled
 }
 
-func (s *server) openIncident(p store.Project, title, app, body string) (uptimerepositories.Incident, error) {
-	return s.uptime.OpenIncident(context.Background(), uptimeProject(p), title, app, body)
-}
-
 func (s *server) StartUptime(ctx context.Context) {
 	tick := time.NewTicker(uptimeInterval)
 	defer tick.Stop()
