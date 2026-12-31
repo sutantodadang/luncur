@@ -1,4 +1,4 @@
-package cli
+package invite
 
 import (
 	"fmt"
@@ -7,7 +7,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func inviteCmd() *cobra.Command {
+// NewCommand builds the `luncur invite` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "invite",
 		Short: "Manage registration invites (admin only)",
@@ -19,20 +20,12 @@ func inviteCmd() *cobra.Command {
 		Short: "Create a single-use invite link",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			inv, err := c.CreateInvite(role, email)
-			if err != nil {
-				return err
-			}
-			cfg, err := loadConfig()
+			inv, server, err := svc.Create(role, email)
 			if err != nil {
 				return err
 			}
 			cmd.Printf("invite created (role %s, expires %s):\n%s%s\n",
-				inv.Role, inv.ExpiresAt, cfg.Server, inv.Path)
+				inv.Role, inv.ExpiresAt, server, inv.Path)
 			if email != "" {
 				if inv.Emailed {
 					cmd.Printf("emailed to %s\n", email)
@@ -51,11 +44,7 @@ func inviteCmd() *cobra.Command {
 		Short: "List invites",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			invs, err := c.ListInvites()
+			invs, err := svc.List()
 			if err != nil {
 				return err
 			}
@@ -73,11 +62,7 @@ func inviteCmd() *cobra.Command {
 		Short: "Revoke an invite",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			return c.RevokeInvite(args[0])
+			return svc.Revoke(args[0])
 		},
 	}
 
