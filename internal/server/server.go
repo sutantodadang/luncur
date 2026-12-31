@@ -43,6 +43,9 @@ import (
 	envcopyrouters "github.com/sutantodadang/luncur/internal/envcopy/routers"
 	envcopyservices "github.com/sutantodadang/luncur/internal/envcopy/services"
 	gatewayservices "github.com/sutantodadang/luncur/internal/gateway/services"
+	gpuquotarepositories "github.com/sutantodadang/luncur/internal/gpuquota/repositories"
+	gpuquotarouters "github.com/sutantodadang/luncur/internal/gpuquota/routers"
+	gpuquotaservices "github.com/sutantodadang/luncur/internal/gpuquota/services"
 	hardeningservices "github.com/sutantodadang/luncur/internal/hardening/services"
 	healthrepositories "github.com/sutantodadang/luncur/internal/health/repositories"
 	healthrouters "github.com/sutantodadang/luncur/internal/health/routers"
@@ -153,6 +156,7 @@ type server struct {
 	logs           logsservices.Service
 	users          usersservices.Service
 	envCopy        envcopyservices.Service
+	gpuQuota       gpuquotaservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -421,6 +425,7 @@ func newServer(d Deps) *server {
 	s.gateway = s.newGatewayService(d.Store, d.Kube)
 	s.hardeningSvc = s.newHardeningService(d.Store, d.Kube)
 	s.logs = s.newLogsService()
+	s.gpuQuota = s.newGPUQuotaService(d.Store, d.Kube)
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
@@ -512,8 +517,6 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/projects/{project}", s.adminOnly(s.handleDeleteProject))
 	mux.HandleFunc("POST /v1/projects/{project}/members", s.adminOnly(s.handleAddMember))
 	mux.HandleFunc("DELETE /v1/projects/{project}/members/{email}", s.adminOnly(s.handleRemoveMember))
-	mux.HandleFunc("PUT /v1/projects/{project}/gpu-quota", s.adminOnly(s.handleSetGPUQuota))
-	mux.HandleFunc("PUT /v1/projects/{project}/quota", s.adminOnly(s.handleSetProjectQuota))
 	mux.HandleFunc("GET /v1/projects/{project}/envs", s.authed(s.handleListEnvs))
 	mux.HandleFunc("POST /v1/projects/{project}/envs", s.authed(s.handleCreateEnv))
 	mux.HandleFunc("DELETE /v1/projects/{project}/envs/{env}", s.authed(s.handleDeleteEnv))
@@ -1137,6 +1140,27 @@ func (s *server) handler() http.Handler {
 		Flash:       flash,
 	})
 	envcopyrouters.RegisterRoutes(mux, s.envCopyDependencies())
+	gpuquotarouters.RegisterRoutes(mux, gpuquotarouters.Dependencies{
+		Service:   s.gpuQuota,
+		AdminOnly: s.adminOnly,
+		UIPage:    s.uiPage,
+		ResolveProject: func(w http.ResponseWriter, r *http.Request, u store.User) (gpuquotarepositories.Project, bool) {
+			p, ok := s.requireProject(w, u, r.PathValue("project"))
+			if !ok {
+				return gpuquotarepositories.Project{}, false
+			}
+			return quotaProject(p), true
+		},
+		UIAdmin: s.uiAdmin,
+		ResolveUIProject: func(w http.ResponseWriter, r *http.Request, u store.User) (gpuquotarepositories.Project, bool) {
+			p, ok := s.uiProject(w, r, u)
+			if !ok {
+				return gpuquotarepositories.Project{}, false
+			}
+			return quotaProject(p), true
+		},
+		Flash: flash,
+	})
 	s.uiRoutes(mux)
 
 	// Fallback for unmatched paths keeps every response envelope-compliant
