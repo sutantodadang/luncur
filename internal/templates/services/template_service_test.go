@@ -11,14 +11,13 @@ import (
 )
 
 type fakeTemplateRepo struct {
-	exists       bool
-	createdApp   string
-	healthPath   string
-	resources    [2]int64
-	volumePath   string
-	image        string
-	deploymentID string
-	err          error
+	exists     bool
+	createdApp string
+	healthPath string
+	resources  [2]int64
+	volumePath string
+	image      string
+	err        error
 }
 
 func (f *fakeTemplateRepo) AppExists(context.Context, int64, string) (bool, error) {
