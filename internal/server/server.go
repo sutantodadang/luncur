@@ -49,6 +49,8 @@ import (
 	invitesrouters "github.com/sutantodadang/luncur/internal/invites/routers"
 	invitesservices "github.com/sutantodadang/luncur/internal/invites/services"
 	"github.com/sutantodadang/luncur/internal/kube"
+	logsrouters "github.com/sutantodadang/luncur/internal/logs/routers"
+	logsservices "github.com/sutantodadang/luncur/internal/logs/services"
 	"github.com/sutantodadang/luncur/internal/mail"
 	notificationsrepositories "github.com/sutantodadang/luncur/internal/notifications/repositories"
 	notificationservices "github.com/sutantodadang/luncur/internal/notifications/services"
@@ -144,6 +146,7 @@ type server struct {
 	addonRestore   addonrestoreservices.Service
 	gateway        gatewayservices.Service
 	hardeningSvc   hardeningservices.Service
+	logs           logsservices.Service
 
 	src             *build.Source
 	builderImage    string
@@ -411,6 +414,7 @@ func newServer(d Deps) *server {
 	}
 	s.gateway = s.newGatewayService(d.Store, d.Kube)
 	s.hardeningSvc = s.newHardeningService(d.Store, d.Kube)
+	s.logs = s.newLogsService()
 	if d.Store != nil {
 		s.templates = s.newTemplateService(d.Store)
 		s.webhooks = s.newWebhookService(d.Store)
@@ -568,7 +572,6 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleSetOverride))
 	routeEnv(mux, "DELETE /v1/projects/{project}/apps/{app}/overrides/{kind}", s.authed(s.handleDeleteOverride))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/raw", s.authed(s.handleRawManifest))
-	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/logs", s.authed(s.handleRuntimeLogs))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/metrics/history", s.authed(s.handleAppMetricsHistory))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/forward", s.authed(s.handleForwardApp))
 	routeEnv(mux, "POST /v1/projects/{project}/apps/{app}/volumes", s.authed(s.handleAddVolume))
@@ -1099,6 +1102,25 @@ func (s *server) handler() http.Handler {
 			return addonrestorerepositories.Project{ID: p.ID, Name: p.Name}, true
 		},
 		CheckKube: s.requireKube,
+	})
+	logsrouters.RegisterRoutes(mux, logsrouters.Dependencies{
+		Service: s.logsService(),
+		Authed:  s.authed,
+		Resolve: func(w http.ResponseWriter, r *http.Request, u store.User) (logsrouters.Resolved, bool) {
+			p, env, ok := s.requireEnv(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return logsrouters.Resolved{}, false
+			}
+			a, ok := s.requireApp(w, p, env, r.PathValue("app"))
+			if !ok {
+				return logsrouters.Resolved{}, false
+			}
+			return logsrouters.Resolved{Namespace: env.Namespace, App: a.Name}, true
+		},
+		CheckKube: s.requireKube,
+		SSEStart:  sseStart,
+		SSEData:   sseData,
+		SSEEnd:    sseEnd,
 	})
 	s.uiRoutes(mux)
 
