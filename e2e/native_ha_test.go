@@ -39,7 +39,7 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 	if strings.ContainsAny(image, " \t\r\n\"'{}[],#") {
 		t.Fatal("invalid HA image reference")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	kube, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
@@ -247,6 +247,25 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 		t.Fatal("operator rollout recreated the app deployment")
 	}
 	reconnected.await(t, "applications", "web", "Ready", 1)
+
+	awaitReplicas(dashboard)
+	restoredPods, err := readyPods(dashboard)
+	if err != nil || len(restoredPods) != 2 {
+		t.Fatalf("expected two restored dashboard replicas: %v, %v", restoredPods, err)
+	}
+	loadURLs := []string{
+		forwardNativeDashboard(t, ctx, cfgPath, systemNS, restoredPods[0]),
+		forwardNativeDashboard(t, ctx, cfgPath, systemNS, restoredPods[1]),
+	}
+	// Ensure both newly selected processes have observed the same initial
+	// generation before measuring concurrent snapshot connections.
+	for _, url := range loadURLs {
+		connectNativeDashboard(t, ctx, url).await(t, "applications", "web", "Ready", 1)
+	}
+	exerciseNativeDistributedStreams(t, ctx, loadURLs, scale)
+	if awaitApp(2) != uid {
+		t.Fatal("distributed SSE load recreated the app deployment")
+	}
 }
 
 // Bind an ephemeral local port to the actual dashboard pod loopback. No

@@ -151,3 +151,18 @@ faster in this sample. Keep sizing the per-replica limit conservatively
 testing and replica/API-server capacity planning. A real HTTP regression
 opens 100 simultaneous local streams and verifies each receives its initial
 snapshot and the next delta; it is not a load test of a production gateway.
+
+### Distributed HTTP regression
+
+The Kind HA test also connects 128 real HTTP SSE clients (64 to each of
+two actual dashboard Pods, using distinct Kubernetes port-forwards).
+All 128 must receive the current snapshot before a test Application changes
+from one to two replicas. Every stream must then receive the new Ready state
+via an upsert, without reconnect or polling. The test logs measured p50,
+p95 and maximum initial snapshot time and end-to-end update observation
+time, including Kubernetes scheduling, API writes and reconciliation.
+It does not enforce a host-specific latency threshold; a bounded deadline
+catches stalls and lost updates. The test exercises multiple processes, not
+a production ingress, multi-node topology, identity provider or 10,000 users.
+For production capacity, measure actual Gateway/TLS/OIDC authorization and
+API-server behavior with representative resource counts, clients and churn.
