@@ -63,6 +63,9 @@ import (
 	statuspagesrouters "github.com/sutantodadang/luncur/internal/statuspages/routers"
 	statuspagesservices "github.com/sutantodadang/luncur/internal/statuspages/services"
 	"github.com/sutantodadang/luncur/internal/store"
+	templaterepositories "github.com/sutantodadang/luncur/internal/templates/repositories"
+	templaterouters "github.com/sutantodadang/luncur/internal/templates/routers"
+	templateservices "github.com/sutantodadang/luncur/internal/templates/services"
 	tokensrepositories "github.com/sutantodadang/luncur/internal/tokens/repositories"
 	tokensrouters "github.com/sutantodadang/luncur/internal/tokens/routers"
 	tokensservices "github.com/sutantodadang/luncur/internal/tokens/services"
@@ -120,6 +123,7 @@ type server struct {
 	health         healthservices.HealthService
 	cron           cronservices.CronService
 	notifications  notificationservices.Service
+	templates      templateservices.TemplateService
 
 	src             *build.Source
 	builderImage    string
@@ -385,6 +389,9 @@ func newServer(d Deps) *server {
 	if d.Kube != nil {
 		s.execer = d.Kube
 	}
+	if d.Store != nil {
+		s.templates = s.newTemplateService(d.Store)
+	}
 	s.mailer = s.smtpMailer
 	s.dnsProvider = s.dnsProviderFromSettings
 	s.sweepMLflowURLFn = s.sweepMLflowURL
@@ -522,9 +529,7 @@ func (s *server) handler() http.Handler {
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/policy", s.authed(s.handleGetPolicy))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/rollout", s.authed(s.handleGetRollout))
 	routeEnv(mux, "GET /v1/projects/{project}/apps/{app}/uptime", s.authed(s.handleGetUptime))
-	mux.HandleFunc("GET /v1/templates", s.authed(s.handleListTemplates))
 	mux.HandleFunc("GET /v1/insights", s.authed(s.handleInsights))
-	routeEnv(mux, "POST /v1/projects/{project}/templates/{name}/install", s.authed(s.handleInstallTemplate))
 	routeEnv(mux, "PUT /v1/projects/{project}/apps/{app}/uptime", s.authed(s.handlePutUptime))
 	mux.HandleFunc("GET /v1/projects/{project}/incidents", s.authed(s.handleListIncidents))
 	mux.HandleFunc("POST /v1/projects/{project}/incidents", s.authed(s.handleOpenIncident))
@@ -819,6 +824,44 @@ func (s *server) handler() http.Handler {
 				App:      cronrepositories.App{ID: a.ID, ProjectID: a.ProjectID, EnvironmentID: a.EnvironmentID, Name: a.Name, Kind: a.Kind, Ejected: a.Ejected, Suspended: a.Suspended, Namespace: env.Namespace},
 				Redirect: func(w http.ResponseWriter, r *http.Request) { uiRedirect(w, r, p, a, tabJobs) },
 			}, true
+		},
+		Flash: flash,
+	})
+	templaterouters.RegisterRoutes(mux, templaterouters.Dependencies{
+		Service: s.templates,
+		Authed:  s.authed,
+		UIPage:  s.uiPage,
+		ResolveAPI: func(w http.ResponseWriter, r *http.Request, u store.User) (templaterouters.Resolved, bool) {
+			p, env, ok := s.requireEnvWrite(w, r, u, r.PathValue("project"), r.PathValue("env"))
+			if !ok {
+				return templaterouters.Resolved{}, false
+			}
+			return templaterouters.Resolved{
+				Project:     templaterepositories.Project{ID: p.ID, Name: p.Name, DefaultEnv: p.DefaultEnv},
+				Environment: templaterepositories.Environment{ID: env.ID, Name: env.Name, Namespace: env.Namespace},
+			}, true
+		},
+		ResolveUI: func(w http.ResponseWriter, r *http.Request, u store.User) (templaterouters.Resolved, bool) {
+			p, ok := s.uiProjectWrite(w, r, u)
+			if !ok {
+				return templaterouters.Resolved{}, false
+			}
+			env, ok := s.uiEnv(w, r, p)
+			if !ok {
+				return templaterouters.Resolved{}, false
+			}
+			return templaterouters.Resolved{
+				Project:     templaterepositories.Project{ID: p.ID, Name: p.Name, DefaultEnv: p.DefaultEnv},
+				Environment: templaterepositories.Environment{ID: env.ID, Name: env.Name, Namespace: env.Namespace},
+			}, true
+		},
+		CheckKube: s.requireKube,
+		CheckKubeUI: func(w http.ResponseWriter) bool {
+			if s.kube == nil {
+				http.Error(w, "kubernetes is not configured", http.StatusServiceUnavailable)
+				return false
+			}
+			return true
 		},
 		Flash: flash,
 	})
