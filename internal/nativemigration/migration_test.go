@@ -488,3 +488,93 @@ func TestMigrationScheduledWorkload(t *testing.T) {
 		t.Fatal("legacy CronJob removed")
 	}
 }
+
+func TestMigrationReleaseSelection(t *testing.T) {
+	s, req, kube, dyn := fakeService(t)
+	ctx := context.Background()
+	req.ReleaseName = "reviewed-source"
+	r := dyn.Resource(native.ReleaseGVR).Namespace(req.TargetNamespace)
+	if p, err := s.Plan(ctx, req); err != nil || len(p.Blockers) == 0 {
+		t.Fatalf("missing Release accepted: %v %v", p.Blockers, err)
+	}
+	dep, err := kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := dep.Spec.Template.Spec.Containers[0].Image
+	release := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": native.APIVersion, "kind": native.ReleaseKind,
+		"metadata": map[string]any{"name": req.ReleaseName, "namespace": req.TargetNamespace, "uid": "release-first"},
+		"spec":     map[string]any{"image": "registry.example.com/web@sha256:" + strings.Repeat("b", 64)},
+	}}
+	if _, err = r.Create(ctx, release, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.Plan(ctx, req); err != nil || len(p.Blockers) == 0 {
+		t.Fatalf("mismatched digest accepted: %v %v", p.Blockers, err)
+	}
+	// Replace the fixture via delete/create rather than mutating an immutable Release.
+	replace := func(uid string) {
+		t.Helper()
+		if err := r.Delete(ctx, req.ReleaseName, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		release.SetUID(types.UID(uid))
+		if err := unstructured.SetNestedField(release.Object, image, "spec", "image"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Create(ctx, release, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("release-reviewed")
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) != 0 || p.Desired.Image != "" || p.Desired.ReleaseRef == nil || p.Desired.ReleaseRef.Name != req.ReleaseName || p.Desired.ReleaseRef.UID != "release-reviewed" {
+		t.Fatalf("release migration plan: %+v %v", p, err)
+	}
+	replace("release-recreated")
+	if _, err = s.Apply(ctx, req, p.ID, true); err == nil {
+		t.Fatal("recreated Release accepted for stale plan")
+	}
+	p, err = s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) != 0 {
+		t.Fatalf("fresh plan: %v %v", p.Blockers, err)
+	}
+	dyn.ClearActions()
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged {
+		t.Fatalf("release stage: %+v %v", st, err)
+	}
+	app, err := dyn.Resource(native.ApplicationGVR).Namespace(req.TargetNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, _, _ := unstructured.NestedString(app.Object, "spec", "releaseRef", "uid")
+	_, hasImage, _ := unstructured.NestedFieldNoCopy(app.Object, "spec", "image")
+	if uid != "release-recreated" || hasImage {
+		t.Fatal("stage did not use pinned Release exclusively")
+	}
+	zero := int32(0)
+	dep.Spec.Replicas = &zero
+	if _, err = kube.AppsV1().Deployments(req.SourceNamespace).Update(ctx, dep, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = kube.AutoscalingV2().HorizontalPodAutoscalers(req.SourceNamespace).Delete(ctx, req.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range dyn.Actions() {
+		if action.GetResource() == native.ReleaseGVR && action.GetVerb() != "get" {
+			t.Fatal("migration mutated a Release")
+		}
+	}
+	replace("release-after-stage")
+	if _, err = s.Activate(ctx, p, st.UID, true, false); err == nil {
+		t.Fatal("activation accepted recreated Release")
+	}
+	if err := s.Rollback(ctx, req.TargetNamespace, req.Name, st.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Get(ctx, req.ReleaseName, metav1.GetOptions{}); err != nil {
+		t.Fatal("rollback affected independently published Release")
+	}
+}

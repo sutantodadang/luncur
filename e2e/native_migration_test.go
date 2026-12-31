@@ -264,7 +264,7 @@ func exerciseNativeExistingPVC(t *testing.T, ctx context.Context, kube kubernete
 
 func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kubernetes.Interface, client dynamic.Interface, source, target string) {
 	t.Helper()
-	req := nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: "report", WorkloadKind: "cron"}
+	req := nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: "report", WorkloadKind: "cron", ReleaseName: "report-v1"}
 	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: source, Image: "registry.invalid/report@sha256:" + strings.Repeat("a", 64), Kind: "cron", Schedule: "0 0 1 7 *", Security: "restricted", CPUMilli: 100, MemoryMB: 128}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -281,8 +281,19 @@ func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kuberne
 	if err != nil {
 		t.Fatal(err)
 	}
+	release, err := client.Resource(native.ReleaseGVR).Namespace(target).Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": native.APIVersion, "kind": native.ReleaseKind,
+		"metadata": map[string]any{"name": req.ReleaseName, "namespace": target},
+		"spec":     map[string]any{"image": sourceCron.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image},
+	}}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := nativemigration.Service{Kube: kube, Dynamic: client}
 	p, err := s.Plan(ctx, req)
+	if p.Desired.ReleaseRef == nil || p.Desired.ReleaseRef.UID != release.GetUID() || p.Desired.Image != "" {
+		t.Fatal("migration plan did not pin independently published Release")
+	}
 	if err != nil || len(p.Blockers) > 0 {
 		t.Fatalf("real CronJob plan: %v %v", err, p.Blockers)
 	}
