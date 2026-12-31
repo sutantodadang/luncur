@@ -28,12 +28,6 @@ func (s *server) dnsProviderName() string {
 	return s.dnsProviderService().ProviderName()
 }
 
-// plainSetting reads a non-sealed setting, mapping store.ErrNotFound to a
-// missing-key error mentioning the key.
-func (s *server) plainSetting(key string) (string, error) {
-	return s.dnsProviderService().PlainSetting(key)
-}
-
 // dnsProviderFromSettings is the default dnsProvider factory: build the
 // configured provider from (sealed) settings. errNoDNS when none.
 func (s *server) dnsProviderFromSettings() (dns.Provider, error) {
