@@ -137,12 +137,35 @@ func ReadLegacyInventory(ctx context.Context, snapshot string, maxRecords int, i
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
+	result, err = ReadLegacyInventoryDB(ctx, db, maxRecords, includeHistory)
+	if err != nil {
+		return LegacyInventory{}, err
+	}
+	after, err := standaloneSnapshot(abs)
+	if err != nil {
+		return LegacyInventory{}, err
+	}
+	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return LegacyInventory{}, fmt.Errorf("SQLite backup changed during inventory; use a consistent standalone backup")
+	}
+	return result, nil
+}
+
+// ReadLegacyInventoryDB takes a consistent read-only metadata snapshot using
+// an already-open legacy database handle. Unlike the file-based CLI command,
+// this observes the running database including committed WAL changes. It is
+// not a backup, does not change schema or data, and must not be considered
+// evidence of workload, data, or routing readiness.
+func ReadLegacyInventoryDB(ctx context.Context, db *sql.DB, maxRecords int, includeHistory bool) (LegacyInventory, error) {
+	if db == nil || maxRecords < 1 || maxRecords > 100000 {
+		return LegacyInventory{}, fmt.Errorf("database and record limit 1–100000 required")
+	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return result, fmt.Errorf("read backup: %w", err)
+		return LegacyInventory{}, fmt.Errorf("read legacy metadata: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	result = LegacyInventory{
+	result := LegacyInventory{
 		Version: 1, Projects: []LegacyProject{}, Environments: []LegacyEnvironment{},
 		Applications: []LegacyApplication{},
 		Warnings: []string{
@@ -175,13 +198,6 @@ func ReadLegacyInventory(ctx context.Context, snapshot string, maxRecords int, i
 	}
 	if err := tx.Commit(); err != nil {
 		return LegacyInventory{}, err
-	}
-	after, err := standaloneSnapshot(abs)
-	if err != nil {
-		return LegacyInventory{}, err
-	}
-	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return LegacyInventory{}, fmt.Errorf("SQLite backup changed during inventory; use a consistent standalone backup")
 	}
 	return result, nil
 }

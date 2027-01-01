@@ -9,7 +9,21 @@ permissions:
   packages: write # push the server image to ghcr.io
 
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate release channel
+        id: version
+        run: |
+          bash .github/scripts/test-release-channel.sh
+          channel=$(bash .github/scripts/release-channel.sh "$GITHUB_REF_NAME")
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: classify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -42,13 +56,12 @@ jobs:
           done
           (cd dist && sha256sum luncur-* > checksums.txt)
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
         with:
-          files: |
-            dist/luncur-*
-            dist/checksums.txt
-          generate_release_notes: true
+          name: release-binaries
+          path: dist/
+          if-no-files-found: error
 
   image:
     needs: test
@@ -68,16 +81,15 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       # `luncur up` defaults to ghcr.io/sutantodadang/luncur:<version>
-      # where <version> is the v-prefixed tag — push exactly that, plus
-      # :latest for the curl-installer path in the README. One multi-arch
-      # manifest per tag: the client pulls its own arch automatically.
+      # where <version> is the v-prefixed tag. Publish all versioned images
+      # before promoting stable aliases; prereleases never move :latest.
       - name: Build and push server image
         run: |
-          IMG=ghcr.io/${{ github.repository }}
+          IMG=ghcr.io/${GITHUB_REPOSITORY}
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --build-arg VERSION="${GITHUB_REF_NAME}" \
-            -t "$IMG:${GITHUB_REF_NAME}" -t "$IMG:latest" \
+            -t "$IMG:${GITHUB_REF_NAME}" \
             --push .
 
       # `--builder-image` defaults to ghcr.io/sutantodadang/luncur-builder:latest
@@ -86,16 +98,51 @@ jobs:
       # Dockerfile selects the arch-matched nixpacks via TARGETARCH.
       - name: Build and push builder image
         run: |
-          BIMG=ghcr.io/${{ github.repository_owner }}/luncur-builder
+          BIMG=ghcr.io/${GITHUB_REPOSITORY_OWNER}/luncur-builder
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
-            -t "$BIMG:${GITHUB_REF_NAME}" -t "$BIMG:latest" \
+            -t "$BIMG:${GITHUB_REF_NAME}" \
             --push build/builder
 
       - name: Build and push native build client image
         run: |
-          BIMG=ghcr.io/${{ github.repository_owner }}/luncur-native-builder
+          BIMG=ghcr.io/${GITHUB_REPOSITORY_OWNER}/luncur-native-builder
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
-            -t "$BIMG:${GITHUB_REF_NAME}" -t "$BIMG:latest" \
+            -t "$BIMG:${GITHUB_REF_NAME}" \
             --push build/native-builder
+
+  publish:
+    needs: [classify, binaries, image]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-binaries
+          path: dist
+      - name: Verify release assets
+        run: (cd dist && sha256sum -c checksums.txt)
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/luncur-*
+            dist/checksums.txt
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          prerelease: ${{ needs.classify.outputs.channel == 'prerelease' }}
+          make_latest: ${{ needs.classify.outputs.channel == 'stable' && 'true' || 'false' }}
+
+  promote:
+    needs: [classify, publish]
+    if: needs.classify.outputs.channel == 'stable'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to ghcr.io
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Promote stable multi-arch images
+        run: |
+          for image in "ghcr.io/$GITHUB_REPOSITORY" "ghcr.io/$GITHUB_REPOSITORY_OWNER/luncur-builder" "ghcr.io/$GITHUB_REPOSITORY_OWNER/luncur-native-builder"; do
+            docker buildx imagetools create -t "$image:latest" "$image:$GITHUB_REF_NAME"
+          done

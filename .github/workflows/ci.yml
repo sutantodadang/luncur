@@ -21,6 +21,10 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Test release channel classification
+        if: matrix.shard == 'rest'
+        run: bash .github/scripts/test-release-channel.sh
+
       - name: Build
         if: matrix.shard == 'rest'
         run: go build ./...

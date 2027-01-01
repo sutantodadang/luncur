@@ -1,0 +1,54 @@
+{{define "native_migration.html"}}
+{{template "head" .}}{{template "nav" .}}
+<div hx-history="false">
+<div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+  <div>
+    <a href="/ui/settings" class="text-sm text-mut">Settings /</a>
+    <h1 class="text-xl font-semibold text-inkhi">Native migration readiness</h1>
+  </div>
+  <a class="btn-ghost" href="/ui/settings/native-migration?format=json" download hx-boost="false">Download inventory (JSON)</a>
+</div>
+<div class="card mb-6">
+  <h2>Legacy runtime · migration not authorized</h2>
+  <p class="mb-3 text-sm text-mut">This is a read-only snapshot of saved legacy metadata, not a backup or a Kubernetes workload plan. No resources, traffic, or data are changed. Even an empty inventory does not establish cutover readiness.</p>
+  <p class="text-sm">Projects: <b>{{len .Report.Projects}}</b> · Environments: <b>{{len .Report.Environments}}</b> · Applications: <b>{{len .Report.Applications}}</b></p>
+  <p class="text-sm text-mut">Deployments: {{.Report.History.Deployments}} · Audit entries: {{.Report.History.AuditEntries}} · Backups: {{.Report.History.Backups}} · Job runs: {{.Report.History.JobRuns}} · Pipeline runs: {{.Report.History.PipelineRuns}} · Uptime checks: {{.Report.History.UptimeChecks}} · Status pages: {{.Report.History.StatusPages}}</p>
+</div>
+<div class="card mb-6">
+  <h2>Projects and dependencies</h2>
+  {{range .Report.Projects}}
+  <div class="mb-3 break-all">
+    <p class="text-sm font-semibold">{{.Name}}</p>
+    <p class="text-xs text-mut">{{.Namespace}} · {{.Members}} members · {{.Addons}} addons · {{.Pipelines}} pipelines{{if .ExternalObjectStorage}} · external object storage{{end}}</p>
+  </div>
+  {{else}}<p class="text-sm text-mut">No saved projects.</p>{{end}}
+  <h2>Environments</h2>
+  {{range .Report.Environments}}
+  <p class="mb-2 break-all text-sm">{{.Name}} · <span class="text-mut">{{.Namespace}} ({{.Kind}})</span></p>
+  {{else}}<p class="text-sm text-mut">No explicitly saved environments.</p>{{end}}
+</div>
+<div class="card mb-6">
+  <h2>Application review</h2>
+  {{range .Report.Applications}}
+  <div class="mb-4 break-all">
+    <p class="text-sm font-semibold">{{.Namespace}} / {{.Name}}</p>
+    <p class="text-xs text-mut">{{.Kind}} · {{.SourceType}} · {{if .LatestStatus}}{{.LatestStatus}}{{else}}not deployed{{end}} · {{.VolumeCount}} volumes · {{.DomainCount}} domains · {{.AddonCount}} addon attachments</p>
+    {{range .Review}}<p class="mt-1 text-sm text-ink">· {{.}}</p>{{else}}<p class="mt-1 text-sm text-mut">No metadata-specific review flags; live workload plan still required.</p>{{end}}
+  </div>
+  {{else}}<p class="text-sm text-mut">No saved applications.</p>{{end}}
+</div>
+<div class="card mb-6">
+  <h2>Before switching runtimes</h2>
+  <ol class="flex flex-col gap-2 text-sm text-ink">
+    <li>1. Create independently restorable database, secret, and workload backups.</li>
+    <li>2. Prepare restricted native tenant namespaces and the matching native operator; review the cluster and project mappings.</li>
+    <li>3. Review each live Kubernetes workload plan, verify image digests and independently restore required data. Stage suspended workloads without changing existing traffic.</li>
+    <li>4. Validate health, credentials, routing, TLS and rollback; quiesce the old writers before any stateful cutover.</li>
+    <li>5. Confirm production restore, load, and availability acceptance. Only then change routing or retire the legacy control plane.</li>
+  </ol>
+  <p class="mt-3 text-sm text-mut">The staged migration and cutover remain explicit operator actions. This page never switches the default runtime.</p>
+  <div class="cli-echo">$ <b>luncur migrate native --help</b></div>
+</div>
+</div>
+{{template "foot" .}}
+{{end}}
