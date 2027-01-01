@@ -47,6 +47,7 @@ func TestTenantRenderValidation(t *testing.T) {
 		name string
 		edit func(*Config)
 	}{
+		{"negative GPU quota", func(c *Config) { c.GPUQuota = -1 }},
 		{"empty tenant", func(c *Config) { c.Namespace = "" }},
 		{"system tenant", func(c *Config) { c.Namespace = "kube-system" }},
 		{"reserved Luncur namespace", func(c *Config) { c.Namespace = "luncur-native-system"; c.OperatorNamespace = "other-system" }},
@@ -159,7 +160,7 @@ func TestTenantSecurityPolicy(t *testing.T) {
 		}
 	}
 	quota := lookup[*corev1.ResourceQuota](t, objs, c.Namespace, "luncur-tenant-budget")
-	for name, want := range map[corev1.ResourceName]string{"count/applications.luncur.dev": "25", "count/releases.luncur.dev": "200", "pods": "50", "services.nodeports": "0", "services.loadbalancers": "0", "requests.cpu": "4", "limits.memory": "16Gi"} {
+	for name, want := range map[corev1.ResourceName]string{"requests.nvidia.com/gpu": "0", "count/poddisruptionbudgets.policy": "25", "count/applications.luncur.dev": "25", "count/releases.luncur.dev": "200", "pods": "50", "services.nodeports": "0", "services.loadbalancers": "0", "requests.cpu": "4", "limits.memory": "16Gi"} {
 		got, ok := quota.Spec.Hard[name]
 		if !ok || got.Cmp(resource.MustParse(want)) != 0 {
 			t.Fatalf("quota %s: %s, want %s", name, got.String(), want)
@@ -252,5 +253,19 @@ func TestTenantRolesAndIndependentOperator(t *testing.T) {
 		if slices.Contains(r.Resources, "releases") && (slices.Contains(r.Verbs, "patch") || slices.Contains(r.Verbs, "update")) {
 			t.Fatal("writer can mutate immutable releases")
 		}
+	}
+}
+
+func TestTenantExplicitGPUQuota(t *testing.T) {
+	c := example()
+	c.GPUQuota = 4
+	objs, err := Objects(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := lookup[*corev1.ResourceQuota](t, objs, c.Namespace, "luncur-tenant-budget")
+	got := q.Spec.Hard["requests.nvidia.com/gpu"]
+	if got.Cmp(resource.MustParse("4")) != 0 {
+		t.Fatal("GPU budget not preserved")
 	}
 }

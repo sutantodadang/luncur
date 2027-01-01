@@ -15,9 +15,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -121,7 +123,34 @@ func (s Service) deploymentPlan(ctx context.Context, req Request) (Plan, error) 
 			hpa = item.DeepCopy()
 		}
 	}
-	return translate(req, dep, svc, hpa), nil
+	p := translate(req, dep, svc, hpa)
+	budgets, err := s.Kube.PolicyV1().PodDisruptionBudgets(req.SourceNamespace).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil {
+		return Plan{}, fmt.Errorf("inspect source disruption budgets: %w", err)
+	}
+	if budgets.Continue != "" {
+		return Plan{}, fmt.Errorf("too many source disruption budgets; narrow migration namespace")
+	}
+	for _, budget := range budgets.Items {
+		selector, err := metav1.LabelSelectorAsSelector(budget.Spec.Selector)
+		if err != nil {
+			p.block("invalid source disruption budget selector")
+			continue
+		}
+		if !selector.Matches(labels.Set(dep.Spec.Template.Labels)) {
+			continue
+		}
+		standard := intstr.FromInt32(1)
+		if p.SourcePDBVersion != "" || budget.Name != req.Name || budget.UID == "" || budget.DeletionTimestamp != nil ||
+			budget.Spec.MinAvailable != nil || budget.Spec.MaxUnavailable == nil || *budget.Spec.MaxUnavailable != standard ||
+			!reflect.DeepEqual(budget.Spec.Selector, &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": req.Name}}) ||
+			(budget.Spec.UnhealthyPodEvictionPolicy != nil && *budget.Spec.UnhealthyPodEvictionPolicy != "IfHealthyBudget") {
+			p.block("custom or overlapping source disruption budget requires manual migration")
+			continue
+		}
+		p.SourcePDBVersion = fmt.Sprintf("%s:%d", budget.UID, budget.Generation)
+	}
+	return p, nil
 }
 
 // Select an independently published target Release for approver review.
@@ -252,6 +281,7 @@ func (s Service) checkDestination(ctx context.Context, p *Plan) error {
 		{schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Version: "v1", Resource: "services"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}, "native-" + p.Request.Name},
+		{schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, "native-" + p.Request.Name},
 		{schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}, "native-" + p.Request.Name},
 	} {
@@ -471,6 +501,9 @@ func (s Service) Activate(ctx context.Context, reviewed Plan, expectedUID string
 	}
 	if len(current.Blockers) > 0 || current.SourceUID != reviewed.SourceUID || current.SourceNamespaceUID != reviewed.SourceNamespaceUID || current.TargetNamespaceUID != reviewed.TargetNamespaceUID || current.SourceImage != reviewed.SourceImage || current.SourceServiceVersion != reviewed.SourceServiceVersion || !reflect.DeepEqual(current.References, reviewed.References) || !reflect.DeepEqual(current.VolumeClaims, reviewed.VolumeClaims) {
 		return Status{}, fmt.Errorf("source, target or configuration changed; do not activate")
+	}
+	if current.SourcePDBVersion != "" && current.SourcePDBVersion != reviewed.SourcePDBVersion {
+		return Status{}, fmt.Errorf("source disruption budget changed; do not activate")
 	}
 	if reviewed.Desired.Cron != nil {
 		if err := s.verifyCronStopped(ctx, req, reviewed.SourceUID); err != nil {

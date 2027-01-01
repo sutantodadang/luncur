@@ -28,6 +28,7 @@ type Config struct {
 	Namespace, OperatorNamespace, Image      string
 	ViewerGroup, WriterGroup                 string
 	DNSNamespace, DNSLabelKey, DNSLabelValue string
+	GPUQuota                                 int32
 }
 
 // DefaultConfig uses ordinary CoreDNS pod labels, which administrators must
@@ -42,6 +43,9 @@ func DefaultConfig() Config {
 }
 
 func (c Config) validate() error {
+	if c.GPUQuota < 0 || c.GPUQuota > 1000 {
+		return fmt.Errorf("GPU quota must be between 0 and 1000")
+	}
 	if len(validation.IsDNS1123Label(c.Namespace)) != 0 || len(c.Namespace) > 40 ||
 		reservedTenantNamespace(c.Namespace) {
 		return fmt.Errorf("tenant namespace must be a non-reserved DNS label of at most 40 characters")
@@ -128,6 +132,7 @@ func operatorRules() []rbacv1.PolicyRule {
 		rule("apps", []string{"deployments"}, []string{"get", "list", "watch", "create", "patch"}),
 		rule("", []string{"services"}, []string{"get", "list", "watch", "create", "patch", "delete"}),
 		rule("batch", []string{"cronjobs"}, []string{"get", "list", "watch", "create", "patch"}),
+		rule("policy", []string{"poddisruptionbudgets"}, []string{"get", "list", "watch", "create", "patch", "delete"}),
 		rule("autoscaling", []string{"horizontalpodautoscalers"}, []string{"get", "list", "watch", "create", "patch", "delete"}),
 	}
 }
@@ -147,7 +152,8 @@ func securityObjects(c Config) []runtime.Object {
 			"count/deployments.apps":                     "25",
 			"count/replicasets.apps":                     "200",
 			"count/horizontalpodautoscalers.autoscaling": "25",
-			"count/cronjobs.batch":                       "25", "count/jobs.batch": "200",
+			"count/poddisruptionbudgets.policy":          "25", "requests.nvidia.com/gpu": fmt.Sprint(c.GPUQuota),
+			"count/cronjobs.batch": "25", "count/jobs.batch": "200",
 			"services": "25", "services.loadbalancers": "0", "services.nodeports": "0",
 			"pods": "50", "requests.cpu": "4", "requests.memory": "4Gi",
 			"limits.cpu": "20", "limits.memory": "16Gi",

@@ -22,7 +22,7 @@ func testApp() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": APIVersion, "kind": Kind, "metadata": map[string]any{"name": "demo", "namespace": "test-apps", "uid": "app-uid", "generation": int64(1)}, "spec": map[string]any{"image": "nginxinc/nginx-unprivileged:1.28-alpine", "port": int64(8080), "replicas": int64(2)}}}
 }
 func testClient(objects ...runtime.Object) *fake.FakeDynamicClient {
-	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", cronGVR: "CronJobList", routeGVR: "HTTPRouteList"}, objects...)
+	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", cronGVR: "CronJobList", pdbGVR: "PodDisruptionBudgetList", routeGVR: "HTTPRouteList"}, objects...)
 }
 func testController(t *testing.T, client *fake.FakeDynamicClient, routes bool) *Controller {
 	t.Helper()
@@ -564,5 +564,57 @@ func TestNativeScheduledWorkload(t *testing.T) {
 	_ = unstructured.SetNestedField(bad.Object, "@hourly", "spec", "cron", "schedule")
 	if _, err = decodeSpec(bad, false); err == nil {
 		t.Fatal("invalid schedule accepted")
+	}
+}
+
+func TestNativeDisruptionBudgetAndGPU(t *testing.T) {
+	ctx := context.Background()
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, int64(2), "spec", "gpuCount")
+	client := testClient(app)
+	c := testController(t, client, false)
+	if err := c.reconcile(ctx, app.GetName()); err != nil {
+		t.Fatal(err)
+	}
+	pdb := get(t, c, pdbGVR, childName(app))
+	selector, _, _ := unstructured.NestedMap(pdb.Object, "spec", "selector", "matchLabels")
+	if !ownedBy(pdb, app) || !reflect.DeepEqual(selector, labels(app)) || integer(pdb.Object, "spec", "maxUnavailable") != 1 {
+		t.Fatal("invalid disruption protection")
+	}
+	dep := get(t, c, deploymentGVR, childName(app))
+	pod, _, _ := unstructured.NestedMap(dep.Object, "spec", "template", "spec")
+	res := pod["containers"].([]any)[0].(map[string]any)["resources"].(map[string]any)
+	if pod["runtimeClassName"] != GPURuntimeClass || pod["nodeSelector"].(map[string]any)[GPUNodeLabel] != "true" ||
+		res["requests"].(map[string]any)[GPUResource] != "2" || res["limits"].(map[string]any)[GPUResource] != "2" {
+		t.Fatal("GPU workload does not pin resources and placement")
+	}
+	s, err := decodeSpec(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Scaling = &Scaling{MinReplicas: 1, MaxReplicas: 5, TargetCPU: 60}
+	if disruptionBudgetRequired(s) {
+		t.Fatal("PDB must follow autoscale floor")
+	}
+	s.Scaling.MinReplicas = 2
+	if !disruptionBudgetRequired(s) {
+		t.Fatal("multi-replica HPA missing PDB")
+	}
+	s.Kind = "cron"
+	if disruptionBudgetRequired(s) {
+		t.Fatal("cron must not have PDB")
+	}
+	s.Kind, s.Scaling = "web", nil
+	one := int32(1)
+	s.Replicas = &one
+	if _, err := c.reconcileChildren(ctx, app, s); !errors.Is(err, errRemovalPending) {
+		t.Fatalf("scale down must remove owned PDB first: %v", err)
+	}
+	if _, err := c.resource(pdbGVR).Get(ctx, childName(app), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("owned PDB retained after scale-down")
+	}
+	_ = unstructured.SetNestedField(app.Object, int64(MaxGPUCount+1), "spec", "gpuCount")
+	if _, err := decodeSpec(app, false); err == nil {
+		t.Fatal("unbounded GPU count accepted")
 	}
 }

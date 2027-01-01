@@ -17,13 +17,18 @@ import (
 )
 
 const (
-	Group        = "luncur.dev"
-	Version      = "v1alpha1"
-	Kind         = "Application"
-	APIVersion   = Group + "/" + Version
-	manager      = "luncur-native"
-	uidLabel     = Group + "/application-uid"
-	managedLabel = "app.kubernetes.io/managed-by"
+	Group      = "luncur.dev"
+	Version    = "v1alpha1"
+	Kind       = "Application"
+	APIVersion = Group + "/" + Version
+	manager    = "luncur-native"
+	// GPUResource, GPURuntimeClass and GPUNodeLabel match the legacy NVIDIA workload contract.
+	GPUResource     = "nvidia.com/gpu"
+	GPURuntimeClass = "nvidia"
+	GPUNodeLabel    = "luncur.dev/gpu"
+	MaxGPUCount     = 64
+	uidLabel        = Group + "/application-uid"
+	managedLabel    = "app.kubernetes.io/managed-by"
 )
 
 var (
@@ -32,6 +37,7 @@ var (
 	deploymentGVR  = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
 	serviceGVR     = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	hpaGVR         = schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}
+	pdbGVR         = schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}
 	cronGVR        = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 	routeGVR       = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 )
@@ -78,6 +84,7 @@ type Spec struct {
 	ServicePort      int32         `json:"servicePort,omitempty"`
 	HealthPath       string        `json:"healthPath,omitempty"`
 	PreStopSleep     int32         `json:"preStopSleepSeconds,omitempty"`
+	GPUCount         int32         `json:"gpuCount,omitempty"`
 	Spread           bool          `json:"spread,omitempty"`
 	Replicas         *int32        `json:"replicas,omitempty"`
 	Resources        Resources     `json:"resources,omitempty"`
@@ -166,6 +173,9 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	}
 	if s.Kind != "web" && (s.Port != 0 || s.Route != nil || s.ServicePort != 0 || s.HealthPath != "" || s.PreStopSleep != 0) {
 		return s, fmt.Errorf("non-web applications cannot specify web-only fields")
+	}
+	if s.GPUCount < 0 || s.GPUCount > MaxGPUCount {
+		return s, fmt.Errorf("gpuCount must be between 0 and %d", MaxGPUCount)
 	}
 	if s.replicas() < 0 || s.replicas() > 1000 {
 		return s, fmt.Errorf("replicas must be between 0 and 1000")
@@ -300,6 +310,13 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 	if len(s.Resources.Limits) > 0 {
 		res["limits"] = stringsMap(s.Resources.Limits)
 	}
+	if s.GPUCount > 0 {
+		res["requests"].(map[string]any)[GPUResource] = fmt.Sprint(s.GPUCount)
+		if res["limits"] == nil {
+			res["limits"] = map[string]any{}
+		}
+		res["limits"].(map[string]any)[GPUResource] = fmt.Sprint(s.GPUCount)
+	}
 	container := map[string]any{"name": "app", "image": s.Image, "resources": res, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}}
 	if s.Kind == "web" {
 		container["ports"] = []any{map[string]any{"name": "http", "containerPort": int64(s.Port)}}
@@ -327,6 +344,10 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 		container["envFrom"] = env
 	}
 	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}, "containers": []any{container}}
+	if s.GPUCount > 0 {
+		pod["runtimeClassName"] = GPURuntimeClass
+		pod["nodeSelector"] = map[string]any{GPUNodeLabel: "true"}
+	}
 	if len(s.VolumeMounts) > 0 {
 		var volumes, mounts []any
 		for _, m := range s.VolumeMounts {
@@ -362,6 +383,25 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 
 func renderService(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
 	return child(app, "v1", "Service", map[string]any{"type": "ClusterIP", "selector": labels(app), "ports": []any{map[string]any{"name": "http", "port": int64(s.servicePort()), "targetPort": "http", "protocol": "TCP"}}})
+}
+
+// Match legacy disruption protection without blocking single-replica drains.
+func disruptionBudgetRequired(s Spec) bool {
+	if s.Kind == "cron" {
+		return false
+	}
+	floor := s.replicas()
+	if s.Scaling != nil {
+		floor = int64(s.Scaling.MinReplicas)
+	}
+	return floor >= 2
+}
+
+func renderPDB(app *unstructured.Unstructured) *unstructured.Unstructured {
+	return child(app, "policy/v1", "PodDisruptionBudget", map[string]any{
+		"maxUnavailable": int64(1),
+		"selector":       map[string]any{"matchLabels": labels(app)},
+	})
 }
 
 func renderHPA(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
