@@ -161,10 +161,9 @@ or run the legacy upgrade command with an experimental build.
    does not authorize cutover or change the default runtime.
 4. Run the bundled binary directly (`./luncur migrate native ...`), using
    explicit source/target namespace and context, first for an audited low-risk
-   application. The existing panel and its data are not overwritten. Run
-   `./luncur native-dashboard -n acme-native --context=prod --port=18080`
-   using appropriately restricted credentials for a loopback-only observer;
-   use an SSH tunnel, never an unauthenticated public listener.
+   application. The existing panel and its data are not overwritten. Use the
+   legacy dashboard's migration views and app page for native status, logs,
+   pods, resource usage and guarded migration actions.
 
 Only proceed to the following cutover steps after documentation, the live plan,
 dependency connectivity, data restoration and actual target capacity have been
@@ -527,8 +526,7 @@ luncur migrate native route web -n acme-native --context=prod \
   topology. Record isolated staging results for
   [CSI snapshot restore](native-operator.md#real-csi-recovery-drill),
   [PostgreSQL and object-store PITR](native-postgres.md#real-base-backup-and-point-in-time-recovery-drill),
-  [external Release artifact verification](native-operator.md#verify-restored-external-release-artifacts)
-  and [authorized SSE load](native-dashboard.md#authorized-staging-sse-load-probe).
+  [external Release artifact verification](native-operator.md#verify-restored-external-release-artifacts).
   Preserve commit/image digests, topology, actual timings, error budgets,
   test scope and raw evidence privately. A compiled/skipped opt-in test or
   successful schema check is **not** a passing infrastructure drill.
@@ -573,5 +571,5 @@ overview instead of the intentionally scaled-down legacy Deployment. Reviewed pl
 server data directory and the buttons call the same `nativemigration`
 service and admission guards as the CLI; preparing tenants, restoring data,
 changing DNS/TLS and switching traffic remain explicit operator steps.
-Do not expose the native dashboard publicly before OIDC/TLS and RBAC are
+Do not expose the legacy dashboard publicly before OIDC/TLS and RBAC are
 configured and verified.

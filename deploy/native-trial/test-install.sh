@@ -55,12 +55,12 @@ for mode in api-error namespace crd multinode arch node-error unschedulable; do
   [[ ! -s $MUTATIONS ]] || { echo "Mutated cluster on $mode" >&2; exit 1; }
 done
 : > "$MUTATIONS"
-echo tampered >> "$bundle/manifests/dashboard.yaml"
+echo tampered >> "$bundle/manifests/operator.yaml"
 if MODE=ok bash "$bundle/install.sh" --kubeconfig "$tmp/kubeconfig" --context trial --confirm-disposable; then
   echo "Corrupt package accepted" >&2; exit 1
 fi
 [[ ! -s $MUTATIONS ]]
 bash "$root/render.sh" "$sha" "$bundle/manifests"
 MODE=ok bash "$bundle/install.sh" --kubeconfig "$tmp/kubeconfig" --context trial --confirm-disposable
-[[ $(wc -l < "$MUTATIONS") == 4 ]]
+[[ $(wc -l < "$MUTATIONS") == 3 ]]
 echo "Native trial preflight contracts passed"

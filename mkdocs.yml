@@ -51,9 +51,6 @@ nav:
       - Build pipeline: architecture/native-build.md
       - Protected release gate: architecture/native-release-policy.md
       - PostgreSQL add-on: architecture/native-postgres.md
-      - Live dashboard: architecture/native-dashboard.md
-      - Dashboard team access: architecture/native-dashboard-team.md
-      - Dashboard mutations: architecture/native-dashboard-mutations.md
       - Observability: architecture/native-observability.md
       - External retention: architecture/native-retention.md
       - Tenant isolation: architecture/native-tenancy.md

@@ -119,19 +119,6 @@ jobs:
             kubectl wait --for=condition=Established "crd/$resource.postgresql.cnpg.io" --timeout=60s
           done
           go test -tags e2e ./e2e -run '^TestNativePostgresSchema$' -count=1 -v -timeout 2m
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Native dashboard browser regression
-        run: |
-          python -m pip install playwright==1.62.0
-          if ! command -v chromium && ! command -v google-chrome && ! command -v chromium-browser; then
-            python -m playwright install --with-deps chromium
-          fi
-          go test ./internal/nativedashboard -run '^TestNativeDashboardBrowser$' -count=1 -v
-        env:
-          LUNCUR_BROWSER_TEST: "1"
-
       - name: Validate optional external retention collector configuration
         env:
           LUNCUR_OTEL_VALIDATE_IMAGE: otel/opentelemetry-collector-contrib:0.141.0

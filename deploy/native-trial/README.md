@@ -52,32 +52,16 @@ re-create the disposable cluster to retry, rather than deleting arbitrary CRDs.
 
 ## View and test
 
-On the VPS, leave this running:
-
-```sh
-sudo k3s kubectl -n luncur-trial-system port-forward --address 127.0.0.1 deployment/luncur-native-dashboard 8080:8080
-```
-
-On your computer (or phone SSH client with local port-forward support), open a
-second terminal and forward the local port over SSH:
-
-```sh
-ssh -N -L 8080:127.0.0.1:8080 user@your-vps
-```
-
-Open **http://127.0.0.1:8080** on that same device. Do not bind the dashboard
-to a public IP or expose it with an unauthenticated reverse proxy. This trial
-uses the loopback-only read-only dashboard; team login/mutations require the
-separately configured OIDC/TLS and RBAC overlays.
-
-In a separate VPS shell change desired replicas and see the dashboard update
-without a page refresh:
+Inspect and scale the trial workload with kubectl:
 
 ```sh
 sudo k3s kubectl -n luncur-trial-apps patch application hello --type=merge -p '{"spec":{"replicas":2}}'
 sudo k3s kubectl -n luncur-trial-apps get applications,deployments,pods
 sudo k3s kubectl -n luncur-trial-apps logs deployment/native-hello
 ```
+
+The separate standalone native dashboard was removed; the legacy dashboard's
+native migration and app views are the operator UI for migrated workloads.
 
 ## Build from source instead
 
@@ -128,9 +112,8 @@ testing passes. The package is still experimental, not a production release.
 
 ## Scope
 
-Two operator and two dashboard Pods demonstrate the native process layout,
-but **one node is not high availability**. This package tests a basic
-Application and live monitoring, not production routing, builds, team
-authentication, data recovery, multi-node failover, throughput/latency or
-legacy migration. Configure and validate optional components using the native
-operator guide before considering production.
+Two operator Pods demonstrate the native process layout, but **one node is
+not high availability**. This package tests a basic Application, not
+production routing, builds, data recovery, multi-node failover,
+throughput/latency or legacy migration. Configure and validate optional
+components using the native operator guide before considering production.

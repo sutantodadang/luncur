@@ -3,10 +3,8 @@
 package e2e
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +26,7 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-// Run the shipping commands with their actual namespace RBAC and Lease rather
+// Run the shipping operator with its actual namespace RBAC and Lease rather
 // than simulating election in process. Called after CRDs have been established.
 func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Config, client dynamic.Interface) {
 	t.Helper()
@@ -62,8 +60,8 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 			}
 		})
 	}
-	for _, file := range []string{"native/operator.yaml", "native-dashboard/base/dashboard.yaml"} {
-		raw, err := os.ReadFile(filepath.Join("..", "deploy", file))
+	{
+		raw, err := os.ReadFile(filepath.Join("..", "deploy", "native", "operator.yaml"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -71,7 +69,7 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 		cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", cfgPath, "apply", "-f", "-")
 		cmd.Stdin = strings.NewReader(rendered)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("apply %s: %v: %s", file, err, out)
+			t.Fatalf("apply native/operator.yaml: %v: %s", err, out)
 		}
 	}
 
@@ -84,7 +82,6 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 		}
 	}
 	const operator = "luncur-native"
-	const dashboard = "luncur-native-dashboard"
 	deployments := kube.AppsV1().Deployments(systemNS)
 	pods := kube.CoreV1().Pods(systemNS)
 	readyPods := func(name string) ([]string, error) {
@@ -118,7 +115,6 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 		})
 	}
 	awaitReplicas(operator)
-	awaitReplicas(dashboard)
 	awaitLeader := func(previous string) string {
 		t.Helper()
 		var leader string
@@ -199,43 +195,6 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 		t.Fatal("failover recreated the existing application deployment")
 	}
 	awaitReplicas(operator)
-
-	dashPods, err := readyPods(dashboard)
-	if err != nil || len(dashPods) != 2 {
-		t.Fatalf("expected two dashboard pods: %v, %v", dashPods, err)
-	}
-	firstURL := forwardNativeDashboard(t, ctx, cfgPath, systemNS, dashPods[0])
-	secondURL := forwardNativeDashboard(t, ctx, cfgPath, systemNS, dashPods[1])
-	first := connectNativeDashboard(t, ctx, firstURL)
-	second := connectNativeDashboard(t, ctx, secondURL)
-	first.await(t, "applications", "web", "Ready", 2)
-	second.await(t, "applications", "web", "Ready", 2)
-	if err := pods.Delete(ctx, dashPods[0], metav1.DeleteOptions{GracePeriodSeconds: &zero}); err != nil {
-		t.Fatal(err)
-	}
-	closed := make(chan struct{})
-	go func() {
-		defer close(closed)
-		for first.scanner.Scan() {
-		}
-	}()
-	select {
-	case <-closed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("deleted dashboard pod did not close its SSE connection")
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	scale(3)
-	if awaitApp(3) != uid {
-		t.Fatal("dashboard failure recreated the app deployment")
-	}
-	second.await(t, "applications", "web", "Ready", 3)
-	// A client reconnects to a different process, without any shared session
-	// or database; it must get a complete current snapshot.
-	reconnected := connectNativeDashboard(t, ctx, secondURL)
-	reconnected.await(t, "applications", "web", "Ready", 3)
-
 	if _, err := deployments.Patch(ctx, operator, types.MergePatchType, fmt.Appendf(nil,
 		`{"spec":{"template":{"metadata":{"annotations":{"luncur.dev/ha-test-rollout":"%s"}}}}}`, id), metav1.PatchOptions{}); err != nil {
 		t.Fatal(err)
@@ -246,89 +205,4 @@ func exerciseNativeReplicaFailover(t *testing.T, cfgPath string, cfg *rest.Confi
 	if awaitApp(1) != uid {
 		t.Fatal("operator rollout recreated the app deployment")
 	}
-	reconnected.await(t, "applications", "web", "Ready", 1)
-
-	awaitReplicas(dashboard)
-	restoredPods, err := readyPods(dashboard)
-	if err != nil || len(restoredPods) != 2 {
-		t.Fatalf("expected two restored dashboard replicas: %v, %v", restoredPods, err)
-	}
-	loadURLs := []string{
-		forwardNativeDashboard(t, ctx, cfgPath, systemNS, restoredPods[0]),
-		forwardNativeDashboard(t, ctx, cfgPath, systemNS, restoredPods[1]),
-	}
-	// Ensure both newly selected processes have observed the same initial
-	// generation before measuring concurrent snapshot connections.
-	for _, url := range loadURLs {
-		connectNativeDashboard(t, ctx, url).await(t, "applications", "web", "Ready", 1)
-	}
-	exerciseNativeDistributedStreams(t, ctx, loadURLs, scale)
-	if awaitApp(2) != uid {
-		t.Fatal("distributed SSE load recreated the app deployment")
-	}
-}
-
-// Bind an ephemeral local port to the actual dashboard pod loopback. No
-// externally reachable service or test-only production listen flag is needed.
-func forwardNativeDashboard(t *testing.T, ctx context.Context, cfgPath, ns, pod string) string {
-	t.Helper()
-	run, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(run, "kubectl", "--kubeconfig", cfgPath, "-n", ns, "port-forward", "--address=127.0.0.1", "pod/"+pod, ":8080")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	address := make(chan string, 1)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		scanner := bufio.NewScanner(stdout)
-		for scanner.Scan() {
-			if addr, ok := strings.CutPrefix(scanner.Text(), "Forwarding from "); ok {
-				addr, _, _ = strings.Cut(addr, " -> ")
-				select {
-				case address <- addr:
-				default:
-				}
-			}
-		}
-		_ = cmd.Wait()
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	select {
-	case addr := <-address:
-		return "http://" + addr
-	case <-done:
-		t.Fatalf("port-forward exited for %s", pod)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("port-forward not ready for %s", pod)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	return ""
-}
-
-func connectNativeDashboard(t *testing.T, ctx context.Context, url string) *dashboardStream {
-	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/events", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = resp.Body.Close() })
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("dashboard SSE: %s", resp.Status)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 4096), 4<<20)
-	return &dashboardStream{scanner: sc, rows: make(map[string]dashboardRow)}
 }
