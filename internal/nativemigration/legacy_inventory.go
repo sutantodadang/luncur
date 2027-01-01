@@ -136,7 +136,7 @@ func ReadLegacyInventory(ctx context.Context, snapshot string, maxRecords int, i
 	if err != nil {
 		return result, fmt.Errorf("read backup: %w", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	result = LegacyInventory{
 		Version: 1, Projects: []LegacyProject{}, Environments: []LegacyEnvironment{},
 		Applications: []LegacyApplication{},
