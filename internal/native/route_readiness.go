@@ -62,7 +62,7 @@ func VerifyRouteReadiness(ctx context.Context, client dynamic.Interface, ns, nam
 	}
 	if app.GetUID() != uid || app.GetResourceVersion() == "" || app.GetGeneration() == 0 || stringField(app.Object, "status", "phase") != "Ready" ||
 		integer(app.Object, "status", "observedGeneration") != app.GetGeneration() || !currentCondition(conditions(app.Object, "status", "conditions"), "Ready", app.GetGeneration()) {
-		return out, fmt.Errorf("Application identity or current Ready status not verified")
+		return out, fmt.Errorf("application identity or current Ready status not verified")
 	}
 	spec, err := decodeSpec(app, true)
 	if err != nil {
@@ -77,7 +77,7 @@ func VerifyRouteReadiness(ctx context.Context, client dynamic.Interface, ns, nam
 			return out, err
 		}
 		if ref != *spec.ReleaseRef {
-			return out, fmt.Errorf("Application Release identity changed")
+			return out, fmt.Errorf("application release identity changed")
 		}
 		spec.Image = release.Image
 	}
@@ -131,7 +131,7 @@ func VerifyRouteReadiness(ctx context.Context, client dynamic.Interface, ns, nam
 	controller := stringField(class.Object, "spec", "controllerName")
 	if controller == "" || gateway.GetGeneration() == 0 || !currentCondition(conditions(gateway.Object, "status", "conditions"), "Accepted", gateway.GetGeneration()) ||
 		!currentCondition(conditions(gateway.Object, "status", "conditions"), "Programmed", gateway.GetGeneration()) {
-		return out, fmt.Errorf("Gateway is not currently accepted and programmed")
+		return out, fmt.Errorf("gateway is not currently accepted and programmed")
 	}
 	accepted := false
 	for _, item := range conditions(route.Object, "status", "parents") {

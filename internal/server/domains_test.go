@@ -206,7 +206,7 @@ func TestRenderProviderAnnotations(t *testing.T) {
 	}
 
 	// builtin + status issued: tls block w/ certSecretName, no annotations.
-	if err := st.SetDomainCert(d.ID, "issued", "", "2027-01-01T00:00:00Z"); err != nil {
+	if err := st.SetDomainCert(d.ID, "issued", "", "2099-01-01T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	ing = ingressJSON(t)
