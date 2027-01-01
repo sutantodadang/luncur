@@ -295,7 +295,7 @@ func (s *server) runBuild(ctx context.Context, p store.Project, env store.Enviro
 		return fail(err)
 	}
 	s.buildLogf(d, "applying build job to cluster")
-	if err := s.kube.Apply(ctx, s.systemNamespace, []render.Object{job}); err != nil {
+	if err := s.kube.Apply(ctx, s.systemNamespace, []render.Object{withPriority(job, s.batchPriority())}); err != nil {
 		return fail(err)
 	}
 
@@ -318,8 +318,8 @@ func (s *server) runBuild(ctx context.Context, p store.Project, env store.Enviro
 	return nil
 }
 
-// finishDeploy applies a built image's manifests to the cluster and marks
-// the deployment live: the shared tail end of both runBuild's
+// finishDeploy applies a built image's manifests to the cluster and hands
+// the deployment to the rollout gate (afterApply): the shared tail end of both runBuild's
 // Job-succeeded path and reconcileUnfinished's resume path (a 'deploying'
 // deployment already has image_ref set — re-setting it here is harmless).
 func (s *server) finishDeploy(ctx context.Context, p store.Project, env store.Environment, a store.App, d store.Deployment, imageRef string) error {
@@ -330,25 +330,8 @@ func (s *server) finishDeploy(ctx context.Context, p store.Project, env store.En
 		return err
 	}
 
-	rendered, err := s.renderApp(p, env, a, imageRef, true)
-	if err != nil {
+	if err := s.applyAndGate(ctx, p, env, a, d, imageRef); err != nil {
 		return err
 	}
-	if err := s.ensureEnvNamespace(ctx, env); err != nil {
-		return err
-	}
-	if err := s.kube.Apply(ctx, env.Namespace, rendered.Objects); err != nil {
-		return err
-	}
-	if err := s.st.SetDeploymentStatus(d.ID, "live"); err != nil {
-		log.Printf("mark deploy %s live (kube apply already succeeded): %v", d.ID, err)
-	}
-	// See applyImageDeploy's identical call: every successful deploy touches
-	// its environment's LastActiveAt so an actively-deployed preview
-	// survives reapPreviews' idle-TTL sweep.
-	if err := s.st.TouchEnvironment(env.ID); err != nil {
-		log.Printf("touch environment %s after deploy: %v", env.Name, err)
-	}
-	s.notify(notifyEvent{Event: "deploy_success", Project: p.Name, App: a.Name, DeployID: d.ID, Seq: d.Seq, URL: s.appURLForEnv(a, env.Name, p.DefaultEnv)})
 	return nil
 }

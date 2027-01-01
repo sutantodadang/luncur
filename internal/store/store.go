@@ -89,6 +89,8 @@ func migrate(db *sql.DB) error {
 		{"domains", "cert_status", `ALTER TABLE domains ADD COLUMN cert_status TEXT NOT NULL DEFAULT 'none'`},
 		{"domains", "cert_error", `ALTER TABLE domains ADD COLUMN cert_error TEXT NOT NULL DEFAULT ''`},
 		{"domains", "cert_expires_at", `ALTER TABLE domains ADD COLUMN cert_expires_at TEXT NOT NULL DEFAULT ''`},
+		{"domains", "cert_failures", `ALTER TABLE domains ADD COLUMN cert_failures INTEGER NOT NULL DEFAULT 0`},
+		{"domains", "cert_retry_at", `ALTER TABLE domains ADD COLUMN cert_retry_at INTEGER NOT NULL DEFAULT 0`},
 		{"deployments", "rolled_back_from", `ALTER TABLE deployments ADD COLUMN rolled_back_from INTEGER`},
 		{"deployments", "seq", `ALTER TABLE deployments ADD COLUMN seq INTEGER NOT NULL DEFAULT 0`},
 		{"invites", "created_by", `ALTER TABLE invites ADD COLUMN created_by INTEGER`},

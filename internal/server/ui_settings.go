@@ -11,8 +11,8 @@ import (
 )
 
 // settingField describes one settings.html input: Options non-nil renders a
-// <select> with those choices; Sealed renders a password input that never
-// echoes the stored value, only whether one is set.
+// <select> with those choices. Sealed fields use a separate password input
+// to save a new value.
 type settingField struct {
 	Key     string
 	Options []string
@@ -61,6 +61,16 @@ var settingGroups = []settingGroup{
 		{Key: "notify_email"},
 		{Key: "notify_events"},
 	}},
+	{Title: "AI assistant", Fields: []settingField{
+		{Key: "ai_provider", Options: []string{"off", "claude", "openai"}},
+		{Key: "ai_api_key", Sealed: true},
+		{Key: "ai_model"},
+		{Key: "ai_base_url"},
+		{Key: "ai_effort", Options: []string{"medium", "low", "high", "xhigh", "max"}},
+		{Key: "ai_notify", Options: []string{"off", "on"}},
+		{Key: "ai_daily_token_budget"},
+		{Key: "ai_max_steps"},
+	}},
 	{Title: "Backups", Fields: []settingField{
 		{Key: "backup_s3_endpoint"},
 		{Key: "backup_s3_bucket"},
@@ -81,17 +91,41 @@ var settingGroups = []settingGroup{
 	{Title: "Network", Fields: []settingField{
 		{Key: "network_isolation", Options: []string{"on", "off"}},
 	}},
+	{Title: "Workload defaults", Fields: []settingField{
+		{Key: "default_cpu_request"},
+		{Key: "default_memory_request"},
+		{Key: "gpu_pending_grace_minutes"},
+	}},
+	{Title: "Cost insights", Fields: []settingField{
+		{Key: "cost_currency"},
+		{Key: "cost_cpu_core_month"},
+		{Key: "cost_mem_gb_month"},
+		{Key: "cost_gpu_month"},
+	}},
 }
 
-// settingRow is one field's rendered view: Value carries the current
-// non-sealed value (sealed fields never echo their plaintext — Placeholder
-// says "(set)"/"not set" instead).
+// settingRow carries the initial value for regular fields and the saved
+// state for sealed fields, whose values are fetched on demand.
 type settingRow struct {
-	Key         string
-	Options     []string
-	Sealed      bool
-	Value       string
-	Placeholder string
+	Key      string
+	Options  []string
+	Sealed   bool
+	Value    string
+	HasValue bool
+}
+
+func isUISealedSetting(key string) bool {
+	if !sealedKeys[key] {
+		return false
+	}
+	for _, group := range settingGroups {
+		for _, field := range group.Fields {
+			if field.Key == key {
+				return field.Sealed
+			}
+		}
+	}
+	return false
 }
 
 // settingGroupView is settingGroup with its fields resolved to settingRow.
@@ -115,14 +149,8 @@ func (s *server) handleUISettings(w http.ResponseWriter, r *http.Request, u stor
 				http.Error(w, "internal error", http.StatusInternalServerError)
 				return
 			}
-			has := err == nil && v != ""
-			if f.Sealed {
-				if has {
-					row.Placeholder = "(set)"
-				} else {
-					row.Placeholder = "not set"
-				}
-			} else {
+			row.HasValue = err == nil && v != ""
+			if !f.Sealed {
 				row.Value = v
 			}
 			rows = append(rows, row)
@@ -152,7 +180,7 @@ func (s *server) handleUISettings(w http.ResponseWriter, r *http.Request, u stor
 		panelExpiresAt, _ = s.st.GetSetting("panel_cert_expires_at")
 	}
 
-	s.renderPage(w, "settings.html", map[string]any{
+	s.renderPage(w, r, "settings.html", map[string]any{
 		"User": u, "Groups": groups, "Banner": banner,
 		"CSRF": s.csrf(w, r), "IsAdmin": true, "Version": s.version,
 		"PanelDomain": panelDomain, "PanelCertStatus": panelStatus,

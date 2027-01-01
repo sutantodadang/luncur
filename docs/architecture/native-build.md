@@ -1,0 +1,78 @@
+# Native build pipeline (experimental, opt-in)
+
+The Application/Release operator still requires **no Luncur database, build daemon, Redis, or registry** for image-based workloads. This optional, independently deployable controller adds an immutable Git-to-image pipeline:
+
+```text
+Build CRD → Kubernetes Job (restricted buildctl client) → isolated BuildKit
+                                                         ↓
+                                       Registry ← pushed OCI image
+                                        ↑
+Build.status.image (digest) → explicit Release → explicit Application promotion
+```
+
+The Build controller uses namespace-scoped watches, a shared rate-limited queue and a separate Lease with two replicas. There is no polling loop per build or cross-namespace write. Kubernetes schedules Jobs and tracks their execution; the external BuildKit daemon owns build computation and caches. The application operator and application traffic never depend on it.
+
+## Requirements and trust boundaries
+
+* Install the base operator first (`kubectl apply -k deploy/native`). Kubernetes must support the Job pod replacement policy (v1.34+ recommended) and restricted Pod Security.
+* Provision a reachable [remote BuildKit daemon with mutual TLS](https://github.com/moby/buildkit#expose-buildkit-as-a-tcp-service). BuildKit is **not** provisioned by this overlay. Use a dedicated builder, credentials and namespace per mutually trusted team; do not expose its API to arbitrary tenants. Apply network/admission policies, worker limits, cache GC, and node/VM isolation appropriate to the Dockerfiles being built. mTLS authenticates a client; it is not a sandbox or per-tenant authorization mechanism.
+* Use a reachable TLS-enabled OCI registry. Scope push credentials to the team's output prefix; the destination and Git host are administrator configuration, not user-supplied flags. Dockerfile execution and pulling external images happen on the trusted BuildKit worker. Restrict builder egress, entitlements, and registry permissions separately.
+* The Build controller's authority to create Jobs in the build namespace is sensitive: those Jobs can mount namespace Secrets. Do not place unrelated credentials there or grant untrusted users Job/Pod creation, Pod status updates, Build status updates, or operator RBAC. The Build author should only have narrowly scoped Build CRUD/read access, plus read-only logs if appropriate. Jobs have no Kubernetes API token and the controller has no direct Secret read permission.
+* This initial pipeline supports public HTTPS Git, exact 40-character commit SHA, Dockerfile builds, a repo-relative context, and single-image output. Git redirects, private source credentials, arbitrary build arguments, submodule/LFS downloads, and automatic deployment are intentionally not supported. The source is exported via `git archive` (honors Git export attributes).
+
+## Configure and install
+
+Set the operator and runner images to trusted, digest-pinned images. For a disposable local kind cluster, build and load them:
+
+```sh
+docker build -t luncur-native:dev .
+docker build -t luncur-native-builder:dev build/native-builder
+kind load docker-image luncur-native:dev luncur-native-builder:dev
+```
+
+The release workflow publishes `ghcr.io/sutantodadang/luncur-native-builder:<version>` alongside the server and legacy builder. Use a Kustomize overlay to set both images, then replace `--buildkit-address` and `--registry-prefix` in the sample Deployment before enabling it. You may change `--git-host` from github.com to another explicitly approved host. Install the namespace first and create credentials from administrator-managed files:
+
+```sh
+kubectl create namespace luncur-builds
+kubectl label namespace luncur-builds pod-security.kubernetes.io/enforce=restricted --overwrite
+kubectl -n luncur-builds create secret generic luncur-buildkit-client \
+  --from-file=ca.pem --from-file=cert.pem --from-file=key.pem
+kubectl -n luncur-builds create secret generic luncur-build-registry \
+  --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=/secure/path/config.json
+# Apply your configured overlay (deploy/native-build is the example base).
+kubectl apply -k deploy/native-build
+kubectl -n luncur-native-system rollout status deploy/luncur-native-build
+```
+
+Use `--registry-secret=` only for an intentionally anonymous authenticated-by-other-means push. The runner mounts the TLS Secret and optional Docker config read-only. Never put credentials in Build specs. The example destinations ending in `.invalid` must be replaced; the base manifest alone is not a functioning build backend.
+
+## Build and publish
+
+Edit the example Build at `deploy/native-build/examples/build.yaml` to use your actual Git URL, full commit SHA, and repository suffix. Then:
+
+```sh
+kubectl apply -f deploy/native-build/examples/build.yaml
+kubectl -n luncur-builds get lbuild hello-build -w
+kubectl -n luncur-builds logs job/$(kubectl -n luncur-builds get lbuild hello-build -o jsonpath='{.status.jobName}') -f
+
+# Use your own Kubernetes identity, with get Build and create Release in
+# the relevant namespaces. No automatic promotion or app mutation.
+luncur native-build release hello-build hello-v1 -n luncur-builds --release-namespace luncur-apps
+luncur native-release promote hello hello-v1 -n luncur-apps
+```
+
+The Build controller accepts the digest only from the successful runner container of an owned Job Pod; it records the repository selected at start so a configuration change cannot mislabel an existing build. Releases refer to digest, not the per-build push tag. Use registry retention policies that keep referenced digests available. Publishing a Release with an existing name fails instead of modifying it. The Release's source Build UID and commit are recorded, but are not a cryptographic attestation.
+
+## Metrics
+
+Pass `--metrics-address=:9090` to expose Prometheus metrics for Build
+reconciliations, queue depth, watch errors and build outcomes. The sample
+manifests enable this port. See [native observability](native-observability.md).
+
+## Failure and retention
+
+A Build is immutable. The controller first records an attempt in status, then creates a deterministic UID-owned Job. It will not automatically re-create a lost/deleted Job or retry an ambiguous create across failover; create a new Build if necessary. Kubernetes Jobs are not an exactly-once execution guarantee, so pushes must tolerate retry at the infrastructure level. Job failures and missing/invalid digests do not create Releases. The Job uses backoff limit zero, a bounded deadline, and one Pod at a time; the actual BuildKit compute must be separately limited and cancelled/cleaned up by its operator when clients disconnect.
+
+Terminal Build status is persisted before the Job receives a one-hour TTL; Job deletion cannot erase the recorded image. Logs go to stdout/stderr and the optional external [observability collectors](native-operator.md), rather than etcd. Only bounded status/metadata is stored in etcd. Export old Build records to durable storage before deleting them (e.g., `kubectl get lbuild -o json` with an external archival job); automatic archival is not implemented. Job garbage collection is not an external logging guarantee: provision a collector before building and monitor its delivery.
+
+The sample namespace quota allows 200 retained Builds, 50 retained Jobs, and 8 active Pods. Tune these per team along with registry and remote worker capacity; completed Jobs count until cleaned up, so quota exhaustion can fail new Builds. For higher throughput use separate trust-domain namespaces, unique leases, appropriately sized quotas and BuildKit workers. No benchmark, build-farm HA SLA, or zero-loss archival guarantee is implied.

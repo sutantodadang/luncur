@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 )
 
 func TestUILoginFlow(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	if _, err := st.CreateUser("u@example.com", "password123", "member"); err != nil {
 		t.Fatal(err)
@@ -110,6 +112,7 @@ func TestUILoginFlow(t *testing.T) {
 }
 
 func TestUILoginBadPassword(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	if _, err := st.CreateUser("u2@example.com", "password123", "member"); err != nil {
 		t.Fatal(err)
@@ -143,6 +146,7 @@ func TestUILoginBadPassword(t *testing.T) {
 }
 
 func TestRootRedirectsToUI(t *testing.T) {
+	t.Parallel()
 	srv, _ := testServer(t)
 	client := &http.Client{
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -163,6 +167,7 @@ func TestRootRedirectsToUI(t *testing.T) {
 }
 
 func TestBearerWinsOverCookie(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	bearerTok := seedUserToken(t, st, "bearer@example.com", "member")
 	cookieTok := seedUserToken(t, st, "cookie@example.com", "member")
@@ -195,11 +200,9 @@ func TestBearerWinsOverCookie(t *testing.T) {
 // uiSessionCookie mints a session token for a user directly against the
 // store (bypassing the /ui/login HTTP round trip) and wraps it as the
 // cookie uiPage expects.
-func uiSessionCookie(t *testing.T, st interface {
-	CreateSessionToken(int64, string) (string, error)
-}, userID int64) *http.Cookie {
+func uiSessionCookie(t *testing.T, st *store.Store, userID int64) *http.Cookie {
 	t.Helper()
-	tok, err := st.CreateSessionToken(userID, "test")
+	tok, err := testTokenService(st).CreateSession(context.Background(), userID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,6 +259,7 @@ func uiPost(t *testing.T, client *http.Client, target string, csrfCk, sessionCk 
 }
 
 func TestUIProjectVisibleOnList(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -295,6 +299,7 @@ func TestUIProjectVisibleOnList(t *testing.T) {
 // before the app is created (mirroring handleUICreateApp's existing
 // pre-create validation style: http.Error, not a redirect).
 func TestUICreateAppBuildPath(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	doAuthed(t, "POST", srv.URL+"/v1/projects", seedUserToken(t, st, "root@b.co", "admin"), `{"name":"web"}`).Body.Close()
 
@@ -337,6 +342,7 @@ func TestUICreateAppBuildPath(t *testing.T) {
 // them present (e.g. postgres needs POSTGRES_PASSWORD on first start). Uses an
 // empty image so no deploy is triggered — this exercises just the env path.
 func TestUICreateAppEnv(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := kubeServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -370,6 +376,7 @@ func TestUICreateAppEnv(t *testing.T) {
 // TestUICreateAppBuildPath's style), and checked with kind=worker is
 // rejected with 400 before the app is created.
 func TestUICreateAppInternalCheckbox(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	doAuthed(t, "POST", srv.URL+"/v1/projects", seedUserToken(t, st, "root@b.co", "admin"), `{"name":"web"}`).Body.Close()
 
@@ -408,6 +415,7 @@ func TestUICreateAppInternalCheckbox(t *testing.T) {
 }
 
 func TestUIAppVisibleOnProjectPage(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -443,6 +451,7 @@ func TestUIAppVisibleOnProjectPage(t *testing.T) {
 }
 
 func TestUIAppDetailShowsStatus(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -492,6 +501,7 @@ func TestUIAppDetailShowsStatus(t *testing.T) {
 // need a live kube client: POST scale should succeed, persist, and redirect
 // with 303.
 func TestUIScalePersists(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -511,8 +521,8 @@ func TestUIScalePersists(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("POST scale: want 303, got %d", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/ui/projects/web/apps/api" {
-		t.Fatalf("POST scale: want Location /ui/projects/web/apps/api, got %q", loc)
+	if loc := resp.Header.Get("Location"); loc != "/ui/projects/web/apps/api?tab=wire" {
+		t.Fatalf("POST scale: want Location /ui/projects/web/apps/api?tab=wire, got %q", loc)
 	}
 
 	a, err := st.GetApp(mustProjectID(t, st, "web"), "api")
@@ -528,6 +538,7 @@ func TestUIScalePersists(t *testing.T) {
 // form, checks they persist, then loads the app page and checks the form
 // shows the new values back (value=, pre-filled) rather than a placeholder.
 func TestUIScaleResourcesPersistAndPrefill(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -556,7 +567,7 @@ func TestUIScaleResourcesPersistAndPrefill(t *testing.T) {
 		t.Fatalf("resources not persisted: %+v", a)
 	}
 
-	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/web/apps/api", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/web/apps/api?tab=wire", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -582,6 +593,7 @@ func TestUIScaleResourcesPersistAndPrefill(t *testing.T) {
 // form, checks it persists, then loads the app page and checks the form
 // shows the new value back (value=, pre-filled).
 func TestUIHealthPersistsAndPrefill(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -610,7 +622,7 @@ func TestUIHealthPersistsAndPrefill(t *testing.T) {
 		t.Fatalf("health path not persisted: %+v", a)
 	}
 
-	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/web/apps/api", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/web/apps/api?tab=observe", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -633,6 +645,7 @@ func TestUIHealthPersistsAndPrefill(t *testing.T) {
 // TestRunsAPI's nodes/framework override: the run-now form's nodes/framework
 // fields flow through startRun into the created run row.
 func TestUIRunCreateNodesFramework(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := kubeServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -674,6 +687,7 @@ func TestUIRunCreateNodesFramework(t *testing.T) {
 // form redirects back to the app page with ?err= (error banner), same idiom
 // as handleUIGPUQuota's invalid-quota redirect — no run row is created.
 func TestUIRunCreateBadFramework(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := kubeServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -721,6 +735,7 @@ func TestUIRunCreateBadFramework(t *testing.T) {
 // the Runs card's training-defaults form (303 back to the app page), and the
 // reloaded page shows the controls pre-filled with the new values.
 func TestUITrainingDefaultsPersist(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube: SetAppTraining is store-only
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -749,7 +764,7 @@ func TestUITrainingDefaultsPersist(t *testing.T) {
 		t.Fatalf("training defaults not persisted: %+v", a)
 	}
 
-	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/ml/apps/train", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/ml/apps/train?tab=jobs", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,6 +791,7 @@ func TestUITrainingDefaultsPersist(t *testing.T) {
 // the training-defaults form: an unknown framework redirects with ?err= and
 // leaves the app's stored defaults untouched.
 func TestUITrainingDefaultsBadFramework(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -813,6 +829,7 @@ func TestUITrainingDefaultsBadFramework(t *testing.T) {
 // kubernetes_unavailable), NOT silently redirect, and must not create a
 // deployment row it could never build.
 func TestUIDeployGitAppWithoutKube503(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -838,6 +855,7 @@ func TestUIDeployGitAppWithoutKube503(t *testing.T) {
 }
 
 func TestUIMemberCannotSeeForeignProject(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -865,6 +883,7 @@ func TestUIMemberCannotSeeForeignProject(t *testing.T) {
 }
 
 func TestUIAppDetailContainsEventSourceScript(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -881,7 +900,7 @@ func TestUIAppDetailContainsEventSourceScript(t *testing.T) {
 	ck := uiSessionCookie(t, st, u.ID)
 
 	client := noRedirectClient()
-	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/web/apps/api", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/web/apps/api?tab=observe", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -921,6 +940,7 @@ func TestUIAppDetailContainsEventSourceScript(t *testing.T) {
 // the app page then lists it, and removing it via the delete form makes it
 // disappear again.
 func TestUIDomainAddAndDelete(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -943,7 +963,7 @@ func TestUIDomainAddAndDelete(t *testing.T) {
 
 	appPage := func(t *testing.T) string {
 		t.Helper()
-		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web", nil)
+		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web?tab=wire", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -986,6 +1006,7 @@ func TestUIDomainAddAndDelete(t *testing.T) {
 // TestUIPostRequiresCSRF exercises the double-submit CSRF check on both a
 // uiPage-wrapped POST (scale) and the standalone login POST.
 func TestUIPostRequiresCSRF(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -1062,6 +1083,7 @@ func TestUIPostRequiresCSRF(t *testing.T) {
 // marker. Reuses rollback_test.go's fake-registry + kube-backed fixture,
 // adapted for the UI's session-cookie login flow.
 func TestUIRollback(t *testing.T) {
+	t.Parallel()
 	registryHost := fakeRegistry(t, "proj/web:1", "proj/web:2")
 	srv, st := rollbackServer(t, registryHost)
 
@@ -1092,11 +1114,11 @@ func TestUIRollback(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("POST rollback: want 303, got %d", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/ui/projects/proj/apps/web" {
+	if loc := resp.Header.Get("Location"); loc != "/ui/projects/proj/apps/web?tab=ship" {
 		t.Fatalf("POST rollback: want Location /ui/projects/proj/apps/web, got %q", loc)
 	}
 
-	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web", nil)
+	req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web?tab=ship", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1125,12 +1147,13 @@ func TestUIRollback(t *testing.T) {
 // successful POST logs the new user straight in and burns the invite, and
 // the created user carries the invite's role.
 func TestUIRegisterFlow(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin, err := st.CreateUser("root@b.co", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, err := st.CreateInvite("member", admin.ID)
+	inv, err := testInviteService(st).Create(context.Background(), "member", admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1230,6 +1253,7 @@ func TestUIRegisterFlow(t *testing.T) {
 // users, can create an invite (which then shows up as a registration link),
 // and can delete another user but not themselves.
 func TestUIUsersPageAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin, err := st.CreateUser("root@b.co", "password123", "admin")
 	if err != nil {
@@ -1349,6 +1373,7 @@ func extractTextarea(t *testing.T, body string) string {
 // the editor with the error and the user's text preserved, and an
 // unsupported kind 404s.
 func TestUIYAMLEditor(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"p"}`).Body.Close()
@@ -1396,7 +1421,7 @@ func TestUIYAMLEditor(t *testing.T) {
 	if resp2.StatusCode != http.StatusSeeOther {
 		t.Fatalf("POST edit/Deployment: want 303, got %d", resp2.StatusCode)
 	}
-	if loc := resp2.Header.Get("Location"); loc != "/ui/projects/p/apps/web" {
+	if loc := resp2.Header.Get("Location"); loc != "/ui/projects/p/apps/web?tab=ship" {
 		t.Fatalf("POST edit/Deployment: want Location /ui/projects/p/apps/web, got %q", loc)
 	}
 	id := appID(t, st, "p", "web")
@@ -1448,6 +1473,7 @@ func TestUIYAMLEditor(t *testing.T) {
 // page, which then lists the new keys (values are never rendered, per the
 // sealed-at-rest UI contract).
 func TestUIEnvBulk(t *testing.T) {
+	t.Parallel()
 	_, srv, st, _ := addonTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -1463,7 +1489,7 @@ func TestUIEnvBulk(t *testing.T) {
 
 	appPage := func(t *testing.T) string {
 		t.Helper()
-		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web", nil)
+		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web?tab=wire", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1497,6 +1523,11 @@ func TestUIEnvBulk(t *testing.T) {
 	if !strings.Contains(body, "FOO") || !strings.Contains(body, "BAZ") {
 		t.Fatalf("app page after bulk set: want FOO and BAZ listed, got: %s", body)
 	}
+	for _, want := range []string{`type="password" value="bar"`, `type="password" value="qux"`, `luncurToggleSecret`, `luncurCopySecret`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("app page after bulk set: missing secret reveal/copy UI %q, got: %s", want, body)
+		}
+	}
 }
 
 // TestUIAddons exercises the project-page create/delete and app-page
@@ -1504,6 +1535,7 @@ func TestUIEnvBulk(t *testing.T) {
 // fake-kube fixture (addonTestServer) since these handlers need a kube
 // client to provision/delete cluster objects.
 func TestUIAddons(t *testing.T) {
+	t.Parallel()
 	_, srv, st, _ := addonTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -1540,7 +1572,7 @@ func TestUIAddons(t *testing.T) {
 	}
 	appPage := func(t *testing.T) string {
 		t.Helper()
-		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web", nil)
+		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web?tab=data", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1568,6 +1600,28 @@ func TestUIAddons(t *testing.T) {
 	}
 	if body := projectPage(t); !strings.Contains(body, "<td>postgres1</td>") {
 		t.Fatalf("project page after create: want postgres1 listed, got: %s", body)
+	}
+
+	// 1b. Create with custom name/version/size from the same form -> 303,
+	// custom values ride through to the store.
+	customResp := uiPost(t, client, srv.URL+"/ui/projects/proj/addons", csrfCk, ck, url.Values{"type": {"redis"}, "name": {"cache"}, "version": {"7.4"}, "size_gb": {"2"}})
+	customResp.Body.Close()
+	if customResp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("POST addons create custom: want 303, got %d", customResp.StatusCode)
+	}
+	if body := projectPage(t); !strings.Contains(body, "<td>cache</td>") || !strings.Contains(body, "<td>7.4</td>") {
+		t.Fatalf("project page after custom create: want cache/7.4 listed, got: %s", body)
+	}
+	proj, err := st.GetProject("proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad, err := st.GetAddon(proj.ID, "cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ad.SizeGB != 2 {
+		t.Fatalf("custom size_gb: want 2, got %d", ad.SizeGB)
 	}
 
 	// 2. Attach via the app page's attach form -> 303, addon shown attached.
@@ -1607,6 +1661,7 @@ func TestUIAddons(t *testing.T) {
 // template guards: an "ejected" badge appears, and the scale form — a
 // stand-in for every mutation form the template hides — is gone.
 func TestUIAppPageShowsEjected(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"p"}`).Body.Close()
@@ -1650,6 +1705,7 @@ func TestUIAppPageShowsEjected(t *testing.T) {
 // TestUIInviteEmailNote: the invite form with an email posts, sends via
 // the mailer, and redirects to a page that shows the outcome note.
 func TestUIInviteEmailNote(t *testing.T) {
+	t.Parallel()
 	st := newTestStore(t)
 	s := newServer(Deps{Store: st})
 	fm := &fakeMailer{}
@@ -1706,7 +1762,7 @@ func TestUIInviteEmailNote(t *testing.T) {
 	if got := resp.Header.Get("Location"); got != "/ui/users?mail=failed" {
 		t.Fatalf("redirect = %q, want /ui/users?mail=failed", got)
 	}
-	invs, err := st.ListInvites()
+	invs, err := testInviteService(st).List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1718,6 +1774,7 @@ func TestUIInviteEmailNote(t *testing.T) {
 // TestUIAdoptButton: an ejected app's page shows the adopt form; posting it
 // clears the flag and the page returns to normal management UI.
 func TestUIAdoptButton(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _ := ejectTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -1731,9 +1788,9 @@ func TestUIAdoptButton(t *testing.T) {
 	client := noRedirectClient()
 	ck := uiSessionCookie(t, st, u.ID)
 
-	appPage := func(t *testing.T) string {
+	appPage := func(t *testing.T, tab string) string {
 		t.Helper()
-		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web", nil)
+		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web?tab="+tab, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1753,7 +1810,7 @@ func TestUIAdoptButton(t *testing.T) {
 		return string(body)
 	}
 
-	body := appPage(t)
+	body := appPage(t, "ship")
 	if !strings.Contains(body, `action="/ui/projects/proj/apps/web/adopt"`) {
 		t.Fatalf("ejected page missing adopt form:\n%s", body)
 	}
@@ -1765,11 +1822,11 @@ func TestUIAdoptButton(t *testing.T) {
 		t.Fatalf("adopt post: want 303, got %d", resp.StatusCode)
 	}
 
-	body = appPage(t)
+	body = appPage(t, "ship")
 	if strings.Contains(body, "This app is ejected") {
 		t.Fatalf("page still shows ejected note after adopt:\n%s", body)
 	}
-	if !strings.Contains(body, `action="/ui/projects/proj/apps/web/scale"`) {
+	if !strings.Contains(appPage(t, "wire"), `action="/ui/projects/proj/apps/web/scale"`) {
 		t.Fatalf("management UI (scale form) not back after adopt:\n%s", body)
 	}
 
@@ -1785,6 +1842,7 @@ func TestUIAdoptButton(t *testing.T) {
 // as "session"), revoking an API token removes it, and revoking the
 // session token logs the browser out.
 func TestUITokensPage(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	apiTok := seedUserToken(t, st, "u@b.co", "member")
 	_ = apiTok
@@ -1834,7 +1892,7 @@ func TestUITokensPage(t *testing.T) {
 	// minted by uiSessionCookie (newer). ListTokens is newest-first. (The
 	// helper names its session "test"; the real login flow names it
 	// "session" — the ordering, not the name, identifies it here.)
-	tokens, err := st.ListTokens(u.ID)
+	tokens, err := testTokenService(st).List(context.Background(), u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1850,7 +1908,7 @@ func TestUITokensPage(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("revoke: want 303, got %d", resp.StatusCode)
 	}
-	if left, _ := st.ListTokens(u.ID); len(left) != 1 {
+	if left, _ := testTokenService(st).List(context.Background(), u.ID); len(left) != 1 {
 		t.Fatalf("tokens after revoke = %+v", left)
 	}
 
@@ -1869,6 +1927,7 @@ func TestUITokensPage(t *testing.T) {
 // the UI form (303 back to the app page), listed on the page, removed via the
 // remove form (purge unchecked -> no kube needed).
 func TestUIVolumeAddAndRemove(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -1884,7 +1943,7 @@ func TestUIVolumeAddAndRemove(t *testing.T) {
 
 	appPage := func(t *testing.T) string {
 		t.Helper()
-		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web", nil)
+		req, err := http.NewRequest("GET", srv.URL+"/ui/projects/proj/apps/web?tab=data", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1935,6 +1994,7 @@ func TestUIVolumeAddAndRemove(t *testing.T) {
 // TestUIVolumeSectionHiddenForCron verifies the Volumes section never renders
 // on a cron app's page.
 func TestUIVolumeSectionHiddenForCron(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t) // no kube
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -1973,6 +2033,7 @@ func TestUIVolumeSectionHiddenForCron(t *testing.T) {
 // card-grid summary line (app/live/building counts) and member count, and
 // gates the inline create-project form to admins only.
 func TestUIProjectsPageShowsCardSummary(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"web"}`).Body.Close()
@@ -2065,6 +2126,7 @@ func TestUIProjectsPageShowsCardSummary(t *testing.T) {
 // "<kind>|<msg>" value escaped, root path, and a short expiry — the shape
 // base.html's foot script expects to read and clear on the next page load.
 func TestFlash(t *testing.T) {
+	t.Parallel()
 	w := httptest.NewRecorder()
 	flash(w, "ok", "app created")
 
@@ -2078,7 +2140,11 @@ func TestFlash(t *testing.T) {
 	if ck == nil {
 		t.Fatal("flash: expected Set-Cookie luncur_flash")
 	}
-	want := url.QueryEscape("ok|app created")
+	// Regression: ISSUE-004 — spaces must be %20, not "+": the JS reader
+	// uses decodeURIComponent, which leaves "+" literal, so QueryEscape's
+	// form encoding rendered "app created" as "app+created" in the ticker.
+	// Found by /qa on 2026-08-11.
+	want := "ok%7Capp%20created"
 	if ck.Value != want {
 		t.Fatalf("flash: cookie value = %q, want %q", ck.Value, want)
 	}

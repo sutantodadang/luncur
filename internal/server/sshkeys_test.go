@@ -10,7 +10,15 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	sshkeysrepositories "github.com/sutantodadang/luncur/internal/sshkeys/repositories"
+	sshkeysservices "github.com/sutantodadang/luncur/internal/sshkeys/services"
+	"github.com/sutantodadang/luncur/internal/store"
 )
+
+func testSSHKeyService(st *store.Store) *sshkeysservices.SSHKeyManagementService {
+	return sshkeysservices.NewSSHKeyManagementService(sshkeysrepositories.NewSQLiteSSHKeyRepository(st.DB()))
+}
 
 // testSSHPubKey generates a fresh ed25519 key in authorized_keys format.
 func testSSHPubKey(t *testing.T) string {
@@ -27,6 +35,7 @@ func testSSHPubKey(t *testing.T) string {
 }
 
 func TestSSHKeyEndpoints(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	tok := seedUserToken(t, st, "dev@b.co", "member")
 	pub := testSSHPubKey(t)

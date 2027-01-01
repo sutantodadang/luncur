@@ -2,8 +2,9 @@
 
 What this documents: every install-level setting luncur has, in one table.
 
-`luncur config set <key> <value>` writes an install-level setting; secret
-values are write-only (reads show `(set)`). This table collects every
+`luncur config set <key> <value>` writes an install-level setting. Secret
+values are masked in CLI and API reads. In the web panel, admins can show or copy
+saved secrets that appear on the Settings page. This table collects every
 setting documented elsewhere in this manual, assembled from the pages
 where each one is explained in context.
 
@@ -31,12 +32,25 @@ where each one is explained in context.
 | `smtp_from` | defaults to `smtp_user` | From address for invite emails | [Backups & restore](../guides/backups.md) |
 | `notify_url` | unset (write-only) | Unset disables deploy/cert notifications entirely | [Backups & restore](../guides/backups.md) |
 | `notify_format` | `generic` | Webhook payload shape: `generic`, `discord`, `slack`, or `telegram` | [Backups & restore](../guides/backups.md) |
-| `notify_events` | `deploy_failed,cert_failed,app_unhealthy,backup_failed` | CSV subset of `deploy_success`, `deploy_failed`, `cert_issued`, `cert_failed`, `app_unhealthy`, `backup_failed` | [Backups & restore](../guides/backups.md) |
+| `notify_events` | `deploy_failed,deploy_rolled_back,cert_failed,app_unhealthy,app_down,backup_failed` | CSV subset of `deploy_success`, `deploy_failed`, `deploy_rolled_back` (auto-rollback after a failed rollout), `cert_issued`, `cert_failed`, `pipeline` (pipeline run results), `app_unhealthy`, `app_down` / `app_recovered` (uptime checks), `backup_failed`. A pipeline `notify:` step always delivers | [Backups & restore](../guides/backups.md) |
 | `notify_telegram_chat` | unset | Chat id for the `telegram` notify format | [Backups & restore](../guides/backups.md) |
 | `audit_retention_days` | `90` | Audit rows older than this are pruned opportunistically; `0` keeps every row forever | [Audit log](../operations/audit.md) |
 | `gpu_idle_minutes` | unset (disabled) | Per-instance idle scale-to-zero timeout for rented GPU nodes with no GPU pod scheduled | [GPU cloud](../ml/gpu-cloud.md) |
 | `train_gang_timeout_minutes` | `10` | How long a multi-node training run waits for all pods to schedule together before the Job is torn down; `0` disables the guard | [Training](../ml/training.md) |
 | `pipeline_engine` | `native` | Default orchestrator engine for pipeline runs when a pipeline doesn't pin its own `engine`: `native` or `argo` (`luncur argo install` first) | [Pipelines](../ml/pipelines.md) |
 | `metrics_token` | unset (write-only) | Bearer token gating `GET /metrics/prometheus`; unset 404s the endpoint | — |
+| `default_cpu_request` | `50m` | Requests-only CPU for apps that set none (`0` = off) | [Deploying](../guides/deploying.md) |
+| `default_memory_request` | `64Mi` | Requests-only memory for apps that set none (`0` = off) | [Deploying](../guides/deploying.md) |
+| `gpu_pending_grace_minutes` | `30` | How long an unschedulable GPU pod holds back rented-VM idle destroys before it's ignored (and reported) | [GPU cloud](../ml/gpu-cloud.md) |
+| `cost_currency` | `$` | Currency symbol for cost insights | [Insights](../guides/insights.md) |
+| `cost_cpu_core_month` / `cost_mem_gb_month` / `cost_gpu_month` | `0` (costs hidden) | Monthly unit prices for cost estimates | [Insights](../guides/insights.md) |
+| `ai_provider` | unset (off) | `claude`, `openai` (any OpenAI-compatible endpoint, incl. a luncur model app), or `off` | [AI assistant](../ai/assistant.md) |
+| `ai_api_key` | unset (write-only) | Provider API key, sealed at rest | [AI assistant](../ai/assistant.md) |
+| `ai_model` | `claude-opus-5-5` (claude) | Model id | [AI assistant](../ai/assistant.md) |
+| `ai_base_url` | provider default | `https://…/v1`, or `app:<project>/<app>` for a luncur model app | [AI assistant](../ai/assistant.md) |
+| `ai_effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max` (chat and generation) | [AI assistant](../ai/assistant.md) |
+| `ai_notify` | `off` | `on` appends an AI diagnosis to `deploy_failed` / `app_unhealthy` notifications | [AI assistant](../ai/assistant.md) |
+| `ai_daily_token_budget` | `2000000` | Install-wide tokens per UTC day; `0` = unlimited | [AI assistant](../ai/assistant.md) |
+| `ai_max_steps` | `20` | Model calls per assistant request (1–100) | [AI assistant](../ai/assistant.md) |
 
 **Related:** [Audit log](../operations/audit.md) · [Backups & restore](../guides/backups.md) · [Domains & TLS](../guides/domains-and-tls.md)

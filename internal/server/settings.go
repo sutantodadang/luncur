@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"regexp"
@@ -31,6 +30,12 @@ func validEmailCSV(v string) bool {
 		}
 	}
 	return true
+}
+
+// validPrice accepts a non-negative decimal unit price.
+func validPrice(v string) bool {
+	f, err := strconv.ParseFloat(v, 64)
+	return err == nil && f >= 0
 }
 
 // settableKeys guards the settings API: only install-level knobs luncur
@@ -124,9 +129,46 @@ var settableKeys = map[string]func(string) bool{
 	// metrics_token: bearer token gating GET /metrics/prometheus. Sealed at
 	// rest like backup_s3_secret_key; unset means the endpoint 404s.
 	"metrics_token": func(v string) bool { return v != "" },
+	// Workload defaults (hardening.go): requests-only CPU/memory for apps
+	// that set none ("0" turns a default off), and how long a Pending GPU
+	// pod may hold rented VMs before idle-destroy ignores it.
+	"default_cpu_request": func(v string) bool {
+		_, err := parseCPUMilli(v)
+		return err == nil && v != ""
+	},
+	"default_memory_request": func(v string) bool {
+		_, err := parseMemoryMB(v)
+		return err == nil && v != ""
+	},
+	"gpu_pending_grace_minutes": func(v string) bool {
+		n, err := strconv.Atoi(v)
+		return err == nil && n >= 1 && n <= 1440
+	},
+	// Cost insights (insights.go): monthly unit prices, any decimal >= 0.
+	"cost_cpu_core_month": validPrice,
+	"cost_mem_gb_month":   validPrice,
+	"cost_gpu_month":      validPrice,
+	"cost_currency":       func(v string) bool { return len(v) >= 1 && len(v) <= 4 },
+	// AI assistant (ai.go, docs/ai/assistant.md).
+	"ai_provider": func(v string) bool { return v == "claude" || v == "openai" || v == "off" },
+	"ai_model":    func(v string) bool { return v != "" },
+	"ai_base_url": func(v string) bool {
+		return strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") || strings.HasPrefix(v, "app:")
+	},
+	"ai_api_key": func(v string) bool { return v != "" },
+	"ai_effort":  func(v string) bool { return aiEfforts[v] },
+	"ai_notify":  func(v string) bool { return v == "on" || v == "off" },
+	"ai_daily_token_budget": func(v string) bool {
+		n, err := strconv.ParseInt(v, 10, 64)
+		return err == nil && n >= 0
+	},
+	"ai_max_steps": func(v string) bool {
+		n, err := strconv.Atoi(v)
+		return err == nil && n >= 1 && n <= 100
+	},
 }
 
-// sealedKeys are write-only secrets: sealed at rest with the install
+// sealedKeys are secrets sealed at rest with the install
 // sealer, and GET returns "(set)" instead of the value.
 var sealedKeys = map[string]bool{
 	"backup_s3_secret_key":    true,
@@ -139,6 +181,7 @@ var sealedKeys = map[string]bool{
 	"dns_digitalocean_token":  true,
 	"notify_url":              true,
 	"metrics_token":           true,
+	"ai_api_key":              true,
 }
 
 func (s *server) handleGetSetting(w http.ResponseWriter, r *http.Request, _ store.User) {
@@ -192,6 +235,17 @@ func (s *server) setSetting(key, value string) error {
 		value = "sealed:" + hex.EncodeToString(sealed)
 	}
 
+	if key == "panel_domain" {
+		s.certs.panelMu.Lock()
+		defer s.certs.panelMu.Unlock()
+		status := "none"
+		if value == "" {
+			status = ""
+		} else if s.certProviderName() != "builtin" {
+			status = "external"
+		}
+		return s.st.SetPanelDomain(value, status)
+	}
 	return s.st.SetSetting(key, value)
 }
 
@@ -233,29 +287,5 @@ func (s *server) handleSetSetting(w http.ResponseWriter, r *http.Request, _ stor
 
 // sealedSetting unseals a write-only sealed setting (see sealedKeys).
 func (s *server) sealedSetting(key string) (string, error) {
-	v, err := s.st.GetSetting(key)
-	if err != nil {
-		return "", err
-	}
-	raw, ok := strings.CutPrefix(v, "sealed:")
-	if !ok {
-		return "", fmt.Errorf("%s is not sealed", key)
-	}
-	b, err := hex.DecodeString(raw)
-	if err != nil {
-		return "", err
-	}
-	if s.sealer == nil {
-		return "", errSealerUnavailable
-	}
-	plain, err := s.sealer.Open(b)
-	if err != nil {
-		return "", err
-	}
-	return string(plain), nil
-}
-
-// s3SecretKey unseals the write-only backup_s3_secret_key setting.
-func (s *server) s3SecretKey() (string, error) {
-	return s.sealedSetting("backup_s3_secret_key")
+	return s.settingSecrets.ReadSecret(key)
 }

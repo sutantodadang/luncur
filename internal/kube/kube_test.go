@@ -109,6 +109,44 @@ func TestApplyUsesSSAForEveryObject(t *testing.T) {
 	}
 }
 
+func TestApplyRecreateClearsLegacyRollingUpdateBeforeSSA(t *testing.T) {
+	legacy := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata":   map[string]any{"name": "luncur", "namespace": "luncur-system"},
+		"spec": map[string]any{"strategy": map[string]any{
+			"type": "RollingUpdate",
+			"rollingUpdate": map[string]any{
+				"maxSurge":       int64(1),
+				"maxUnavailable": int64(0),
+			},
+		}},
+	}}
+	dyn := newFakeDyn(t, legacy)
+	var patches []ktesting.PatchAction
+	dyn.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+		patches = append(patches, action.(ktesting.PatchAction))
+		return true, legacy.DeepCopy(), nil
+	})
+	c := NewFromDynamic(dyn)
+	desired := render.Object{Kind: "Deployment", JSON: json.RawMessage(`{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"luncur"},"spec":{"strategy":{"type":"Recreate"}}}`)}
+	if err := c.Apply(context.Background(), "luncur-system", []render.Object{desired}); err != nil {
+		t.Fatal(err)
+	}
+	if len(patches) != 2 {
+		t.Fatalf("patches = %d, want merge cleanup then SSA", len(patches))
+	}
+	if got := string(patches[0].GetPatchType()); got != "application/merge-patch+json" {
+		t.Fatalf("first patch type = %s, want JSON merge patch", got)
+	}
+	if got, want := string(patches[0].GetPatch()), `{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`; got != want {
+		t.Fatalf("cleanup patch = %s, want %s", got, want)
+	}
+	if got := string(patches[1].GetPatchType()); got != "application/apply-patch+yaml" {
+		t.Fatalf("second patch type = %s, want server-side apply", got)
+	}
+}
+
 // TestApplyClusterRoleBindingSkipsNamespace guards against Apply treating
 // ClusterRoleBinding (cluster-scoped, per gvrByKind) as namespaced. Using
 // the recorded-action fakeClient is the simplest reliable path: the fake
@@ -188,10 +226,13 @@ func TestEnsureNamespaceWithPolicyBaseline(t *testing.T) {
 
 func TestApplyIsolation(t *testing.T) {
 	c, log := fakeClient(t)
-	if err := c.ApplyIsolation(context.Background(), "luncur-web"); err != nil {
+	if err := c.ApplyIsolation(context.Background(), "luncur-web", false); err != nil {
 		t.Fatal(err)
 	}
 	rec := (*log)[0]
+	if strings.Contains(string(rec.patch), `"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"seimbang-system"}}`) {
+		t.Fatal("Traefik isolation policy must not admit Seimbang traffic")
+	}
 	if rec.verb != "patch" || rec.resource != "networkpolicies" || rec.namespace != "luncur-web" || rec.name != "luncur-isolation" {
 		t.Fatalf("bad action: %+v", rec)
 	}
@@ -208,6 +249,45 @@ func TestApplyIsolation(t *testing.T) {
 	}
 	if len(body.Spec.PolicyTypes) != 1 || body.Spec.PolicyTypes[0] != "Ingress" {
 		t.Fatalf("want Ingress-only policyTypes, got %+v", body.Spec.PolicyTypes)
+	}
+}
+
+func TestApplyIsolationAllowsOnlySeimbangPodsWhenSelected(t *testing.T) {
+	c, log := fakeClient(t)
+	if err := c.ApplyIsolation(context.Background(), "luncur-web", true); err != nil {
+		t.Fatal(err)
+	}
+	var policy struct {
+		Spec struct {
+			Ingress []struct {
+				From []map[string]json.RawMessage `json:"from"`
+			} `json:"ingress"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal((*log)[0].patch, &policy); err != nil {
+		t.Fatal(err)
+	}
+	allowed := false
+	for _, peer := range policy.Spec.Ingress[0].From {
+		var namespace struct {
+			MatchLabels map[string]string `json:"matchLabels"`
+		}
+		if err := json.Unmarshal(peer["namespaceSelector"], &namespace); err != nil {
+			continue
+		}
+		if namespace.MatchLabels["kubernetes.io/metadata.name"] != "seimbang-system" {
+			continue
+		}
+		var pod struct {
+			MatchLabels map[string]string `json:"matchLabels"`
+		}
+		if err := json.Unmarshal(peer["podSelector"], &pod); err != nil {
+			t.Fatal(err)
+		}
+		allowed = pod.MatchLabels["app.kubernetes.io/name"] == "seimbang" && pod.MatchLabels["app.kubernetes.io/instance"] == "seimbang"
+	}
+	if !allowed {
+		t.Fatalf("network policy does not allow only selected Seimbang pods: %+v", policy.Spec.Ingress)
 	}
 }
 
@@ -230,6 +310,39 @@ func TestDeleteAppObjectsIgnoresNotFound(t *testing.T) {
 	c := NewFromDynamic(dynamicfake.NewSimpleDynamicClient(scheme))
 	if err := c.DeleteAppObjects(context.Background(), "luncur-web", "api"); err != nil {
 		t.Fatalf("NotFound should be ignored: %v", err)
+	}
+}
+
+func TestDeleteGatewayObjectsDeletesRouteBeforeGateway(t *testing.T) {
+	c := NewFromDynamic(newFakeDyn(t))
+	if err := c.DeleteGatewayObjects(context.Background(), "apps", "api"); err != nil {
+		t.Fatal(err)
+	}
+	actions := c.dyn.(*dynamicfake.FakeDynamicClient).Actions()
+	if len(actions) != 2 || actions[0].GetResource().Resource != "httproutes" || actions[1].GetResource().Resource != "gateways" {
+		t.Fatalf("delete actions = %#v", actions)
+	}
+}
+
+func TestWaitHTTPRouteRequiresAcceptedResolvedAndProgrammed(t *testing.T) {
+	newRoute := func(programmed string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+			"metadata": map[string]any{"name": "api", "namespace": "apps"},
+			"status": map[string]any{"parents": []any{map[string]any{"conditions": []any{
+				map[string]any{"type": "Accepted", "status": "True"},
+				map[string]any{"type": "ResolvedRefs", "status": "True"},
+				map[string]any{"type": "Programmed", "status": programmed, "reason": "Invalid"},
+			}}}},
+		}}
+	}
+	c := NewFromDynamic(newFakeDyn(t, newRoute("True")))
+	if err := c.WaitHTTPRoute(context.Background(), "apps", "api", time.Millisecond); err != nil {
+		t.Fatalf("ready route: %v", err)
+	}
+	c = NewFromDynamic(newFakeDyn(t, newRoute("False")))
+	if err := c.WaitHTTPRoute(context.Background(), "apps", "api", time.Millisecond); err == nil {
+		t.Fatal("expected unprogrammed route error")
 	}
 }
 
@@ -282,7 +395,7 @@ func jobWithStatus(name string, status map[string]any) *unstructured.Unstructure
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "batch/v1", "kind": "Job",
 		"metadata": map[string]any{"name": name, "namespace": "luncur-system"},
-		"status":    status,
+		"status":   status,
 	}}
 }
 
@@ -442,6 +555,13 @@ func TestAppPodsAndNodeIP(t *testing.T) {
 			Name: "other-1", Namespace: "proj",
 			Labels: map[string]string{"app.kubernetes.io/name": "other"},
 		}},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "web-dead", Namespace: "proj",
+				Labels: map[string]string{"app.kubernetes.io/name": "web"},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodFailed},
+		},
 		&corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{Name: "n1"},
 			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{
@@ -466,6 +586,121 @@ func TestAppPodsAndNodeIP(t *testing.T) {
 	}
 	if ip != "203.0.113.9" {
 		t.Fatalf("ip = %q, want ExternalIP preferred", ip)
+	}
+}
+
+// TestDeleteFailedPods asserts only ReplicaSet-owned Failed pods (eviction
+// corpses) are removed: a Job-owned Failed pod keeps its history, and a
+// Running ReplicaSet-owned pod is untouched.
+func TestDeleteFailedPods(t *testing.T) {
+	rsFailed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "rs-dead", Namespace: "proj",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-rs"}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	jobFailed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "job-dead", Namespace: "proj",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: "build-1"}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	rsRunning := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "rs-alive", Namespace: "proj",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-rs"}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	cs := k8sfake.NewSimpleClientset(rsFailed, jobFailed, rsRunning)
+	c := NewForTest(nil, cs)
+
+	n, err := c.DeleteFailedPods(context.Background(), "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("DeleteFailedPods deleted %d, want 1", n)
+	}
+
+	list, err := cs.CoreV1().Pods("proj").List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, p := range list.Items {
+		names[p.Name] = true
+	}
+	if names["rs-dead"] {
+		t.Fatalf("rs-dead should have been deleted: %v", names)
+	}
+	if !names["job-dead"] || !names["rs-alive"] {
+		t.Fatalf("job-dead and rs-alive should remain: %v", names)
+	}
+}
+
+// TestAppPodInfosExitDetails checks AppPodInfos captures why a container
+// last terminated: OOMKilled from the current Terminated state, an exit
+// code from LastTerminationState for a pod stuck retrying (Waiting,
+// current state carries no termination detail of its own), and pod-level
+// Evicted with its kubelet pressure message — the raw detail the UI's
+// plain-language pods-history mapping (DESIGN.md "Pods presentation")
+// reads from.
+func TestAppPodInfosExitDetails(t *testing.T) {
+	oomKilled := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "web-oom", Namespace: "proj",
+		Labels: map[string]string{"app.kubernetes.io/name": "web"},
+	}, Status: corev1.PodStatus{
+		Phase: corev1.PodFailed,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				Reason: "OOMKilled", ExitCode: 137,
+			}},
+		}},
+	}}
+	crashLoop := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "web-crash", Namespace: "proj",
+		Labels: map[string]string{"app.kubernetes.io/name": "web"},
+	}, Status: corev1.PodStatus{
+		Phase: corev1.PodRunning,
+		ContainerStatuses: []corev1.ContainerStatus{{
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+			LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				Reason: "Error", ExitCode: 1,
+			}},
+		}},
+	}}
+	evicted := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: "web-evicted", Namespace: "proj",
+		Labels: map[string]string{"app.kubernetes.io/name": "web"},
+	}, Status: corev1.PodStatus{
+		Phase: corev1.PodFailed, Reason: "Evicted", Message: "node ran out of memory",
+	}}
+	cs := k8sfake.NewSimpleClientset(oomKilled, crashLoop, evicted)
+	c := NewForTest(nil, cs)
+
+	pods, err := c.AppPodInfos(context.Background(), "proj", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]PodInfo{}
+	for _, p := range pods {
+		byName[p.Name] = p
+	}
+
+	oom, ok := byName["web-oom"]
+	if !ok || oom.ExitReason != "OOMKilled" || oom.ExitCode != 137 {
+		t.Fatalf("web-oom = %+v, want ExitReason OOMKilled code 137", oom)
+	}
+	crash, ok := byName["web-crash"]
+	if !ok || crash.Reason != "CrashLoopBackOff" || crash.ExitReason != "Error" || crash.ExitCode != 1 {
+		t.Fatalf("web-crash = %+v, want Reason CrashLoopBackOff, ExitReason Error code 1 (from LastTerminationState)", crash)
+	}
+	ev, ok := byName["web-evicted"]
+	if !ok || ev.ExitReason != "Evicted" || ev.EvictedMessage != "node ran out of memory" {
+		t.Fatalf("web-evicted = %+v, want ExitReason Evicted with pressure message", ev)
 	}
 }
 
@@ -794,9 +1029,21 @@ func TestGPUBusyNodes(t *testing.T) {
 	cs := k8sfake.NewSimpleClientset(gpuRunning, nonGPURunning, gpuPendingUnscheduled)
 	c := NewForTest(nil, cs)
 
-	busy, err := c.GPUBusyNodes(context.Background())
+	busy, stuck, err := c.GPUBusyNodes(context.Background(), time.Hour)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(stuck) != 0 {
+		t.Fatalf("stuck = %v, want none (pod is younger than the grace)", stuck)
+	}
+	// Past the grace, the unscheduled pod stops freezing destroys (S3).
+	old := gpuPendingUnscheduled.DeepCopy()
+	old.Name, old.CreationTimestamp = "gpu-stuck", metav1.NewTime(time.Now().Add(-2*time.Hour))
+	if _, err := cs.CoreV1().Pods("default").Create(context.Background(), old, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if b2, st2, _ := c.GPUBusyNodes(context.Background(), time.Hour); len(st2) != 1 || st2[0] != "default/gpu-stuck" || !b2[""] {
+		t.Fatalf("with stuck pod: busy=%v stuck=%v", b2, st2)
 	}
 	want := map[string]bool{"node-a": true, "": true}
 	if len(busy) != len(want) {
@@ -897,7 +1144,7 @@ func workflowObj(name, namespace string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
 		"metadata": map[string]any{"name": name, "namespace": namespace},
-		"spec":      map[string]any{"entrypoint": "main"},
+		"spec":     map[string]any{"entrypoint": "main"},
 	}}
 }
 
@@ -1169,5 +1416,96 @@ func TestEnsureClusterRoleUpdatesWhenDrifted(t *testing.T) {
 	}
 	if changed {
 		t.Fatal("want changed=false when rules already match")
+	}
+}
+
+func TestDeploymentGatewayProviderPreservesInstalledIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, want, wantCert string
+		args                 []any
+	}{
+		{name: "legacy defaults", want: "traefik", wantCert: "builtin"},
+		{name: "seimbang and cert manager flags", args: []any{"serve", "--gateway-provider", "seimbang", "--cert-provider", "cert-manager"}, want: "seimbang", wantCert: "cert-manager"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apps/v1", "kind": "Deployment",
+				"metadata": map[string]any{"name": "luncur", "namespace": "luncur-system"},
+				"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{
+					map[string]any{"name": "luncur", "args": tc.args},
+				}}}},
+			}}
+			c := NewForTest(newFakeDyn(t, obj), nil)
+			got, exists, err := c.DeploymentGatewayProvider(context.Background())
+			if err != nil || !exists || got != tc.want {
+				t.Fatalf("got provider=%q exists=%v err=%v, want %q existing", got, exists, err, tc.want)
+			}
+			gotCert, exists, err := c.DeploymentCertProvider(context.Background())
+			if err != nil || !exists || gotCert != tc.wantCert {
+				t.Fatalf("got cert provider=%q exists=%v err=%v, want %q existing", gotCert, exists, err, tc.wantCert)
+			}
+		})
+	}
+}
+
+func TestHasLoadBalancerHTTPService(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		type_ corev1.ServiceType
+		ports []corev1.ServicePort
+		want  bool
+	}{
+		{name: "service LB 80", type_: corev1.ServiceTypeLoadBalancer, ports: []corev1.ServicePort{{Port: 80}}, want: true},
+		{name: "service LB unrelated", type_: corev1.ServiceTypeLoadBalancer, ports: []corev1.ServicePort{{Port: 3000}}},
+		{name: "cluster IP 80", type_: corev1.ServiceTypeClusterIP, ports: []corev1.ServicePort{{Port: 80}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "traefik", Namespace: "kube-system"}, Spec: corev1.ServiceSpec{Type: tc.type_, Ports: tc.ports}}
+			c := NewForTest(nil, k8sfake.NewSimpleClientset(svc))
+			got, err := c.HasLoadBalancerHTTPService(context.Background(), "kube-system", "traefik")
+			if err != nil || got != tc.want {
+				t.Fatalf("got %v, err %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnsureSeimbangSecretAccessIsNamespaceScoped(t *testing.T) {
+	objects, err := SeimbangSecretAccessObjects("luncur-apps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 2 || objects[0].Kind != "Role" || objects[1].Kind != "RoleBinding" {
+		t.Fatalf("objects = %#v", objects)
+	}
+	var role struct {
+		Metadata struct {
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		Rules []struct {
+			Resources []string `json:"resources"`
+			Verbs     []string `json:"verbs"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(objects[0].JSON, &role); err != nil {
+		t.Fatal(err)
+	}
+	if role.Metadata.Namespace != "luncur-apps" || len(role.Rules) != 1 || !reflect.DeepEqual(role.Rules[0].Resources, []string{"secrets"}) || !reflect.DeepEqual(role.Rules[0].Verbs, []string{"get", "list", "watch"}) {
+		t.Fatalf("role = %+v", role)
+	}
+	var binding struct {
+		Metadata struct {
+			Namespace string `json:"namespace"`
+		} `json:"metadata"`
+		Subjects []struct {
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"subjects"`
+	}
+	if err := json.Unmarshal(objects[1].JSON, &binding); err != nil {
+		t.Fatal(err)
+	}
+	if binding.Metadata.Namespace != "luncur-apps" || len(binding.Subjects) != 1 || binding.Subjects[0].Name != "seimbang-seimbang" || binding.Subjects[0].Namespace != "seimbang-system" {
+		t.Fatalf("binding = %+v", binding)
 	}
 }

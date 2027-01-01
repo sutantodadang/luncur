@@ -13,6 +13,9 @@ import (
 	"strings"
 )
 
+// ErrSealerUnavailable reports that the installation has no sealer.
+var ErrSealerUnavailable = errors.New("sealer is not configured")
+
 type Sealer struct {
 	aead cipher.AEAD
 }

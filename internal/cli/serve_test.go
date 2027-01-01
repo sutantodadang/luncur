@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sutantodadang/luncur/internal/store"
 )
@@ -28,6 +32,19 @@ func TestBootstrapAdmin(t *testing.T) {
 		t.Fatal("second admin should not have been created")
 	}
 	st.Close()
+}
+
+func TestRunStartupKubeOperationBoundsBlockedCall(t *testing.T) {
+	elapsed, err := runStartupKubeOperation(10*time.Millisecond, func(ctx context.Context) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("startup Kube operation error = %v, want deadline exceeded", err)
+	}
+	if elapsed < 10*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("startup Kube operation elapsed %s, want bounded near 10ms", elapsed)
+	}
 }
 
 func TestBootstrapAdminRejectsBadSpec(t *testing.T) {
@@ -60,5 +77,16 @@ func TestServeCertFlags(t *testing.T) {
 	}
 	if _, err := cmd.Flags().GetString("acme-email"); err != nil {
 		t.Fatalf("acme-email flag missing: %v", err)
+	}
+}
+
+func TestServeAuditExportFlagValidatesURL(t *testing.T) {
+	cmd := serveCmd()
+	if v, err := cmd.Flags().GetString("audit-export-url"); err != nil || v != "" {
+		t.Fatalf("audit-export-url default = %q err=%v", v, err)
+	}
+	cmd.SetArgs([]string{"--audit-export-url=ftp://collector.invalid/audit"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "audit export URL") {
+		t.Fatalf("invalid audit export URL error = %v", err)
 	}
 }

@@ -18,7 +18,14 @@ import (
 type PushBackend struct{ s *server }
 
 func (b *PushBackend) Authorize(fingerprint string) (store.User, error) {
-	return b.s.st.UserForSSHFingerprint(fingerprint)
+	if b.s.sshkeys == nil {
+		return store.User{}, store.ErrAuthFailed
+	}
+	u, err := b.s.sshkeys.UserForFingerprint(context.Background(), fingerprint)
+	if err != nil {
+		return store.User{}, store.ErrAuthFailed
+	}
+	return store.User{ID: u.ID, Email: u.Email, Role: u.Role}, nil
 }
 
 // Branch validates access and returns the deploy branch: the app's
@@ -149,23 +156,44 @@ func tailFile(done <-chan struct{}, path string, w io.Writer) {
 // same server instance, so `luncur serve` can wire both from one Deps. The
 // third return starts the server's background loops — cert issuance/renewal
 // (no-op unless the provider is builtin and kube is configured), the
-// scheduled-backup loop, the weekly registry GC sweep, a one-shot startup
-// reconciliation of any deployment a previous server process left stranded
-// in 'building'/'deploying' (see reconcile.go), and the metrics monitor
-// sampler — callers that don't need them may discard it.
+// scheduled-backup loop, the weekly registry GC sweep, an hourly sweep
+// deleting ReplicaSet-owned Failed pods across every environment namespace
+// (catches eviction corpses that accumulate between deploys), a one-shot
+// startup reconciliation of any deployment a previous server process left
+// stranded in 'building'/'deploying' (see reconcile.go), and the metrics
+// monitor sampler — callers that don't need them may discard it.
 func NewWithBackend(d Deps) (http.Handler, *PushBackend, func(ctx context.Context)) {
 	s := newServer(d)
 	start := func(ctx context.Context) {
 		s.StartCerts(ctx)
 		go s.StartBackups(ctx)
 		go s.StartPreviewReaper(ctx)
+		go s.StartFailedPodGC(ctx)
 		go s.StartRegistryGC(ctx)
-		go s.reconcileUnfinished(ctx)
+		go func() {
+			// Priority classes first, so reconciled deploys render with them.
+			s.ensurePriorityClasses(ctx)
+			s.reconcileUnfinished(ctx)
+			// Re-assert the isolation policy so existing namespaces pick up
+			// its current shape (it narrowed the luncur-system peer to the
+			// server pod — builds run there too).
+			if s.isolationOn() {
+				if err := s.networkIsolationChanged(ctx); err != nil {
+					log.Printf("re-apply network isolation at startup: %v", err)
+				}
+			}
+		}()
 		go s.StartMonitor(ctx)
+		go s.StartUptime(ctx)
 		go s.StartGPUWatch(ctx)
 		s.StartGPUIdleLoop(ctx)
-		go s.startSweepLoop(ctx)
-		go s.startPipelineLoop(ctx)
+		// Run watchers die with the process: re-attach them first, so the
+		// sweep/pipeline loops never see a run stuck "running" forever.
+		go func() {
+			s.resumeRunWatchers(ctx)
+			go s.startSweepLoop(ctx)
+			s.startPipelineLoop(ctx)
+		}()
 		// A previous process may have applied only the base Ingress (e.g.
 		// `luncur up` re-running); re-assert panel_domain here so a custom
 		// domain set before restart isn't silently dropped until the next

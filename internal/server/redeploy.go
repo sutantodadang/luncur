@@ -75,7 +75,7 @@ func (s *server) handleRedeploy(w http.ResponseWriter, r *http.Request, u store.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deployment_id": d.ID,
 		"seq":           d.Seq,
-		"status":        "live",
+		"status":        s.deployStatusWord(d),
 		"url":           s.appURLForEnv(a, env.Name, p.DefaultEnv),
 	})
 }
@@ -132,5 +132,5 @@ func (s *server) handleUIRedeploy(w http.ResponseWriter, r *http.Request, u stor
 		return
 	}
 	flash(w, "ok", "redeploy started")
-	uiRedirect(w, r, p, a)
+	uiRedirect(w, r, p, a, tabShip)
 }

@@ -1,0 +1,94 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: builds.luncur.dev
+spec:
+  group: luncur.dev
+  scope: Namespaced
+  names:
+    plural: builds
+    singular: build
+    kind: Build
+    shortNames: [lbuild]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Job
+          type: string
+          jsonPath: .status.jobName
+        - name: Image
+          type: string
+          jsonPath: .status.image
+          priority: 1
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [gitURL, commit, repository]
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Build spec is immutable; create a new Build to retry
+              properties:
+                gitURL:
+                  type: string
+                  maxLength: 512
+                  pattern: '^https://[a-z0-9.-]+/[A-Za-z0-9._/-]+$'
+                commit:
+                  type: string
+                  pattern: '^[a-f0-9]{40}$'
+                context:
+                  type: string
+                  maxLength: 256
+                  default: '.'
+                  pattern: '^[A-Za-z0-9._/-]+$'
+                repository:
+                  type: string
+                  maxLength: 60
+                  pattern: '^[a-z0-9]+([._-][a-z0-9]+)*$'
+                timeoutSeconds:
+                  type: integer
+                  format: int64
+                  minimum: 60
+                  maximum: 3600
+                  default: 900
+            status:
+              type: object
+              properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
+                phase:
+                  type: string
+                  enum: [Starting, Running, Succeeded, Failed]
+                reason:
+                  type: string
+                  maxLength: 128
+                message:
+                  type: string
+                  maxLength: 512
+                repository:
+                  type: string
+                  maxLength: 241
+                jobName:
+                  type: string
+                  maxLength: 63
+                jobUID:
+                  type: string
+                  maxLength: 128
+                image:
+                  type: string
+                  maxLength: 512
+                  pattern: '^[^@[:space:]]+@sha256:[a-f0-9]{64}$'

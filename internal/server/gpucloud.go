@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sutantodadang/luncur/internal/gpucloud"
+	gpuwatchservices "github.com/sutantodadang/luncur/internal/gpuwatch/services"
 	"github.com/sutantodadang/luncur/internal/render"
 	"github.com/sutantodadang/luncur/internal/store"
 	"github.com/sutantodadang/luncur/internal/up"
@@ -38,7 +41,7 @@ const (
 	settingVastImage      = "gpu_vastai_image"
 	settingNebiusCreds    = "gpu_nebius_creds"
 	settingNebiusEndpoint = "gpu_nebius_endpoint"
-	settingIdleMinutes    = "gpu_idle_minutes"
+	settingIdleMinutes    = gpuwatchservices.IdleMinutesSetting
 
 	// ponytail: default image name is a best-guess vast.ai VM template;
 	// verify on the first real rent and override via the setting if wrong.
@@ -136,7 +139,7 @@ func (s *server) storeNebiusCreds(c nebiusCreds) error {
 type errGPUUnconfigured struct{ err error }
 
 func (e *errGPUUnconfigured) Error() string { return e.err.Error() }
-func (e *errGPUUnconfigured) Unwrap() error  { return e.err }
+func (e *errGPUUnconfigured) Unwrap() error { return e.err }
 
 // gpuProvider resolves a configured client for name ("vastai" or "nebius"),
 // or an error identifying what's missing/unknown.
@@ -377,7 +380,13 @@ func (s *server) rentGPU(ctx context.Context, providerName string, offerID int64
 	} else if err != nil {
 		return store.GPUInstance{}, err
 	}
-	label := fmt.Sprintf("luncur-gpu-%d", time.Now().Unix())
+	// The label is also the K3s node name and the idle loop's key, so it
+	// must be unique even for two rents in the same second.
+	suffix := make([]byte, 3)
+	if _, err := rand.Read(suffix); err != nil {
+		return store.GPUInstance{}, fmt.Errorf("label suffix: %w", err)
+	}
+	label := fmt.Sprintf("luncur-gpu-%d-%s", time.Now().Unix(), hex.EncodeToString(suffix))
 	spec := gpucloud.RentSpec{
 		Label:          label,
 		Image:          image,
@@ -483,11 +492,13 @@ func (s *server) destroyGPUInstance(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	v, err := s.vast()
+	// Dispatch on the row's own provider (a nebius VM sent to vast.ai's
+	// destroy endpoint is never stopped and keeps billing).
+	prov, err := s.gpuProvider(g.Provider)
 	if err != nil {
 		return err
 	}
-	if err := v.Destroy(ctx, g.ExternalRef); err != nil {
+	if err := prov.Destroy(ctx, g.ExternalRef); err != nil {
 		return err
 	}
 	if err := s.st.MarkGPUInstanceDestroyed(g.ID); err != nil {
@@ -504,101 +515,15 @@ func gpuInstanceJSON(g store.GPUInstance) map[string]any {
 	}
 }
 
-// decideIdleDestroys is the pure core of the idle loop, extracted for tests:
-// given tracked (non-destroyed) instances, the busy-node set, per-label
-// idle-since state, now, and the window, it returns labels to destroy and the
-// updated idle-since state.
-//
-// ponytail: a Pending GPU pod with no NodeName yet freezes ALL destroys this
-// tick (busy[""]) rather than tracking per-label state through scheduler
-// churn — simplest safe behavior while the scheduler could still place that
-// pod on any node.
+// decideIdleDestroys is the server compatibility wrapper over the gpuwatch
+// domain's pure idle-destroy decision core.
 func decideIdleDestroys(instances []store.GPUInstance, busy map[string]bool, idleSince map[string]time.Time, now time.Time, window time.Duration) (destroy []string, next map[string]time.Time) {
-	if busy[""] {
-		return nil, idleSince
-	}
-	next = map[string]time.Time{}
-	for _, g := range instances {
-		if g.Status == "destroyed" {
-			continue
-		}
-		label := g.Label
-		if busy[label] {
-			// Busy: don't carry an idle clock — resets on next idle tick.
-			continue
-		}
-		since, ok := idleSince[label]
-		if !ok {
-			since = now
-		}
-		next[label] = since
-		if now.Sub(since) >= window {
-			destroy = append(destroy, label)
-		}
-	}
-	return destroy, next
+	return gpuwatchservices.DecideIdleDestroys(instances, busy, idleSince, now, window)
 }
 
 // runGPUIdleLoop destroys rented instances, per instance, after
 // gpu_idle_minutes of no GPU pod scheduled on that instance's node.
 // Disabled unless the setting is a positive integer.
 func (s *server) runGPUIdleLoop(ctx context.Context) {
-	tick := time.NewTicker(time.Minute)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-		mins := 0
-		if v, err := s.st.GetSetting(settingIdleMinutes); err == nil {
-			mins, _ = strconv.Atoi(v)
-		}
-		if mins <= 0 || s.kube == nil {
-			s.gpuIdleSince = nil
-			continue
-		}
-		list, err := s.st.ListGPUInstances()
-		if err != nil {
-			continue
-		}
-		if len(list) == 0 {
-			s.gpuIdleSince = nil
-			continue
-		}
-		busy, err := s.kube.GPUBusyNodes(ctx)
-		if err != nil {
-			log.Printf("gpu idle check: %v", err)
-			continue
-		}
-		destroy, next := decideIdleDestroys(list, busy, s.gpuIdleSince, time.Now(), time.Duration(mins)*time.Minute)
-		s.gpuIdleSince = next
-		if len(destroy) == 0 {
-			continue
-		}
-		byLabel := make(map[string]store.GPUInstance, len(list))
-		for _, g := range list {
-			byLabel[g.Label] = g
-		}
-		for _, label := range destroy {
-			g, ok := byLabel[label]
-			if !ok {
-				continue
-			}
-			prov, err := s.gpuProvider(g.Provider)
-			if err != nil {
-				log.Printf("gpu idle destroy %s: %v", g.Label, err)
-				continue
-			}
-			if err := prov.Destroy(ctx, g.ExternalRef); err != nil {
-				log.Printf("gpu idle destroy %s: %v", g.Label, err)
-				continue
-			}
-			if err := s.st.MarkGPUInstanceDestroyed(g.ID); err != nil {
-				log.Printf("gpu idle mark %s: %v", g.Label, err)
-			}
-			log.Printf("gpu idle: destroyed %s after %dm without GPU pods", g.Label, mins)
-		}
-	}
+	s.newGPUWatchService().IdleLoop(ctx)
 }

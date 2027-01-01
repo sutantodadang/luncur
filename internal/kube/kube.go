@@ -38,6 +38,9 @@ var gvrByKind = map[string]schema.GroupVersionResource{
 	"Deployment":            {Group: "apps", Version: "v1", Resource: "deployments"},
 	"Service":               {Group: "", Version: "v1", Resource: "services"},
 	"Ingress":               {Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"},
+	"Gateway":               {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"},
+	"GatewayClass":          {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"},
+	"HTTPRoute":             {Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"},
 	"Secret":                {Group: "", Version: "v1", Resource: "secrets"},
 	"Namespace":             {Group: "", Version: "v1", Resource: "namespaces"},
 	"Job":                   {Group: "batch", Version: "v1", Resource: "jobs"},
@@ -72,6 +75,11 @@ var gvrByKind = map[string]schema.GroupVersionResource{
 	"ResourceQuota":       {Group: "", Version: "v1", Resource: "resourcequotas"},
 	"LimitRange":          {Group: "", Version: "v1", Resource: "limitranges"},
 	"PodDisruptionBudget": {Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"},
+	// Traefik's CRDs (bundled with K3s) for canary / blue-green weighted
+	// routing (internal/server/canary.go).
+	"TraefikService": {Group: "traefik.io", Version: "v1alpha1", Resource: "traefikservices"},
+	"IngressRoute":   {Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"},
+	"Middleware":     {Group: "traefik.io", Version: "v1alpha1", Resource: "middlewares"},
 }
 
 // clusterScoped marks kinds Apply must patch without a namespace.
@@ -82,6 +90,7 @@ var clusterScoped = map[string]bool{
 	"ClusterRoleBinding":       true,
 	"ClusterIssuer":            true,
 	"CustomResourceDefinition": true,
+	"GatewayClass":             true,
 	"PriorityClass":            true,
 }
 
@@ -161,6 +170,42 @@ func (c *Client) EnsureNamespace(ctx context.Context, name string) error {
 	return c.EnsureNamespaceWithPolicy(ctx, name, "baseline")
 }
 
+// EnsureSeimbangSecretAccess grants the Seimbang controller read-only Secret
+// access inside one Luncur-managed namespace.
+func (c *Client) EnsureSeimbangSecretAccess(ctx context.Context, namespace string) error {
+	objects, err := SeimbangSecretAccessObjects(namespace)
+	if err != nil {
+		return err
+	}
+	return c.Apply(ctx, namespace, objects)
+}
+
+func SeimbangSecretAccessObjects(namespace string) ([]render.Object, error) {
+	role := map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role",
+		"metadata": map[string]any{"name": "seimbang-secret-reader", "namespace": namespace},
+		"rules":    []any{map[string]any{"apiGroups": []string{""}, "resources": []string{"secrets"}, "verbs": []string{"get", "list", "watch"}}},
+	}
+	binding := map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+		"metadata": map[string]any{"name": "seimbang-secret-reader", "namespace": namespace},
+		"roleRef":  map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "seimbang-secret-reader"},
+		"subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "seimbang-seimbang", "namespace": "seimbang-system"}},
+	}
+	objects := make([]render.Object, 0, 2)
+	for _, object := range []struct {
+		kind  string
+		value any
+	}{{"Role", role}, {"RoleBinding", binding}} {
+		b, err := json.Marshal(object.value)
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, render.Object{Kind: object.kind, JSON: b})
+	}
+	return objects, nil
+}
+
 // EnsureNamespaceWithPolicy server-side-applies a namespace stamped with
 // app.kubernetes.io/managed-by:luncur and pod-security.kubernetes.io/enforce
 // set to policy. Callers that need a laxer profile than "restricted" (e.g.
@@ -177,28 +222,51 @@ func (c *Client) EnsureNamespaceWithPolicy(ctx context.Context, name, policy str
 	return err
 }
 
-// luncurIsolationPolicy is the project-isolation NetworkPolicy applied to
-// every project namespace when the network_isolation setting is on: ingress
-// only from pods in the same namespace, the ingress controller (kube-system
-// on k3s), and luncur-system (the panel proxies addon UIs, e.g. mlflow).
-// Egress is deliberately untouched.
-const luncurIsolationPolicy = `{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy",
- "metadata":{"name":"luncur-isolation","labels":{"app.kubernetes.io/managed-by":"luncur"}},
- "spec":{"podSelector":{},"policyTypes":["Ingress"],
-   "ingress":[{"from":[
-     {"podSelector":{}},
-     {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}}},
-     {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"luncur-system"}}}
-   ]}]}}`
-
 // ApplyIsolation server-side-applies the project-isolation NetworkPolicy
-// named "luncur-isolation" into namespace. See luncurIsolationPolicy for the
-// policy shape.
-func (c *Client) ApplyIsolation(ctx context.Context, namespace string) error {
-	_, err := c.dyn.Resource(gvrByKind["NetworkPolicy"]).Namespace(namespace).Patch(
-		ctx, "luncur-isolation", types.ApplyPatchType, []byte(luncurIsolationPolicy), applyOpts(),
+// named "luncur-isolation" into namespace. Seimbang access is enabled only
+// for its selected gateway provider and matches its controller pod labels.
+func (c *Client) ApplyIsolation(ctx context.Context, namespace string, allowSeimbang bool) error {
+	policy, err := isolationPolicy(allowSeimbang)
+	if err != nil {
+		return err
+	}
+	_, err = c.dyn.Resource(gvrByKind["NetworkPolicy"]).Namespace(namespace).Patch(
+		ctx, "luncur-isolation", types.ApplyPatchType, policy, applyOpts(),
 	)
 	return err
+}
+
+func isolationPolicy(allowSeimbang bool) ([]byte, error) {
+	from := []any{
+		map[string]any{"podSelector": map[string]any{}},
+		map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "kube-system"}}},
+		map[string]any{
+			"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "luncur-system"}},
+			"podSelector":       map[string]any{"matchLabels": map[string]string{"app.kubernetes.io/name": "luncur"}},
+		},
+	}
+	if allowSeimbang {
+		from = append(from, map[string]any{
+			"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": "seimbang-system"}},
+			"podSelector": map[string]any{"matchLabels": map[string]string{
+				"app.kubernetes.io/name":     "seimbang",
+				"app.kubernetes.io/instance": "seimbang",
+			}},
+		})
+	}
+	return json.Marshal(map[string]any{
+		"apiVersion": "networking.k8s.io/v1",
+		"kind":       "NetworkPolicy",
+		"metadata": map[string]any{
+			"name":   "luncur-isolation",
+			"labels": map[string]string{"app.kubernetes.io/managed-by": "luncur"},
+		},
+		"spec": map[string]any{
+			"podSelector": map[string]any{},
+			"policyTypes": []string{"Ingress"},
+			"ingress":     []any{map[string]any{"from": from}},
+		},
+	})
 }
 
 // RemoveIsolation deletes the project-isolation NetworkPolicy. NotFound is
@@ -224,6 +292,11 @@ func (c *Client) Apply(ctx context.Context, namespace string, objs []render.Obje
 		if err != nil {
 			return fmt.Errorf("%s: %w", o.Kind, err)
 		}
+		if o.Kind == "Deployment" {
+			if err := c.prepareRecreateDeployment(ctx, namespace, name, o.JSON); err != nil {
+				return fmt.Errorf("prepare Deployment/%s: %w", name, err)
+			}
+		}
 		// Cluster-scoped kinds: never namespace the patch call itself.
 		if clusterScoped[o.Kind] {
 			_, err = c.dyn.Resource(gvr).Patch(
@@ -239,6 +312,50 @@ func (c *Client) Apply(ctx context.Context, namespace string, objs []render.Obje
 		}
 	}
 	return nil
+}
+
+// prepareRecreateDeployment removes legacy rollingUpdate fields before a
+// Recreate apply. Older manifests may have stored those fields while the
+// Deployment used RollingUpdate; changing only strategy.type can leave them
+// in live state and fail API validation. The merge patch also sets Recreate so
+// a failed following apply cannot leave a future SQLite rollout unsafe.
+func (c *Client) prepareRecreateDeployment(ctx context.Context, namespace, name string, manifest []byte) error {
+	var desired struct {
+		Spec struct {
+			Strategy struct {
+				Type string `json:"type"`
+			} `json:"strategy"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(manifest, &desired); err != nil {
+		return err
+	}
+	if desired.Spec.Strategy.Type != "Recreate" {
+		return nil
+	}
+
+	resource := c.dyn.Resource(gvrByKind["Deployment"]).Namespace(namespace)
+	current, err := resource.Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return nil
+	}
+	rolling, found, err := unstructured.NestedMap(current.Object, "spec", "strategy", "rollingUpdate")
+	if err != nil {
+		return err
+	}
+	if !found || rolling == nil {
+		return nil
+	}
+
+	patch := []byte(`{"spec":{"strategy":{"type":"Recreate","rollingUpdate":null}}}`)
+	_, err = resource.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
+	return err
 }
 
 // EnsureClusterRole makes the live "luncur" ClusterRole match cr, creating
@@ -307,6 +424,22 @@ func clusterRoleToUnstructured(cr *rbacv1.ClusterRole) (*unstructured.Unstructur
 	return &unstructured.Unstructured{Object: m}, nil
 }
 
+// HasCRD reports whether a CustomResourceDefinition (e.g.
+// "traefikservices.traefik.io") is installed.
+func (c *Client) HasCRD(ctx context.Context, name string) (bool, error) {
+	if c.dyn == nil {
+		return false, nil
+	}
+	u, err := c.dyn.Resource(gvrByKind["CustomResourceDefinition"]).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return u != nil, nil
+}
+
 // HasWorkflowCRD reports whether the Argo Workflows CRD is installed —
 // the preflight `startPipelineRun` uses before compiling a run onto the
 // argo engine (spec §Argo: friendly "run `luncur argo install`" error
@@ -365,6 +498,14 @@ func (c *Client) DeleteAppObjects(ctx context.Context, namespace, app string) er
 		{"HorizontalPodAutoscaler", app},
 		{"PodDisruptionBudget", app},
 		{"Secret", render.SecretName(app)},
+		// A canary / blue-green rollout's track and routing (see
+		// internal/server/canary.go); NotFound when none ran (or the
+		// Traefik CRDs aren't installed).
+		{"Deployment", app + "-canary"},
+		{"Service", app + "-canary"},
+		{"IngressRoute", app + "-split-web"},
+		{"IngressRoute", app + "-split-websecure"},
+		{"TraefikService", app + "-split"},
 	}
 	for _, t := range targets {
 		err := c.dyn.Resource(gvrByKind[t.kind]).Namespace(namespace).Delete(
@@ -376,8 +517,12 @@ func (c *Client) DeleteAppObjects(ctx context.Context, namespace, app string) er
 	}
 	// Per-run Jobs (kind=job apps) have per-run names; delete by the app
 	// label instead.
+	// Background propagation: batch/v1 Jobs orphan their pods by default
+	// when the API delete names no policy, which would leave a deleted
+	// app's training pods running (and holding GPUs).
+	bg := metav1.DeletePropagationBackground
 	if err := c.dyn.Resource(gvrByKind["Job"]).Namespace(namespace).DeleteCollection(
-		ctx, metav1.DeleteOptions{}, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + app},
+		ctx, metav1.DeleteOptions{PropagationPolicy: &bg}, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + app},
 	); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete jobs for %s: %w", app, err)
 	}
@@ -454,6 +599,90 @@ func (c *Client) DeleteObject(ctx context.Context, namespace, kind, name string)
 	return nil
 }
 
+// DeleteGatewayObjects removes Luncur-owned Gateway API resources for one
+// ingress-shaped route. HTTPRoute is removed first so Gateway listener
+// attachment drains before its bind is withdrawn.
+func (c *Client) DeleteGatewayObjects(ctx context.Context, namespace, name string) error {
+	for _, kind := range []string{"HTTPRoute", "Gateway"} {
+		if err := c.DeleteObject(ctx, namespace, kind, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WaitHTTPRoute waits until every attached parent reports Accepted,
+// ResolvedRefs, and Programmed. This is the route readiness gate used before
+// Luncur reports a Seimbang deployment ready.
+func (c *Client) WaitHTTPRoute(ctx context.Context, namespace, name string, poll time.Duration) error {
+	if poll <= 0 {
+		poll = 500 * time.Millisecond
+	}
+	for {
+		route, err := c.dyn.Resource(gvrByKind["HTTPRoute"]).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("get HTTPRoute %s/%s: %w", namespace, name, err)
+		}
+		parents, _, err := unstructured.NestedSlice(route.Object, "status", "parents")
+		if err != nil {
+			return fmt.Errorf("read HTTPRoute %s/%s status: %w", namespace, name, err)
+		}
+		if len(parents) != 0 {
+			allReady := true
+			for _, rawParent := range parents {
+				parent, ok := rawParent.(map[string]any)
+				if !ok {
+					allReady = false
+					break
+				}
+				conditions, _, err := unstructured.NestedSlice(parent, "conditions")
+				if err != nil {
+					return fmt.Errorf("read HTTPRoute %s/%s conditions: %w", namespace, name, err)
+				}
+				for _, rawCondition := range conditions {
+					condition, ok := rawCondition.(map[string]any)
+					if !ok {
+						continue
+					}
+					kind, _ := condition["type"].(string)
+					status, _ := condition["status"].(string)
+					if status == "False" && (kind == "Accepted" || kind == "ResolvedRefs" || kind == "Programmed") {
+						reason, _ := condition["reason"].(string)
+						message, _ := condition["message"].(string)
+						return fmt.Errorf("HTTPRoute %s/%s %s=False (%s): %s", namespace, name, kind, reason, message)
+					}
+					if (kind == "Accepted" || kind == "ResolvedRefs" || kind == "Programmed") && status != "True" {
+						allReady = false
+					}
+				}
+				for _, required := range []string{"Accepted", "ResolvedRefs", "Programmed"} {
+					found := false
+					for _, rawCondition := range conditions {
+						condition, ok := rawCondition.(map[string]any)
+						if ok && condition["type"] == required && condition["status"] == "True" {
+							found = true
+							break
+						}
+					}
+					if !found {
+						allReady = false
+					}
+				}
+			}
+			if allReady {
+				return nil
+			}
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("wait for HTTPRoute %s/%s readiness: %w", namespace, name, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
 // ListNamespacesByLabel returns the names of namespaces matching a label
 // selector — used by `luncur down` to enumerate every luncur-managed
 // namespace (luncur-system + every project's "luncur-<name>") without
@@ -479,6 +708,42 @@ func (c *Client) DeleteNamespace(ctx context.Context, name string) error {
 		return fmt.Errorf("delete namespace %s: %w", name, err)
 	}
 	return nil
+}
+
+// PVCStorageBytes reads an existing PersistentVolumeClaim's requested (or
+// actual) storage in bytes. found=false means no claim exists yet or it has
+// no storage field.
+func (c *Client) PVCStorageBytes(ctx context.Context, namespace, name string) (bytes int64, found bool, err error) {
+	obj, err := c.dyn.Resource(gvrByKind["PersistentVolumeClaim"]).Namespace(namespace).Get(
+		ctx, name, metav1.GetOptions{},
+	)
+	if apierrors.IsNotFound(err) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("get PersistentVolumeClaim/%s: %w", name, err)
+	}
+	if obj == nil {
+		return 0, false, nil
+	}
+	for _, path := range [][]string{
+		{"spec", "resources", "requests", "storage"},
+		{"status", "capacity", "storage"},
+	} {
+		raw, ok, err := unstructured.NestedString(obj.Object, path...)
+		if err != nil {
+			return 0, false, fmt.Errorf("read PersistentVolumeClaim/%s storage: %w", name, err)
+		}
+		if !ok || raw == "" {
+			continue
+		}
+		q, err := resource.ParseQuantity(raw)
+		if err != nil {
+			return 0, false, fmt.Errorf("parse PersistentVolumeClaim/%s storage %q: %w", name, raw, err)
+		}
+		return q.Value(), true, nil
+	}
+	return 0, false, nil
 }
 
 // DeletePVC removes a single PersistentVolumeClaim (an app volume's purge
@@ -529,11 +794,8 @@ func (c *Client) WaitJob(ctx context.Context, namespace, name string, poll time.
 			// object with a nil error; treat it like a missing Job.
 			return false, fmt.Errorf("get job %s: no object returned", name)
 		}
-		if n, _, _ := unstructured.NestedInt64(u.Object, "status", "succeeded"); n >= 1 {
-			return true, nil
-		}
-		if n, _, _ := unstructured.NestedInt64(u.Object, "status", "failed"); n >= 1 {
-			return false, nil
+		if done, failed := jobFinished(u); done {
+			return !failed, nil
 		}
 		select {
 		case <-ctx.Done():
@@ -578,13 +840,41 @@ func (c *Client) JobDone(ctx context.Context, namespace, name string) (done, fai
 		// object with a nil error; treat it like a missing Job.
 		return false, false, nil
 	}
-	if n, _, _ := unstructured.NestedInt64(u.Object, "status", "succeeded"); n >= 1 {
-		return true, false, nil
+	done, failed = jobFinished(u)
+	return done, failed, nil
+}
+
+// jobFinished reports whether a Job is terminal, and if so whether it
+// failed. The Job controller's Complete/Failed conditions are authoritative
+// when present. Otherwise: failed once any pod failed (luncur's Jobs all use
+// backoffLimit 0), succeeded once status.succeeded reaches spec.completions
+// (default 1) — a multi-node Indexed Job isn't done when its first worker
+// exits 0 while the others are still running.
+func jobFinished(u *unstructured.Unstructured) (done, failed bool) {
+	conds, _, _ := unstructured.NestedSlice(u.Object, "status", "conditions")
+	for _, c := range conds {
+		m, ok := c.(map[string]any)
+		if !ok || m["status"] != "True" {
+			continue
+		}
+		switch m["type"] {
+		case "Complete":
+			return true, false
+		case "Failed":
+			return true, true
+		}
 	}
 	if n, _, _ := unstructured.NestedInt64(u.Object, "status", "failed"); n >= 1 {
-		return true, true, nil
+		return true, true
 	}
-	return false, false, nil
+	completions, found, _ := unstructured.NestedInt64(u.Object, "spec", "completions")
+	if !found || completions < 1 {
+		completions = 1
+	}
+	if n, _, _ := unstructured.NestedInt64(u.Object, "status", "succeeded"); n >= completions {
+		return true, false
+	}
+	return false, false
 }
 
 // JobPodStatus reports the phase (and, if a container is waiting, its
@@ -653,7 +943,9 @@ func (c *Client) JobEvents(ctx context.Context, namespace, jobName string) ([]st
 }
 
 // AppPods lists pod names carrying the app label Render stamps on
-// every workload (app.kubernetes.io/name=<app>).
+// every workload (app.kubernetes.io/name=<app>). Failed/Succeeded pods are
+// skipped: consumers (log streamer, exec) need an attachable container, and
+// dead pods only produce "container not available" noise.
 func (c *Client) AppPods(ctx context.Context, namespace, app string) ([]string, error) {
 	list, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: "app.kubernetes.io/name=" + app,
@@ -663,9 +955,52 @@ func (c *Client) AppPods(ctx context.Context, namespace, app string) ([]string, 
 	}
 	names := make([]string, 0, len(list.Items))
 	for _, p := range list.Items {
+		if p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
 		names = append(names, p.Name)
 	}
 	return names, nil
+}
+
+// DeleteFailedPods removes dead Failed-phase pods left behind by node
+// pressure: kubelet evicts, the Deployment replaces, and Kubernetes never
+// garbage-collects the corpse objects (the default GC threshold is 12500),
+// so they pile up in pod listings forever. Only ReplicaSet-owned pods are
+// deleted — Job/CronJob pods keep their Failed history as debugging
+// evidence, and Job history limits already bound those. Returns how many
+// pods were deleted; a per-pod delete failure is skipped, not fatal.
+func (c *Client) DeleteFailedPods(ctx context.Context, namespace string) (int, error) {
+	if c.cs == nil {
+		return 0, nil
+	}
+	// No status.phase field selector: the fake clientset used in tests
+	// ignores it, and app namespaces are small enough to filter here.
+	list, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return 0, fmt.Errorf("list pods: %w", err)
+	}
+	deleted := 0
+	for _, p := range list.Items {
+		if p.Status.Phase != corev1.PodFailed {
+			continue
+		}
+		owned := false
+		for _, ref := range p.OwnerReferences {
+			if ref.Kind == "ReplicaSet" {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			continue
+		}
+		if err := c.cs.CoreV1().Pods(namespace).Delete(ctx, p.Name, metav1.DeleteOptions{}); err != nil {
+			continue
+		}
+		deleted++
+	}
+	return deleted, nil
 }
 
 // PodInfo is one pod's live status plus its metrics.k8s.io usage for the
@@ -682,6 +1017,18 @@ type PodInfo struct {
 	CPUMilli  int64  `json:"cpu_millicores"`
 	MemoryMiB int64  `json:"memory_mib"`
 	MetricsOK bool   `json:"metrics_available"`
+	// ExitReason/ExitCode capture why a container last terminated (e.g.
+	// "OOMKilled", "Error" + a non-zero code, "Completed"), read from the
+	// container's current Terminated state or — for a pod stuck retrying
+	// (Waiting/CrashLoopBackOff) — its LastTerminationState. Empty when the
+	// pod has never had a container terminate. "" for a pod that is still
+	// starting or running cleanly.
+	ExitReason string `json:"exit_reason,omitempty"`
+	ExitCode   int32  `json:"exit_code,omitempty"`
+	// EvictedMessage is the pod-level Status.Message when Status.Reason is
+	// "Evicted" — the kubelet's pressure detail (e.g. "node ran out of
+	// memory"). Empty for any other pod.
+	EvictedMessage string `json:"evicted_message,omitempty"`
 }
 
 // AppPodInfos lists an app's pods with status and (when metrics-server is
@@ -710,12 +1057,29 @@ func (c *Client) AppPodInfos(ctx context.Context, namespace, app string) ([]PodI
 			}
 		}
 		var restarts int32
-		var reason string
+		var reason, exitReason string
+		var exitCode int32
 		for _, cst := range p.Status.ContainerStatuses {
 			restarts += cst.RestartCount
 			if reason == "" && cst.State.Waiting != nil && cst.State.Waiting.Reason != "" {
 				reason = cst.State.Waiting.Reason
 			}
+			// Prefer the container's current Terminated state (a Failed/
+			// Succeeded pod); fall back to LastTerminationState for a pod
+			// still retrying (Waiting/CrashLoopBackOff) whose current state
+			// carries no termination detail of its own.
+			if exitReason == "" {
+				if t := cst.State.Terminated; t != nil {
+					exitReason, exitCode = t.Reason, t.ExitCode
+				} else if t := cst.LastTerminationState.Terminated; t != nil {
+					exitReason, exitCode = t.Reason, t.ExitCode
+				}
+			}
+		}
+		evictedMessage := ""
+		if p.Status.Reason == "Evicted" {
+			exitReason = "Evicted"
+			evictedMessage = p.Status.Message
 		}
 		startedAt := ""
 		if p.Status.StartTime != nil {
@@ -724,6 +1088,7 @@ func (c *Client) AppPodInfos(ctx context.Context, namespace, app string) ([]PodI
 		out = append(out, PodInfo{
 			Name: p.Name, Phase: phase, Reason: reason, Ready: ready,
 			Restarts: restarts, Node: p.Spec.NodeName, StartedAt: startedAt,
+			ExitReason: exitReason, ExitCode: exitCode, EvictedMessage: evictedMessage,
 		})
 	}
 
@@ -908,6 +1273,8 @@ type NodeInfo struct {
 	GPU         bool   `json:"gpu"`
 	GPUCapacity int64  `json:"gpu_capacity"`
 	MetricsOK   bool   `json:"metrics_available"`
+	// Cordoned is spec.unschedulable: no new pods land here.
+	Cordoned bool `json:"cordoned"`
 }
 
 // ListNodes summarizes every cluster node: role (control-plane label or
@@ -964,7 +1331,8 @@ func (c *Client) ListNodes(ctx context.Context) ([]NodeInfo, error) {
 			ip = internal
 		}
 		info := NodeInfo{
-			Name: n.Name, Role: role, Ready: ready, IP: ip,
+			Cordoned: n.Spec.Unschedulable,
+			Name:     n.Name, Role: role, Ready: ready, IP: ip,
 			Version:     n.Status.NodeInfo.KubeletVersion,
 			CPUCapMilli: n.Status.Allocatable.Cpu().MilliValue(),
 			MemCapMiB:   n.Status.Allocatable.Memory().Value() / (1 << 20),
@@ -1025,6 +1393,9 @@ func (c *Client) StatefulSetReady(ctx context.Context, namespace, name string) (
 	}
 	if err != nil {
 		return false, err
+	}
+	if u == nil {
+		return false, nil
 	}
 	n, _, _ := unstructured.NestedInt64(u.Object, "status", "readyReplicas")
 	return n >= 1, nil
@@ -1156,6 +1527,81 @@ func (c *Client) DeploymentStatus(ctx context.Context, namespace, name string) (
 	ready, _, _ = unstructured.NestedInt64(u.Object, "status", "readyReplicas")
 	desired, _, _ = unstructured.NestedInt64(u.Object, "spec", "replicas")
 	return ready, desired, nil
+}
+
+// DeploymentGatewayProvider returns configured Luncur gateway identity.
+// Existing deployments without the flag use bundled Traefik.
+func (c *Client) DeploymentGatewayProvider(ctx context.Context) (provider string, exists bool, err error) {
+	u, err := c.dyn.Resource(gvrByKind["Deployment"]).Namespace("luncur-system").Get(ctx, "luncur", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+	for _, raw := range containers {
+		container, ok := raw.(map[string]any)
+		if !ok || container["name"] != "luncur" {
+			continue
+		}
+		args, _, _ := unstructured.NestedStringSlice(container, "args")
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--gateway-provider" {
+				return args[i+1], true, nil
+			}
+		}
+		return "traefik", true, nil
+	}
+	return "traefik", true, nil
+}
+
+// DeploymentCertProvider returns configured certificate provider; old
+// installs without the flag use builtin.
+func (c *Client) DeploymentCertProvider(ctx context.Context) (provider string, exists bool, err error) {
+	u, err := c.dyn.Resource(gvrByKind["Deployment"]).Namespace("luncur-system").Get(ctx, "luncur", metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	containers, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "containers")
+	for _, raw := range containers {
+		container, ok := raw.(map[string]any)
+		if !ok || container["name"] != "luncur" {
+			continue
+		}
+		args, _, _ := unstructured.NestedStringSlice(container, "args")
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--cert-provider" {
+				return args[i+1], true, nil
+			}
+		}
+		return "builtin", true, nil
+	}
+	return "builtin", true, nil
+}
+
+// HasLoadBalancerHTTPService reports whether named Service owns HTTP(S)
+// LoadBalancer ports, used to avoid colliding K3s ServiceLB gateways.
+func (c *Client) HasLoadBalancerHTTPService(ctx context.Context, namespace, name string) (bool, error) {
+	svc, err := c.cs.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if svc.Spec.Type != corev1.ServiceTypeLoadBalancer {
+		return false, nil
+	}
+	for _, port := range svc.Spec.Ports {
+		if port.Port == 80 || port.Port == 443 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // podRequestsGPU reports whether any container in pod requests or limits
@@ -1318,16 +1764,19 @@ func (c *Client) CronRuns(ctx context.Context, namespace, app string) ([]CronRun
 // candidate. Pending pods with no NodeName yet (unscheduled) can't be
 // attributed to a node, so they're recorded under the "" key instead —
 // callers treat that as "freeze all destroys," since the scheduler may still
-// place the pod on any node this tick.
-func (c *Client) GPUBusyNodes(ctx context.Context) (map[string]bool, error) {
+// place the pod on any node this tick. An unscheduled pod older than
+// pendingGrace stops counting (it likely asks for more than any node has,
+// and must not keep rented VMs billing forever); it's returned in stuck
+// ("namespace/name") so the caller can report it instead.
+func (c *Client) GPUBusyNodes(ctx context.Context, pendingGrace time.Duration) (busy map[string]bool, stuck []string, err error) {
 	if c.cs == nil {
-		return nil, fmt.Errorf("kubernetes client not configured")
+		return nil, nil, fmt.Errorf("kubernetes client not configured")
 	}
 	pods, err := c.cs.CoreV1().Pods(metav1.NamespaceAll).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	busy := map[string]bool{}
+	busy = map[string]bool{}
 	for _, p := range pods.Items {
 		if p.Status.Phase != corev1.PodPending && p.Status.Phase != corev1.PodRunning {
 			continue
@@ -1335,7 +1784,11 @@ func (c *Client) GPUBusyNodes(ctx context.Context) (map[string]bool, error) {
 		if !podRequestsGPU(&p) {
 			continue
 		}
+		if p.Spec.NodeName == "" && pendingGrace > 0 && !p.CreationTimestamp.IsZero() && time.Since(p.CreationTimestamp.Time) > pendingGrace {
+			stuck = append(stuck, p.Namespace+"/"+p.Name)
+			continue
+		}
 		busy[p.Spec.NodeName] = true
 	}
-	return busy, nil
+	return busy, stuck, nil
 }

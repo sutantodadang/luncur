@@ -11,13 +11,14 @@ import (
 	"sort"
 
 	"github.com/sutantodadang/luncur/internal/render"
+	"github.com/sutantodadang/luncur/internal/secret"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
 // errSealerUnavailable is setAppEnv's sentinel for "no sealer is
 // configured". Callers (the JSON API and the UI) each translate it into
 // their own response shape.
-var errSealerUnavailable = errors.New("sealer is not configured")
+var errSealerUnavailable = secret.ErrSealerUnavailable
 
 // setAppEnv is the shared core of handleSetEnv and its UI twin
 // (handleUIEnvSet): seal the value, upsert it, then opportunistically sync

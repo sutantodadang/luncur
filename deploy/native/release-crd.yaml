@@ -1,0 +1,70 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: releases.luncur.dev
+spec:
+  group: luncur.dev
+  scope: Namespaced
+  names:
+    plural: releases
+    singular: release
+    kind: Release
+    shortNames: [lrel]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - name: Image
+          type: string
+          jsonPath: .spec.image
+        - name: Revision
+          type: string
+          jsonPath: .spec.sourceRevision
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [image]
+              x-kubernetes-validations:
+                - rule: self == oldSelf
+                  message: Release spec is immutable; create a new Release for another version
+              properties:
+                image:
+                  type: string
+                  minLength: 72
+                  maxLength: 512
+                  pattern: '^[^@[:space:]]+@sha256:[a-f0-9]{64}$'
+                  x-kubernetes-validations:
+                    - rule: "!self.contains('://')"
+                      message: image is an OCI image reference, not a URL
+                sourceRevision:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: '^[A-Za-z0-9._-]+$'
+                artifacts:
+                  type: array
+                  maxItems: 16
+                  items:
+                    type: object
+                    required: [kind, uri, sha256]
+                    properties:
+                      kind:
+                        type: string
+                        enum: [sbom, provenance, signature, attestation, logs, artifact]
+                      uri:
+                        type: string
+                        maxLength: 1024
+                        pattern: '^(https|s3|oci)://[^/@?#[:space:]]+/[^?#[:space:]]+$'
+                      sha256:
+                        type: string
+                        pattern: '^[a-f0-9]{64}$'
+                        minLength: 64
+                        maxLength: 64

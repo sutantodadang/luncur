@@ -316,6 +316,11 @@ func (s *server) handleGetApp(w http.ResponseWriter, r *http.Request, u store.Us
 // caller must have already confirmed kube is configured.
 func (s *server) destroyApp(ctx context.Context, p store.Project, env store.Environment, a store.App) error {
 	if !a.Ejected {
+		if s.usesSeimbangGateway() {
+			if err := s.kube.DeleteGatewayObjects(ctx, env.Namespace, a.Name); err != nil && !kube.IsNotFound(err) {
+				return err
+			}
+		}
 		if err := s.kube.DeleteAppObjects(ctx, env.Namespace, a.Name); err != nil {
 			return err
 		}
@@ -324,8 +329,14 @@ func (s *server) destroyApp(ctx context.Context, p store.Project, env store.Envi
 		// kube at all — same rule as DeleteAppObjects above. NotFound is
 		// already swallowed by DeleteObject; the extra IsNotFound check
 		// just keeps this a non-fatal best-effort.
-		if err := s.kube.DeleteObject(ctx, s.systemNamespace, "Ingress", up.ForwardIngressName(a.Name, env.Namespace)); err != nil && !kube.IsNotFound(err) {
-			log.Printf("delete forward ingress: %v", err)
+		var deleteErr error
+		if s.usesSeimbangGateway() {
+			deleteErr = s.kube.DeleteGatewayObjects(ctx, s.systemNamespace, up.ForwardIngressName(a.Name, env.Namespace))
+		} else {
+			deleteErr = s.kube.DeleteObject(ctx, s.systemNamespace, "Ingress", up.ForwardIngressName(a.Name, env.Namespace))
+		}
+		if deleteErr != nil && !kube.IsNotFound(deleteErr) {
+			log.Printf("delete forward route: %v", deleteErr)
 		}
 	}
 	return s.st.DeleteApp(a.ID)
@@ -500,37 +511,23 @@ func (s *server) deployGitApp(p store.Project, env store.Environment, a store.Ap
 }
 
 // applyImageDeploy is the synchronous render+apply core shared by prebuilt
-// image deploys and rollbacks: apply the app at `image`, then mark the
-// deployment live — or failed, returning the error.
+// image deploys and rollbacks: apply the app at `image`, then hand the
+// deployment to the rollout gate (afterApply) — or mark it failed, returning
+// the error.
 func (s *server) applyImageDeploy(ctx context.Context, p store.Project, env store.Environment, a store.App, d store.Deployment, image string) error {
-	rendered, err := s.renderApp(p, env, a, image, true)
-	if err == nil {
-		if err = s.ensureEnvNamespace(ctx, env); err == nil {
-			err = s.kube.Apply(ctx, env.Namespace, rendered.Objects)
-		}
-	}
-	if err != nil {
+	if err := s.applyAndGate(ctx, p, env, a, d, image); err != nil {
 		if e := s.st.SetDeploymentStatus(d.ID, "failed"); e != nil {
 			log.Printf("mark deploy %s failed: %v", d.ID, e)
 		}
 		s.notify(notifyEvent{Event: "deploy_failed", Project: p.Name, App: a.Name, DeployID: d.ID, Seq: d.Seq, Err: err.Error()})
 		return err
 	}
-	if err := s.st.SetDeploymentStatus(d.ID, "live"); err != nil {
-		log.Printf("mark deploy %s live (apply already succeeded): %v", d.ID, err)
-	}
-	// Every successful deploy touches its environment's LastActiveAt so an
-	// actively-deployed preview survives reapPreviews' idle-TTL sweep
-	// (harmless on a standing environment — nothing reads its LastActiveAt).
-	if err := s.st.TouchEnvironment(env.ID); err != nil {
-		log.Printf("touch environment %s after deploy: %v", env.Name, err)
-	}
-	s.notify(notifyEvent{Event: "deploy_success", Project: p.Name, App: a.Name, DeployID: d.ID, Seq: d.Seq, URL: s.appURLForEnv(a, env.Name, p.DefaultEnv)})
 	return nil
 }
 
 // deployImage is the synchronous prebuilt-image deploy path: render, apply,
-// mark live. Unchanged from the pre-build-pipeline behavior.
+// then the rollout gate decides live/failed (the response reports the
+// status at return time — "deploying" while the gate watches).
 func (s *server) deployImage(w http.ResponseWriter, r *http.Request, p store.Project, env store.Environment, a store.App, image string) {
 	d, err := s.st.CreateDeployment(a.ID, "deploying", image, 0)
 	if err != nil {
@@ -548,7 +545,7 @@ func (s *server) deployImage(w http.ResponseWriter, r *http.Request, p store.Pro
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deployment_id": d.ID,
 		"seq":           d.Seq,
-		"status":        "live",
+		"status":        s.deployStatusWord(d),
 		"url":           s.appURLForEnv(a, env.Name, p.DefaultEnv),
 	})
 }
@@ -604,6 +601,7 @@ func (s *server) handleListDeploys(w http.ResponseWriter, r *http.Request, u sto
 			"image":            d.ImageRef,
 			"created_at":       d.CreatedAt,
 			"rolled_back_from": d.RolledBackFrom,
+			"fail_reason":      d.FailReason,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -622,13 +620,22 @@ func (s *server) handleGetDeploy(w http.ResponseWriter, r *http.Request, u store
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"deployment_id": d.ID,
 		"seq":           d.Seq,
 		"status":        d.Status,
 		"image":         d.ImageRef,
 		"url":           s.appURLForEnv(a, env.Name, p.DefaultEnv),
-	})
+		"fail_reason":   d.FailReason,
+		"ready_at":      d.ReadyAt,
+	}
+	if o, err := s.st.GetDeployOutcome(d.ID); err == nil && o.Want > 0 {
+		out["ready"], out["want"] = o.Ready, o.Want
+	}
+	if d.FailReason != "" {
+		out["why"] = failReasonWhy(d.FailReason)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *server) handleDeployLogs(w http.ResponseWriter, r *http.Request, u store.User) {

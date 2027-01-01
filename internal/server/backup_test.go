@@ -15,9 +15,14 @@ import (
 	"testing"
 	"time"
 
+	backuprepositories "github.com/sutantodadang/luncur/internal/backup/repositories"
 	"github.com/sutantodadang/luncur/internal/secret"
 	"github.com/sutantodadang/luncur/internal/store"
 )
+
+func testBackups(st *store.Store) *backuprepositories.SQLiteBackupRepository {
+	return backuprepositories.NewSQLiteBackupRepository(st.DB())
+}
 
 // fakeExecer serves canned bytes for addon dump commands and, for restore
 // commands, captures whatever was piped in on stdin so tests can assert the
@@ -121,6 +126,7 @@ func seedBackupAddon(t *testing.T, srv *server, st *store.Store) {
 }
 
 func TestCreateBackupArchive(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := backupServer(t, &fakeExecer{out: "PGDUMPDATA"})
 	seedBackupAddon(t, srv, st)
 
@@ -147,13 +153,14 @@ func TestCreateBackupArchive(t *testing.T) {
 	if len(members["manifest.json"]) == 0 {
 		t.Fatal("manifest.json missing")
 	}
-	rows, err := st.ListBackups()
+	rows, err := testBackups(st).List(context.Background())
 	if err != nil || len(rows) != 1 || rows[0].SizeBytes == 0 {
 		t.Fatalf("backup rows = %+v err=%v", rows, err)
 	}
 }
 
 func TestCreateBackupAddonFailureWarns(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := backupServer(t, &fakeExecer{err: fmt.Errorf("pod gone")})
 	seedBackupAddon(t, srv, st)
 
@@ -174,6 +181,7 @@ func TestCreateBackupAddonFailureWarns(t *testing.T) {
 }
 
 func TestBackupUploadAndPrune(t *testing.T) {
+	t.Parallel()
 	var puts, deletes []string
 	s3srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -224,7 +232,7 @@ func TestBackupUploadAndPrune(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("removed = %d err=%v", removed, err)
 	}
-	rows, _ := st.ListBackups()
+	rows, _ := testBackups(st).List(context.Background())
 	if len(rows) != 2 {
 		t.Fatalf("rows after prune = %+v", rows)
 	}
@@ -240,6 +248,7 @@ func TestBackupUploadAndPrune(t *testing.T) {
 }
 
 func TestBackupAPI(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := backupServer(t, nil)
 	h := srv.handler()
 	ts := httptest.NewServer(h)
@@ -291,6 +300,7 @@ func TestBackupAPI(t *testing.T) {
 // data dir configured, createBackup fails immediately and that failure must
 // notify backup_failed exactly once.
 func TestScheduledBackupFailureNotifies(t *testing.T) {
+	t.Parallel()
 	ch := make(chan []byte, 4)
 	ts := httptest.NewServer(captureHandler(ch))
 	t.Cleanup(ts.Close)

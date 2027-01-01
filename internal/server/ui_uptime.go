@@ -1,0 +1,68 @@
+package server
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/sutantodadang/luncur/internal/store"
+)
+
+// uiUptime is the Observe tab's uptime card data (web apps only).
+func (s *server) uiUptime(p store.Project, env store.Environment, a store.App, tab uiTab) *uptimeView {
+	if tab != tabObserve || (a.Kind != "" && a.Kind != "web") {
+		return nil
+	}
+	v, err := s.appUptimeView(p, env, a, 30)
+	if err != nil {
+		return nil
+	}
+	return &v
+}
+
+// uiStatusPageView is the project page's status page card.
+type uiStatusPageView struct {
+	store.StatusPage
+	Published bool
+	AppsCSV   string
+}
+
+func (s *server) uiStatusPage(p store.Project) uiStatusPageView {
+	sp, err := s.st.GetStatusPage(p.ID)
+	if err != nil {
+		return uiStatusPageView{StatusPage: store.StatusPage{Slug: p.Name}}
+	}
+	return uiStatusPageView{StatusPage: sp, Published: sp.Enabled, AppsCSV: strings.Join(sp.Apps, ",")}
+}
+
+func (s *server) uiIncidents(p store.Project) []store.Incident {
+	list, err := s.st.ListIncidents(p.ID, 10)
+	if err != nil {
+		return nil
+	}
+	return list
+}
+
+// handleUIStatusPage publishes/unpublishes the project's status page.
+func (s *server) handleUIStatusPage(w http.ResponseWriter, r *http.Request, u store.User) {
+	p, ok := s.uiProjectWrite(w, r, u)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+	var err error
+	if r.PostFormValue("unpublish") != "" {
+		err = s.statusPages.Delete(r.Context(), p.ID)
+		s.invalidateStatus()
+	} else {
+		_, err = s.setStatusPage(p, strings.TrimSpace(r.PostFormValue("slug")), r.PostFormValue("title"), strings.Split(r.PostFormValue("apps"), ","), true)
+	}
+	if err != nil {
+		flash(w, "err", err.Error())
+	} else {
+		flash(w, "ok", "status page saved")
+	}
+	http.Redirect(w, r, "/ui/projects/"+p.Name, http.StatusSeeOther)
+}

@@ -29,11 +29,21 @@ const (
 
 // EnsureK3s installs K3s (official script, pinned version) when missing.
 func EnsureK3s(r Runner) (bool, error) {
+	return EnsureK3sWithGateway(r, "traefik")
+}
+
+// EnsureK3sWithGateway disables bundled Traefik only when installing a fresh
+// K3s server for Seimbang; existing K3s installations remain untouched.
+func EnsureK3sWithGateway(r Runner, gatewayProvider string) (bool, error) {
 	if _, err := r.Run("which", "k3s"); err == nil {
 		return false, nil
 	}
+	exec := "server"
+	if gatewayProvider == "seimbang" {
+		exec += " --disable=traefik"
+	}
 	script := fmt.Sprintf(
-		"curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=%s sh -", K3sVersion)
+		"curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=%s INSTALL_K3S_EXEC=%q sh -", K3sVersion, exec)
 	if out, err := r.Run("sh", "-c", script); err != nil {
 		return false, fmt.Errorf("k3s install failed: %v\n%s", err, out)
 	}

@@ -18,11 +18,13 @@ chmod +x luncur
 sudo ./luncur up        # installs K3s + luncur, prints admin credentials (once — save them!)
 ```
 
-`luncur up` installs K3s (a pinned version), writes the containerd
+`luncur up` installs pinned K3s with bundled Traefik disabled, installs the
+pinned Gateway API CRDs and Seimbang chart, writes the containerd
 `registries.yaml` mirror for the in-cluster registry, applies luncur's own
 system infrastructure (namespace, registry, PVCs) and its Deployment /
-Service / Ingress, waits for the rollout, and logs the CLI in. On first run it
-prints a generated admin email + password.
+Service / Gateway routes, waits for the rollout, and logs the CLI in. On first
+run it prints a generated admin email + password. Existing Luncur installs keep
+their current gateway; `up` does not migrate them.
 
 !!! warning "The admin password is shown once"
     Store the printed credentials immediately — they are not shown again.
@@ -43,6 +45,41 @@ is identical. See [Raspberry Pi & ARM](operations/raspberry-pi.md).
   `ghcr.io/sutantodadang/luncur:<version>`)
 - `--kubeconfig` — point at an existing cluster instead of installing K3s
   (skips the K3s/registries host steps)
+- `--gateway-provider traefik` — use the Traefik compatibility path on a
+  fresh install. Seimbang is the default for fresh installs.
+- `--seimbang-chart`, `--seimbang-image`, and
+  `--seimbang-controller-image` — override the release's pinned defaults. Helm
+  must be installed on the host. Default references use Seimbang v0.1.7.
+
+  ```sh
+  oci://ghcr.io/sutantodadang/charts/seimbang@sha256:1559af3537d402389a4d7fec369dcbad6fc4d639059352e9361bbd5c892622ca
+  ghcr.io/sutantodadang/seimbang@sha256:3f89ce6bf1021a48219e0ff1dde34a50d2fbbe5c0c753ca1ca1d7db2c04b5ff9
+  ghcr.io/sutantodadang/seimbang-controller@sha256:e519feace36864c8103f0ad29da6def315f02c6a8342fde1573a210069e99648
+  ```
+
+  `luncur up` installs Gateway API v1.6.0 Standard CRDs before Seimbang.
+  Seimbang requires ports 80 and 443; on an existing cluster, remove any
+  conflicting Traefik ServiceLB before a fresh Luncur install.
+  The Seimbang controller gets Secret read access only in `seimbang-system`,
+  `luncur-system`, and each Luncur-managed app namespace.
+
+## Move an existing Traefik install
+
+`luncur up` keeps an existing install on its current gateway. Supported
+single-node K3s installs can migrate from the VPS CLI after upgrading the
+Luncur Deployment to the same release as the CLI. Start with
+`luncur gateway migrate` for a read-only preflight. A live same-IP cutover
+needs a maintenance window and explicit flags:
+
+```sh
+sudo luncur gateway migrate --execute --approve-downtime
+```
+
+Keep SSH access available throughout the cutover. The command stages Seimbang,
+checks public HTTP/HTTPS response parity, and attempts automatic rollback on
+failure. Manual recovery uses `sudo luncur gateway rollback`. See the
+[migration guide](guides/seimbang-traefik-cutover.md) for blockers, backups,
+and recovery steps.
 
 ## Step 2: Log in from your laptop
 
@@ -141,6 +178,16 @@ luncur node ls
 !!! note "Volumes pin a pod to its node"
     Apps with volumes use K3s local-path storage, which pins a pod to the node
     where its volume was first created.
+
+!!! warning "Seimbang ingress is single-replica"
+    The Seimbang installer currently deploys one proxy/controller pod and
+    advertises one `--ip`. Adding K3s workers adds app capacity, but does not
+    make public ingress highly available if that pod or its node fails. K3s
+    ServiceLB can expose a LoadBalancer Service on eligible nodes by default,
+    but Seimbang still has one gateway replica and one advertised address. Use
+    the Traefik compatibility path when multi-node ingress HA is required;
+    Seimbang multi-node ingress failover has not been verified. See
+    [K3s ServiceLB node selection](https://docs.k3s.io/networking/networking-services#controlling-servicelb-node-selection).
 
 ## Related
 

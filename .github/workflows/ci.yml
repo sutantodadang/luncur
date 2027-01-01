@@ -1,33 +1,46 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  # Validate changes before merge; do not repeat CI on main after merge.
   pull_request:
 
 jobs:
+  # The server package dwarfs every other package combined, so the race run
+  # is sharded: wall-clock becomes max(shard) instead of sum. Build+vet ride
+  # the "rest" shard (test builds everything anyway; vet is cheap).
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [server, rest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
       - name: Build
+        if: matrix.shard == 'rest'
         run: go build ./...
 
       - name: Vet
+        if: matrix.shard == 'rest'
         run: go vet ./...
 
-      - name: Test
-        run: go test -race ./...
+      - name: Test (server)
+        if: matrix.shard == 'server'
+        run: go test -race ./internal/server/
+
+      - name: Test (rest)
+        if: matrix.shard == 'rest'
+        run: go test -race $(go list ./... | grep -v internal/server)
 
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -38,7 +51,7 @@ jobs:
   vulncheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -49,13 +62,108 @@ jobs:
     runs-on: ubuntu-latest
     needs: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Create kind cluster
         uses: helm/kind-action@v1
+      # The quota controller discovers new CRDs periodically, independently
+      # of the API server's Established condition. Install native CRDs early
+      # on this disposable cluster so tests exercise real quota enforcement.
+      - name: Establish native application CRDs
+        run: |
+          kubectl apply -f deploy/native/application-crd.yaml -f deploy/native/release-crd.yaml
+          kubectl wait --for=condition=Established --timeout=60s crd/applications.luncur.dev crd/releases.luncur.dev
+      - name: Build native builder and load restricted Job fixture
+        run: |
+          bash build/native-builder/test-entrypoint.sh
+          docker build -t luncur-native-builder:ci build/native-builder
+          docker run --rm --entrypoint buildctl luncur-native-builder:ci --version
+          docker build -t luncur-native-builder:e2e e2e/fixtures/native-builder
+          kind load docker-image luncur-native-builder:e2e --name "$(kind get clusters)"
+      - name: Build and load native HA binary fixture
+        run: |
+          mkdir -p /tmp/luncur-native-ha
+          CGO_ENABLED=0 go build -trimpath -o /tmp/luncur-native-ha/luncur ./cmd/luncur
+          docker build -t luncur-native:ha-e2e -f e2e/fixtures/native-operator/Dockerfile /tmp/luncur-native-ha
+          kind load docker-image luncur-native:ha-e2e --name "$(kind get clusters)"
       - name: E2E
         run: go test -tags e2e ./e2e -v -timeout 10m
         env:
           KUBECONFIG: /home/runner/.kube/config
+          LUNCUR_NATIVE_BUILD_TEST_IMAGE: luncur-native-builder:e2e
+          LUNCUR_NATIVE_HA_TEST_IMAGE: luncur-native:ha-e2e
+      - name: Validate optional PostgreSQL manifests against upstream CNPG schemas
+        # CRDs only, not the operator or a running DB. Immutable upstream v1.28.1
+        # revision and Git blob identities prevent unnoticed schema drift.
+        env:
+          KUBECONFIG: /home/runner/.kube/config
+          LUNCUR_CNPG_SCHEMA_TEST: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/cnpg-schemas
+          revision=1ecc48340a5fcc7243773bb8d84e59e24d6909a3
+          for entry in clusters:ed9004568dd24bb48829ecc605d4c6a642139363 backups:b1182954bee3abbd9c2fb399bc2fc9cc7225a75b scheduledbackups:adce85ef425f0568a56a074594779109a367c086; do
+            resource=${entry%:*}
+            sha=${entry#*:}
+            file="/tmp/cnpg-schemas/$resource.yaml"
+            curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+              "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/$revision/config/crd/bases/postgresql.cnpg.io_$resource.yaml" -o "$file"
+            test "$(git hash-object "$file")" = "$sha"
+            kubectl apply --server-side -f "$file"
+            kubectl wait --for=condition=Established "crd/$resource.postgresql.cnpg.io" --timeout=60s
+          done
+          go test -tags e2e ./e2e -run '^TestNativePostgresSchema$' -count=1 -v -timeout 2m
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Native dashboard browser regression
+        run: |
+          python -m pip install playwright==1.62.0
+          if ! command -v chromium && ! command -v google-chrome && ! command -v chromium-browser; then
+            python -m playwright install --with-deps chromium
+          fi
+          go test ./internal/nativedashboard -run '^TestNativeDashboardBrowser$' -count=1 -v
+        env:
+          LUNCUR_BROWSER_TEST: "1"
+
+      - name: Validate optional external retention collector configuration
+        env:
+          LUNCUR_OTEL_VALIDATE_IMAGE: otel/opentelemetry-collector-contrib:0.141.0
+        run: |
+          docker pull "$LUNCUR_OTEL_VALIDATE_IMAGE"
+          go test ./internal/nativeretention -run '^TestNativeRetentionCollectorValidate$' -count=1 -v -timeout 2m
+
+  gateway-migration-e2e:
+    name: Gateway migration (K3s)
+    runs-on: ubuntu-24.04
+    needs: test
+    timeout-minutes: 20
+    env:
+      KUBECONFIG: /home/runner/.kube/config
+      LUNCUR_K3S_MIGRATION_TEST: "1"
+      # Hosted runners may already bind privileged HTTP/HTTPS ports. Keep
+      # the actual ServiceLB ports unchanged inside the disposable cluster.
+      LUNCUR_K3S_MIGRATION_HTTP_PORT: "18080"
+      LUNCUR_K3S_MIGRATION_HTTPS_PORT: "18443"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: nolar/setup-k3d-k3s@62c9d1bd2bc843275c85d2e7dcd696edc1160eee # v1.1.0
+        with:
+          # The action maps this input to GITHUB_TOKEN internally.
+          # Supplying env alone leaves that internal value empty.
+          github-token: ${{ github.token }}
+          version: v1.32.5+k3s1
+          k3d-tag: v5.9.0
+          k3d-name: gateway-migration
+          k3d-args: >-
+            --port 127.0.0.1:${{ env.LUNCUR_K3S_MIGRATION_HTTP_PORT }}:80@loadbalancer
+            --port 127.0.0.1:${{ env.LUNCUR_K3S_MIGRATION_HTTPS_PORT }}:443@loadbalancer
+      - name: Check Helm
+        run: helm version --short
+      - name: Test Traefik to Seimbang migration, panel routing, and rollback
+        run: go test -tags e2e ./e2e -run '^TestTraefikToSeimbangK3sMigration$' -count=1 -v -timeout 15m

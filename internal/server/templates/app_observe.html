@@ -1,0 +1,181 @@
+{{/* app_observe is the Observe tab: logs, pods, live metrics, health check. */}}
+{{define "app_observe"}}
+<div class="card mb-6">
+<h2>Logs</h2>
+<p class="mb-2 text-xs text-mut">streaming build/runtime logs</p>
+{{template "log-source-live" .}}
+<div id="log-controls" class="mb-2 flex flex-wrap items-end gap-2">
+  <label class="flex flex-col gap-1 text-xs text-mut">tail<select id="log-tail" class="input w-auto">
+    <option value="200" selected>200 lines</option>
+    <option value="1000">1000 lines</option>
+    <option value="">all</option>
+  </select></label>
+  <label class="flex flex-col gap-1 text-xs text-mut">filter<input id="log-filter" class="input w-auto" type="text" placeholder="filter lines&hellip;"></label>
+</div>
+<pre id="logs" class="term max-h-96 overflow-auto" data-project="{{.Project.Name}}" data-app="{{.App.Name}}"></pre>
+<div class="cli-echo">$ <b>luncur logs {{.App.Name}} -f --tail 200</b></div>
+<script>
+(function () {
+  var pre = document.getElementById("logs");
+  var tailSel = document.getElementById("log-tail");
+  var filterInput = document.getElementById("log-filter");
+  var p = pre.dataset.project, a = pre.dataset.app;
+  var latest, isBuildLog;
+  var sourceKey;
+  var api = "/v1/projects/" + encodeURIComponent(p) + "/envs/" + encodeURIComponent("{{.Env.Name}}") + "/apps/" + encodeURIComponent(a);
+  var lines = [];
+  var es = null;
+
+  function render() {
+    var f = filterInput.value.toLowerCase();
+    var shown = f === "" ? lines : lines.filter(function (l) {
+      return l.toLowerCase().indexOf(f) !== -1;
+    });
+    pre.textContent = shown.join("\n") + (shown.length ? "\n" : "");
+    pre.scrollTop = pre.scrollHeight;
+  }
+
+  function connect() {
+    if (es) { es.close(); }
+    lines = [];
+    var url;
+    if (isBuildLog) {
+      url = api + "/deploys/" + encodeURIComponent(latest) + "/logs?follow=1";
+    } else {
+      url = api + "/logs?follow=1";
+      var tail = tailSel.value;
+      if (tail !== "") {
+        url += "&tail=" + encodeURIComponent(tail);
+      }
+    }
+    es = new EventSource(url);
+    es.onmessage = function (e) {
+      lines.push(e.data);
+      render();
+    };
+    es.addEventListener("end", function (e) {
+      lines.push("--- " + e.data + " ---");
+      render();
+      es.close();
+    });
+    // EventSource reconnects transient network failures itself. A source
+    // change below closes the previous stream before connecting the next.
+  }
+
+  function syncSource() {
+    var source = document.querySelector('[data-live="log-source-live"] span');
+    if (!pre.isConnected || !source) return;
+    var status = source.dataset.status;
+    latest = source.dataset.deploy;
+    isBuildLog = (status === "queued" || status === "building" || status === "deploying") && latest !== "";
+    var next = (isBuildLog ? "build:" : "runtime:") + latest;
+    if (next === sourceKey) return;
+    sourceKey = next;
+    document.getElementById("log-controls").style.display = isBuildLog ? "none" : "";
+    connect();
+  }
+  function cleanup(e) {
+    var elt = e.detail.elt;
+    if (elt !== pre && !(elt && elt.contains(pre))) return;
+    if (es) es.close();
+    document.removeEventListener("luncur:live-updated", syncSource);
+    document.body.removeEventListener("htmx:beforeCleanupElement", cleanup);
+  }
+  tailSel.addEventListener("change", connect);
+  filterInput.addEventListener("input", render);
+  document.addEventListener("luncur:live-updated", syncSource);
+  document.body.addEventListener("htmx:beforeCleanupElement", cleanup);
+  syncSource();
+})();
+</script>
+</div>
+
+<div class="card mb-6">
+<h2>Live metrics</h2>
+<div hx-get="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/chart" hx-trigger="load, every 15s" hx-swap="innerHTML">
+<p class="text-sm text-mut">loading&hellip;</p>
+</div>
+<div class="cli-echo">$ <b>luncur metrics {{.App.Name}} --project {{.Project.Name}}</b></div>
+</div>
+
+{{template "pods-live" .}}
+
+{{with .Uptime}}
+<div class="card mb-6" id="uptime" data-mutation-section>
+<h2>Uptime</h2>
+{{if .Enabled}}
+<div class="mb-2 flex flex-wrap items-center gap-3">
+  <span class="chip {{if eq .State "up"}}chip-ok{{else if eq .State "down"}}chip-bad{{else}}chip-muted{{end}}">{{if eq .State "unknown"}}waiting for first check{{else}}{{.State}}{{end}}</span>
+  <span class="font-mono text-xs">{{printf "%.2f" .Stats.Pct24h}}% <span class="text-mut">24h</span> &middot; {{printf "%.2f" .Stats.Pct30d}}% <span class="text-mut">30d</span> &middot; {{printf "%.2f" .Stats.Pct90d}}% <span class="text-mut">90d</span> &middot; p95 {{.Stats.P95MS}}ms</span>
+</div>
+<div class="sp-bars" aria-label="30 days of uptime">{{range .Days}}<span class="sp-bar {{if .NoData}}sp-none{{else if .Outage}}sp-down{{else if .Partial}}sp-partial{{else}}sp-ok{{end}}" title="{{.Day}}: {{if .NoData}}no data{{else}}{{printf "%.2f" .Pct}}%{{end}}"></span>{{end}}</div>
+<p class="mt-1 font-mono text-[11px] text-mut">probes {{.URL}} every minute{{if .LastError}} &middot; last error: {{.LastError}}{{end}}</p>
+{{else}}<p class="mb-2 text-sm text-mut">Uptime check is off.</p>{{end}}
+<form method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/uptime" class="mt-3 flex flex-wrap items-end gap-3">
+  <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+  <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="enabled" value="1" {{if .Enabled}}checked{{end}}> check every minute</label>
+  <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="external" value="1" {{if .External}}checked{{end}}> probe the public URL</label>
+  <label class="flex flex-col gap-1 text-xs text-mut">path<input class="input w-40" name="path" placeholder="{{if $.App.HealthPath}}{{$.App.HealthPath}}{{else}}/{{end}}" value="{{.Path}}"></label>
+  <button type="submit" class="btn">save</button>
+</form>
+<div class="cli-echo">$ <b>luncur uptime status {{$.App.Name}} --project {{$.Project.Name}}</b> &middot; $ <b>luncur uptime {{if .Enabled}}disable{{else}}enable{{end}} {{$.App.Name}} --project {{$.Project.Name}}</b></div>
+</div>
+{{end}}
+
+{{with .Insight}}
+<div class="card mb-6" id="rightsize">
+<h2>Right-size</h2>
+{{if .RecCPU}}
+<p class="font-mono text-xs">requests {{.CPURequest}}m &middot; {{.MemRequest}}Mi per pod &middot; observed p95 {{.CPUP95Milli}}m &middot; peak {{.MemMaxMB}}Mi ({{.Hours}}h)</p>
+<p class="mt-1 text-sm">{{if eq .Flag "over"}}<span class="chip chip-warn">over-provisioned</span> recommend {{.RecCPU}}m &middot; {{.RecMem}}Mi{{else if eq .Flag "risk"}}<span class="chip chip-bad">at risk</span> memory peak is near the {{.MemLimit}}Mi limit — recommend {{.RecMem}}Mi{{else}}<span class="chip chip-ok">right-sized</span>{{end}}</p>
+{{if .ScaleCmd}}<div class="cli-echo">$ <b>{{.ScaleCmd}}</b></div>{{end}}
+{{else}}<p class="text-sm text-mut">Collecting usage — recommendations appear after 6 hours of metrics ({{.Hours}}h so far).</p>{{end}}
+<p class="mt-2 text-xs"><a class="text-mut hover:text-inkhi" href="/ui/insights?project={{$.Project.Name}}">all apps &rarr;</a></p>
+</div>
+{{end}}
+
+{{if and (not .App.Ejected) (eq .App.Kind "web")}}
+<div class="card" id="app-health-card" data-mutation-section>
+<h2>Health check</h2>
+<form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/health" class="flex flex-wrap items-end gap-2">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <label class="flex flex-col gap-1 text-xs text-mut">path<input class="input w-56" name="health_path" placeholder="/healthz" value="{{.App.HealthPath}}"></label>
+  <button type="submit" class="btn">save</button>
+</form>
+<div class="cli-echo">$ <b>luncur health {{.App.Name}}</b></div>
+</div>
+{{end}}
+{{end}}
+
+{{define "pods-live"}}<div data-live="pods-live" class="card mb-6">
+<h2>Pods</h2>
+<p class="mb-2 font-mono text-[13px] text-ink">wanted {{.PodsView.Wanted}} &middot; running {{.PodsView.Running}} &middot; restarts {{.PodsView.Restarts}}</p>
+{{if .PodsView.Live}}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Status</th><th>Ready</th><th>Restarts</th><th>CPU</th><th>Memory</th><th>Node</th></tr>
+{{range .PodsView.Live}}<tr>
+  <td class="font-mono text-xs">{{.Name}}</td>
+  <td><span class="chip {{if eq .Phase "Running"}}chip-ok{{else if eq .Phase "Pending"}}chip-warn{{else}}chip-bad{{end}}">{{.Phase}}</span>{{if .Reason}} <span class="text-xs text-mut">{{.Reason}}</span>{{end}}</td>
+  <td>{{if .Ready}}yes{{else}}no{{end}}</td>
+  <td>{{.Restarts}}</td>
+  <td>{{if .MetricsOK}}{{.CPUMilli}}m{{else}}&ndash;{{end}}</td>
+  <td>{{if .MetricsOK}}{{.MemoryMiB}}Mi{{else}}&ndash;{{end}}</td>
+  <td class="text-xs text-mut">{{.Node}}</td>
+</tr>{{end}}
+</table></div>
+{{else}}<p class="text-sm text-mut">no pods running.</p>{{end}}
+{{if .PodsView.History}}
+<details class="mt-3">
+  <summary class="cursor-pointer text-xs text-mut">history ({{len .PodsView.History}} exited &mdash; auto-pruned hourly)</summary>
+  <div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl mt-2"><tr><th>Name</th><th>Reason</th><th>Age</th></tr>
+  {{range .PodsView.History}}<tr>
+    <td class="font-mono text-xs">{{.Name}}</td>
+    <td class="text-xs text-mut">{{.Reason}}</td>
+    <td class="text-xs text-mut">{{.Age}}</td>
+  </tr>{{end}}
+  </table></div>
+</details>
+{{end}}
+<div class="cli-echo">$ <b>luncur ps {{.App.Name}} --project {{.Project.Name}}</b></div>
+</div>
+{{end}}
+{{define "log-source-live"}}<div data-live="log-source-live" hidden><span data-status="{{.Status}}" data-deploy="{{.LatestID}}"></span></div>{{end}}

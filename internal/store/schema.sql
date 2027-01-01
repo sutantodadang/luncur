@@ -303,3 +303,173 @@ CREATE TABLE IF NOT EXISTS pipeline_run_steps (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pipeline_run_steps_run ON pipeline_run_steps(run_id);
+
+-- SQLite does not index foreign keys automatically. The columns below are
+-- queried on hot paths and are not the leading column of any PRIMARY KEY or
+-- UNIQUE constraint, so without these each lookup — and each ON DELETE
+-- CASCADE — is a full table scan.
+--
+-- Only genuinely uncovered columns are listed. apps(project_id),
+-- addons(project_id), environments(project_id), pipelines(project_id) and
+-- volumes(app_id) already lead a UNIQUE constraint; env_vars(app_id) and
+-- overrides(app_id) already lead their PRIMARY KEY; api_tokens(hash) is
+-- UNIQUE (the auth path); project_s3(project_id) is the PRIMARY KEY.
+-- ponytail: ssh_keys(user_id) and api_tokens(user_id) are left unindexed —
+-- both hold a handful of rows per user; add them if that stops being true.
+
+-- LatestDeployment ("WHERE app_id = ? ORDER BY rowid DESC LIMIT 1") and the
+-- MAX(seq) subquery on every deploy create both hit this. deployments is the
+-- one table here that grows without bound.
+CREATE INDEX IF NOT EXISTS idx_deployments_app ON deployments(app_id);
+
+-- Read per app page render and walked by the cert sweep.
+CREATE INDEX IF NOT EXISTS idx_domains_app ON domains(app_id);
+
+-- PRIMARY KEY (project_id, user_id) covers project_id only; "list the
+-- projects this user belongs to" filters on user_id.
+CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members(user_id);
+
+-- PRIMARY KEY (addon_id, app_id) covers addon_id only; attachments are read
+-- per app when building an app's env.
+CREATE INDEX IF NOT EXISTS idx_addon_attachments_app ON addon_attachments(app_id);
+
+-- Token usage of the built-in AI assistant, one row per (UTC day, user,
+-- workflow), upserted after every model call. Feeds the ai_daily_token_budget
+-- check and `luncur ai usage`. user_id 0 = system (notification summaries).
+CREATE TABLE IF NOT EXISTS ai_usage (
+  day           TEXT NOT NULL,
+  user_id       INTEGER NOT NULL,
+  workflow      TEXT NOT NULL,
+  input_tokens  INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  requests      INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, user_id, workflow)
+);
+
+-- Per-app reliability/rollout policy. A side table rather than apps columns:
+-- migrateAppsUniqueScope's legacy rebuild copies a fixed apps column list, so
+-- new apps columns would be dropped on old installs. A missing row means
+-- every default below (see store.DefaultAppPolicy).
+CREATE TABLE IF NOT EXISTS app_policies (
+  app_id             INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  auto_rollback      INTEGER NOT NULL DEFAULT 1,
+  rollout_timeout    INTEGER NOT NULL DEFAULT 300,
+  probe              TEXT NOT NULL DEFAULT 'auto',
+  security           TEXT NOT NULL DEFAULT 'baseline',
+  strategy           TEXT NOT NULL DEFAULT 'rolling',
+  canary_steps       TEXT NOT NULL DEFAULT '10,50',
+  canary_interval    INTEGER NOT NULL DEFAULT 120,
+  canary_min_success INTEGER NOT NULL DEFAULT 99,
+  bluegreen_keep     INTEGER NOT NULL DEFAULT 600
+);
+
+-- What the rollout gate learned about a deploy: why it failed (one line,
+-- the 3-line error's "what broke") and when its new pods became ready.
+-- A side table for the same reason as app_policies (deployments has a
+-- legacy rebuild too).
+CREATE TABLE IF NOT EXISTS deployment_outcomes (
+  deploy_id   TEXT PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
+  fail_reason TEXT NOT NULL DEFAULT '',
+  ready_at    TEXT NOT NULL DEFAULT '',
+  ready       INTEGER NOT NULL DEFAULT 0,
+  want        INTEGER NOT NULL DEFAULT 0
+);
+
+-- One row per canary/blue-green deploy: the step machine's state, so the UI
+-- can show progress and a restart resumes from the recorded step.
+CREATE TABLE IF NOT EXISTS rollouts (
+  deploy_id   TEXT PRIMARY KEY REFERENCES deployments(id) ON DELETE CASCADE,
+  app_id      INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  strategy    TEXT NOT NULL,
+  step        INTEGER NOT NULL DEFAULT 0,
+  weight      INTEGER NOT NULL DEFAULT 0,
+  phase       TEXT NOT NULL DEFAULT 'starting',
+  step_started_at TEXT NOT NULL DEFAULT (datetime('now')),
+  probes_ok   INTEGER NOT NULL DEFAULT 0,
+  probes_total INTEGER NOT NULL DEFAULT 0,
+  note        TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_rollouts_app ON rollouts(app_id);
+
+-- Webhook delivery ids already handled (GitHub/Gitea/GitLab/luncur), so a
+-- replayed signed request is a no-op. Pruned after 72h.
+CREATE TABLE IF NOT EXISTS webhook_deliveries (
+  id      TEXT PRIMARY KEY,
+  seen_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Uptime checks: one per web app that has one enabled.
+CREATE TABLE IF NOT EXISTS uptime_checks (
+  app_id     INTEGER PRIMARY KEY REFERENCES apps(id) ON DELETE CASCADE,
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  external   INTEGER NOT NULL DEFAULT 0,
+  path       TEXT NOT NULL DEFAULT '',
+  state      TEXT NOT NULL DEFAULT 'unknown',
+  fail_streak INTEGER NOT NULL DEFAULT 0,
+  ok_streak  INTEGER NOT NULL DEFAULT 0,
+  last_at    TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT ''
+);
+
+-- Raw probe results, kept 48h.
+CREATE TABLE IF NOT EXISTS uptime_samples (
+  app_id     INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  at         TEXT NOT NULL,
+  ok         INTEGER NOT NULL,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  code       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_uptime_samples_app_at ON uptime_samples(app_id, at);
+
+-- Daily roll-ups of uptime_samples, kept 400 days (status page bars).
+CREATE TABLE IF NOT EXISTS uptime_daily (
+  app_id   INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  day      TEXT NOT NULL,
+  ok_count INTEGER NOT NULL DEFAULT 0,
+  total    INTEGER NOT NULL DEFAULT 0,
+  p95_ms   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, day)
+);
+
+-- Incidents: opened automatically by the uptime prober (app_id set) or by a
+-- member for planned maintenance (app_id may be 0).
+CREATE TABLE IF NOT EXISTS incidents (
+  id          INTEGER PRIMARY KEY,
+  project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  app_id      INTEGER NOT NULL DEFAULT 0,
+  title       TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')),
+  auto        INTEGER NOT NULL DEFAULT 0,
+  opened_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  resolved_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_project ON incidents(project_id, status);
+
+CREATE TABLE IF NOT EXISTS incident_updates (
+  id          INTEGER PRIMARY KEY,
+  incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+  body        TEXT NOT NULL,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Public status pages, at most one per project.
+CREATE TABLE IF NOT EXISTS status_pages (
+  project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  slug       TEXT NOT NULL UNIQUE,
+  title      TEXT NOT NULL DEFAULT '',
+  apps       TEXT NOT NULL DEFAULT '',
+  enabled    INTEGER NOT NULL DEFAULT 1
+);
+
+-- Hourly per-app resource usage aggregates from metrics-server samples,
+-- kept 30 days. Feeds right-sizing and cost insights.
+CREATE TABLE IF NOT EXISTS app_usage_hourly (
+  app_id        INTEGER NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
+  hour          TEXT NOT NULL,
+  cpu_p95_milli INTEGER NOT NULL DEFAULT 0,
+  cpu_max_milli INTEGER NOT NULL DEFAULT 0,
+  mem_max_mb    INTEGER NOT NULL DEFAULT 0,
+  samples       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (app_id, hour)
+);

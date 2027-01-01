@@ -7,28 +7,39 @@
 <title>luncur</title>
 <script>document.documentElement.dataset.theme = localStorage.getItem("luncur-theme") || "dark";</script>
 <link rel="stylesheet" href="/ui/static/app.css?v={{v}}">
+<link rel="stylesheet" href="/ui/static/responsive.css?v={{v}}">
 <script src="/ui/static/htmx.min.js?v={{v}}" defer></script>
+<script src="/ui/static/dashboard.js?v={{v}}" defer></script>
 </head>
 <body hx-boost="true" class="bg-bg text-ink min-h-screen antialiased font-sans">
 <div id="hx-bar"></div>
-<div class="flex min-h-screen">
+<div class="flex min-h-screen flex-col md:flex-row">
 {{end}}
 
 {{define "nav"}}
-<aside class="flex w-56 flex-col gap-1 border-r border-line bg-side p-4">
-  <a href="/ui/" class="mb-4 text-lg font-semibold text-inkhi">luncur<span class="text-signal">_</span></a>
-  <a href="/ui/" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Projects</a>
-  <a href="/ui/tokens" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Tokens</a>
-  <a href="/ui/sshkeys" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">SSH keys</a>
+<aside id="workspace-nav" class="flex w-full flex-col gap-1 border-b border-line bg-side p-4 md:w-56 md:border-b-0 md:border-r">
+  <div class="mb-4 flex items-baseline justify-between gap-2">
+    <a href="/ui/" class="text-lg font-semibold text-inkhi">luncur<span class="text-signal">_</span></a>
+    <span class="font-mono text-[11px] text-mut" title="luncur version">{{version}}</span>
+    <button type="button" class="btn-ghost mobile-nav-toggle" aria-expanded="false" aria-controls="workspace-menu">Menu</button>
+  </div>
+  <div id="workspace-menu" class="workspace-menu">
+  <p class="seclabel mb-1 px-3">Workspace</p>
+  {{template "workspace-tree" .}}
   {{if .IsAdmin}}
-  <p class="seclabel mt-3 mb-1 px-3">Admin</p>
+  <p class="seclabel mt-2 mb-1 px-3">Server</p>
+  <a href="/ui/nodes" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Nodes</a>
+  <a href="/ui/backups" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Backups</a>
   <a href="/ui/audit" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Audit</a>
   <a href="/ui/users" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Users</a>
-  <a href="/ui/backups" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Backups</a>
   <a href="/ui/settings" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Settings</a>
-  <a href="/ui/nodes" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Nodes</a>
   <a href="/ui/doctor" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Doctor</a>
   {{end}}
+  <p class="seclabel mt-2 mb-1 px-3">You</p>
+  <a href="/ui/assistant" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Assistant</a>
+  <a href="/ui/insights" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Insights</a>
+  <a href="/ui/tokens" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">Tokens</a>
+  <a href="/ui/sshkeys" class="block rounded px-3 py-1.5 text-sm text-mut hover:text-inkhi">SSH keys</a>
   <div class="mt-auto flex flex-col gap-2">
     <a href="/ui/account" class="truncate text-xs text-mut hover:text-inkhi">{{.User.Email}}</a>
     <button type="button" id="theme-toggle" class="btn-ghost w-full font-mono text-[11px]"></button>
@@ -36,6 +47,7 @@
       <input type="hidden" name="_csrf" value="{{.CSRF}}">
       <button type="submit" class="btn-ghost w-full">log out</button>
     </form>
+  </div>
   </div>
 </aside>
 <script>
@@ -54,8 +66,8 @@
   });
 })();
 </script>
-<main class="min-w-0 flex-1 p-8">
-<div class="mx-auto w-full max-w-6xl 2xl:max-w-[1600px]">
+<main class="dashboard-main min-w-0 flex-1 p-4 md:p-8">
+<div id="page-content" data-page-path="{{.PagePath}}" class="mx-auto w-full max-w-6xl 2xl:max-w-[1600px]">
 <div id="hx-err" hidden class="card mb-4 border-fail text-[13px]"></div>
 {{end}}
 
@@ -63,35 +75,90 @@
 </div>
 </main>
 </div>
+{{if .User}}
+<div class="fixed inset-x-0 bottom-0 left-0 z-40 border-t border-line bg-termbg md:left-56">
+{{if eq .User.Role "admin"}}<a href="/ui/audit" class="block truncate px-4 py-1.5 font-mono text-[12px] no-underline hover:bg-[rgba(255,255,255,.04)]">{{else}}<div class="block truncate px-4 py-1.5 font-mono text-[12px]">{{end}}
+  <span id="ticker-msg" data-ts="0" hx-get="/ui/ticker" hx-trigger="load, every 15s" hx-swap="outerHTML"><span class="text-termts">&nbsp;</span> <span class="text-termtext">waiting for activity&hellip;</span></span>
+{{if eq .User.Role "admin"}}</a>{{else}}</div>{{end}}
+</div>
+{{end}}
 <script>
 // hx-boost swaps body innerHTML, so this script re-runs on every boosted
 // navigation while the body node (and its listeners) survives. Element
-// lookups happen at event time (swapped-in nodes replace old ones), the
-// toast stack re-attaches itself if its node was swapped away, and listener
-// registration runs exactly once per real page load via window.__luncurUX.
+// lookups happen at event time (swapped-in nodes replace old ones), and
+// listener registration runs exactly once per real page load via
+// window.__luncurUX.
 
-// Toast stack: window.toast(msg, kind) creates a bottom-right toast that
-// auto-dismisses after 4s. kind is "ok" or "err" — never orange (accent
-// discipline, see DESIGN.md Motion).
+// Event ticker (DESIGN.md "Event ticker", replaces the old toast stack):
+// window.toast(msg, kind) writes straight into the ticker's #ticker-msg
+// span instead of spawning a bottom-right toast. kind is "ok" or "err" —
+// never orange (accent discipline). Text swaps in place, no animation (the
+// .htmx-added/.htmx-settling fade already excludes hx-trigger*="every"
+// elements, which #ticker-msg is). data-ts is a client epoch-ms stamp so
+// the 15s poll's own htmx:beforeSwap guard below never clobbers a
+// just-written local event with a stale server fragment.
 window.toast = function(msg, kind){
-  var wrap = document.querySelector(".toast-wrap");
-  if(!wrap || !wrap.isConnected){
-    wrap = document.createElement("div");
-    wrap.className = "toast-wrap";
-    document.body.appendChild(wrap);
-  }
-  var el = document.createElement("div");
-  el.className = "toast " + (kind === "err" ? "toast-err" : "toast-ok");
-  el.textContent = msg;
-  wrap.appendChild(el);
-  setTimeout(function(){
-    el.classList.add("fade-out");
-    setTimeout(function(){ el.remove(); }, 150);
-  }, 4000);
+  var el = document.getElementById("ticker-msg");
+  if(!el) return;
+  el.dataset.ts = String(Date.now());
+  var now = new Date();
+  var pad = function(n){ return (n < 10 ? "0" : "") + n; };
+  var ts = document.createElement("span");
+  ts.className = "text-termts";
+  ts.textContent = pad(now.getHours()) + ":" + pad(now.getMinutes()) + ":" + pad(now.getSeconds());
+  var text = document.createElement("span");
+  text.className = kind === "err" ? "text-fail" : "text-termtext";
+  text.textContent = msg;
+  el.textContent = "";
+  el.appendChild(ts);
+  el.appendChild(document.createTextNode(" "));
+  el.appendChild(text);
 };
 
 if(!window.__luncurUX){
   window.__luncurUX = true;
+  // Ticker clobber guard: the 15s poll targets the same #ticker-msg span a
+  // local window.toast() write may have just updated. Compare data-ts
+  // (both client and server timestamps are epoch-ms, see handleUITicker) and
+  // cancel the swap if the incoming fragment is not newer — the simplest
+  // correct fix without SSE/websockets or a second display element.
+  document.body.addEventListener("htmx:beforeSwap", function(e){
+    if(!e.detail.target || e.detail.target.id !== "ticker-msg") return;
+    var m = /data-ts="(\d+)"/.exec(e.detail.serverResponse || "");
+    var incoming = m ? parseInt(m[1], 10) : 0;
+    var current = parseInt(e.detail.target.dataset.ts || "0", 10);
+    if(incoming <= current){ e.detail.shouldSwap = false; }
+  });
+  // Ticker timezone: server fragments render the audit row's UTC clock,
+  // but window.toast() writes local time — the same event's stamp would
+  // jump hours when the next poll replaced a local write. Reformat the
+  // swapped-in stamp from data-ts (epoch ms) to local time.
+  document.body.addEventListener("htmx:afterSwap", function(){
+    var el = document.getElementById("ticker-msg");
+    if(!el) return;
+    var ms = parseInt(el.dataset.ts || "0", 10);
+    if(!ms) return;
+    var span = el.querySelector(".text-termts");
+    if(!span || span.dataset.local) return;
+    var d = new Date(ms);
+    var pad = function(n){ return (n < 10 ? "0" : "") + n; };
+    span.textContent = pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds());
+    span.dataset.local = "1";
+  });
+  // Tab underline: a tab-switch hx-get swaps only #tab-content — the tab
+  // bar lives in app_shell, which is NOT re-rendered — so the .active
+  // class would stay on the old tab. Move it optimistically when the
+  // request starts: instant feedback, and the content lands right after.
+  document.body.addEventListener("htmx:beforeRequest", function(e){
+    var elt = e.detail.elt;
+    if(elt && elt.classList && elt.classList.contains("tab-link")){
+      var nav = elt.closest("nav");
+      if(nav){
+        nav.querySelectorAll(".tab-link.active").forEach(function(t){ t.classList.remove("active"); });
+        elt.classList.add("active");
+      }
+    }
+  });
   document.body.addEventListener("htmx:responseError", function(e){
     var el = document.getElementById("hx-err");
     if(el){
@@ -106,49 +173,35 @@ if(!window.__luncurUX){
     window.toast("network error", "err");
   });
 
-  // Global request bar: an indeterminate sweep shown only for hx-boosted
-  // navigations (never background polls — those set hx-trigger="every ..."
-  // and are never boosted), so the 15s chart/table refreshes stay silent.
+  // Global request bar: an indeterminate sweep shown for navigations —
+  // hx-boosted page loads AND tab switches (hx-push-url on .tab-link makes
+  // them navigations too). Never background polls: those set
+  // hx-trigger="every ..." and are neither boosted nor tab-links, so the
+  // 15s chart/table refreshes stay silent.
+  var isNavReq = function(e){
+    return e.detail.boosted ||
+      (e.detail.elt && e.detail.elt.classList && e.detail.elt.classList.contains("tab-link"));
+  };
   var setBar = function(on){
     var bar = document.getElementById("hx-bar");
     if(bar) bar.classList.toggle("on", on);
   };
   document.body.addEventListener("htmx:beforeRequest", function(e){
-    if(e.detail.boosted) setBar(true);
+    if(isNavReq(e)) setBar(true);
   });
   ["htmx:afterRequest", "htmx:responseError", "htmx:sendError"].forEach(function(ev){
     document.body.addEventListener(ev, function(e){
-      if(e.detail.boosted) setBar(false);
+      if(isNavReq(e)) setBar(false);
     });
   });
 
-  // Preserve scroll on in-place actions: an action button (env set/unset,
-  // redeploy, scale, save health, ...) POSTs and the server redirects back to
-  // the SAME page. hx-boost then swaps the body and htmx scrolls to top —
-  // jarring when you clicked a control halfway down. Snapshot the scroll
-  // position before a boosted request and, if we land on the same URL,
-  // restore it. A real navigation to a different page keeps the top scroll.
-  // Snapshot on the boosted request (boosted is reliable on beforeRequest),
-  // then restore after settle IF we land on the same URL. Don't re-check
-  // boosted on afterSettle — htmx doesn't set it there, and the snapshot's
-  // existence already means this was a boosted action. rAF runs after htmx's
-  // own post-swap scroll-to-top, so our restore wins.
-  var scrollSnap = null;
-  document.body.addEventListener("htmx:beforeRequest", function(e){
-    if(e.detail.boosted){ scrollSnap = { path: location.pathname + location.search, y: window.scrollY }; }
-  });
-  document.body.addEventListener("htmx:afterSettle", function(){
-    var s = scrollSnap; scrollSnap = null;
-    if(s && (location.pathname + location.search) === s.path){
-      requestAnimationFrame(function(){ window.scrollTo(0, s.y); });
-    }
-  });
+
 }
 
 // Flash cookie ("luncur_flash", "<kind>|<msg>"): the server queues one toast
 // for the next page render; read + cleared on every run so boosted
 // redirects show it too.
-(function(){
+window.luncurConsumeFlash = function(){
   var m = document.cookie.match(/(?:^|; )luncur_flash=([^;]*)/);
   if(m){
     document.cookie = "luncur_flash=; Max-Age=0; path=/";
@@ -156,8 +209,34 @@ if(!window.__luncurUX){
     var kind = parts.shift();
     window.toast(parts.join("|"), kind);
   }
-})();
+};
+window.luncurConsumeFlash();
 </script>
 </body>
 </html>
+{{end}}
+
+{{/* ticker-msg is the event ticker's self-perpetuating poll fragment
+     (DESIGN.md "Event ticker"): handleUITicker renders this same template
+     on every GET /ui/ticker response, and hx-swap="outerHTML" replaces the
+     whole span — carrying its own hx-get/hx-trigger/id forward — so polling
+     never stops (same idiom as "statuschip" in app.html). Kind "err" colors
+     Text fail-red; anything else stays terminal phosphor. */}}
+{{define "ticker-msg"}}<span id="ticker-msg" data-ts="{{.TSMillis}}" hx-get="/ui/ticker" hx-trigger="load, every 15s" hx-swap="outerHTML"><span class="text-termts">{{.TS}}</span> <span class="{{if eq .Kind "err"}}text-fail{{else}}text-termtext{{end}}">{{.Text}}</span></span>{{end}}
+
+{{define "workspace-tree"}}
+  <div data-live="workspace-tree" class="tree mb-2 flex flex-col gap-0.5 overflow-y-auto">
+    {{range .Tree}}
+    <details class="tree-project"{{if .Open}} open{{end}}>
+      <summary class="tree-row"><a href="{{.URL}}" class="tree-link">{{.Name}}/</a></summary>
+      {{range .Envs}}
+      <div class="tree-row tree-indent-1"><a href="{{.URL}}" class="tree-link">{{.Name}}{{if .Preview}} <span class="tree-badge">preview</span>{{end}}/</a></div>
+      {{range .Apps}}
+      <a href="{{.URL}}" class="tree-row tree-indent-2 tree-app{{if .Active}} active{{end}}"><span class="tree-dot {{.DotClass}}"></span>{{.Name}}</a>
+      {{end}}
+      {{if .MoreCount}}<a href="{{.MoreURL}}" class="tree-row tree-indent-2 tree-more">+{{.MoreCount}} more</a>{{end}}
+      {{end}}
+    </details>
+    {{end}}
+  </div>
 {{end}}

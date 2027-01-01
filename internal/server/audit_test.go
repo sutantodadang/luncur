@@ -1,19 +1,34 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	auditrepositories "github.com/sutantodadang/luncur/internal/audit/repositories"
+	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
+func testAuditList(st *store.Store, limit, offset int, user, contains string) ([]auditrepositories.Entry, error) {
+	return auditrepositories.NewSQLiteAuditRepository(st.DB()).List(context.Background(), auditrepositories.Query{
+		Limit: limit, Offset: offset, User: user, Contains: contains,
+	})
+}
+
+func testAuditAppend(st *store.Store, email, action, target string) error {
+	return auditrepositories.NewSQLiteAuditRepository(st.DB()).Append(context.Background(), email, action, target)
+}
+
 func auditCount(t *testing.T, st *store.Store) int {
 	t.Helper()
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +38,7 @@ func auditCount(t *testing.T, st *store.Store) int {
 // TestAuditRecordsSuccessfulMutation checks the base case: an authed POST
 // mutation gets one row whose action/target come from the matched route.
 func TestAuditRecordsSuccessfulMutation(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "audit-admin@b.co", "admin")
 
@@ -32,7 +48,7 @@ func TestAuditRecordsSuccessfulMutation(t *testing.T) {
 	if resp.StatusCode != 201 {
 		t.Fatalf("create project: want 201, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +62,7 @@ func TestAuditRecordsSuccessfulMutation(t *testing.T) {
 }
 
 func TestAuditSkipsGET(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "audit-get@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"p1"}`).Body.Close()
@@ -62,6 +79,7 @@ func TestAuditSkipsGET(t *testing.T) {
 }
 
 func TestAuditSkipsUnauthenticatedMutation(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	before := auditCount(t, st)
 	resp := doAuthed(t, "POST", srv.URL+"/v1/projects", "", `{"name":"noauth"}`)
@@ -75,6 +93,7 @@ func TestAuditSkipsUnauthenticatedMutation(t *testing.T) {
 }
 
 func TestAuditSkipsFailedMutation(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	member := seedUserToken(t, st, "audit-member@b.co", "member")
 
@@ -93,6 +112,7 @@ func TestAuditSkipsFailedMutation(t *testing.T) {
 // TestAuditRecordsUIFormPost mirrors ui_test.go's session-cookie + CSRF
 // submission flow for a uiPage-wrapped POST.
 func TestAuditRecordsUIFormPost(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	seedUserToken(t, st, "audit-ui@b.co", "admin")
 	u, err := st.GetUserByEmail("audit-ui@b.co")
@@ -110,7 +130,7 @@ func TestAuditRecordsUIFormPost(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("ui invite create: want 303, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +146,7 @@ func TestAuditRecordsUIFormPost(t *testing.T) {
 // TestUIAuditPaginationAndFilter covers the audit page's pagination (one
 // extra row fetched to decide "has next") and its user/contains filters.
 func TestUIAuditPaginationAndFilter(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	seedUserToken(t, st, "audit-pg@b.co", "admin")
 	u, err := st.GetUserByEmail("audit-pg@b.co")
@@ -134,11 +155,11 @@ func TestUIAuditPaginationAndFilter(t *testing.T) {
 	}
 	// 54 scale rows + 1 login row = 55 total (auditPageSize is 50).
 	for i := 0; i < 54; i++ {
-		if err := st.AppendAudit("audit-pg@b.co", "POST /v1/scale", "/v1/scale"); err != nil {
+		if err := testAuditAppend(st, "audit-pg@b.co", "POST /v1/scale", "/v1/scale"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.AppendAudit("audit-pg@b.co", "POST /v1/login", "/v1/login"); err != nil {
+	if err := testAuditAppend(st, "audit-pg@b.co", "POST /v1/login", "/v1/login"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,6 +212,7 @@ func TestUIAuditPaginationAndFilter(t *testing.T) {
 // TestAuditRecordsLogin checks the two API-login cases: success gets a row
 // with the fixed action name, failure gets none.
 func TestAuditRecordsLogin(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	if _, err := st.CreateUser("audit-login@b.co", "pw123456", "member"); err != nil {
 		t.Fatal(err)
@@ -202,7 +224,7 @@ func TestAuditRecordsLogin(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("login: want 200, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,6 +249,7 @@ func TestAuditRecordsLogin(t *testing.T) {
 // TestAuditRecordsWebhookTrigger reuses webhook_test.go's HMAC fixtures to
 // check a valid webhook push records a row under the "webhook" user.
 func TestAuditRecordsWebhookTrigger(t *testing.T) {
+	t.Parallel()
 	srv, st := webhookTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -241,7 +264,7 @@ func TestAuditRecordsWebhookTrigger(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("webhook trigger: want 202, got %d", resp.StatusCode)
 	}
-	list, err := st.ListAudit(0, 0, "", "")
+	list, err := testAuditList(st, 0, 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,6 +280,7 @@ func TestAuditRecordsWebhookTrigger(t *testing.T) {
 // secret: DELETE /v1/invites/{token}. The stored target must be the route
 // pattern, never the raw token, anywhere in the audit_log table.
 func TestAuditRedactsInviteToken(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "audit-invite@b.co", "admin")
 
@@ -307,6 +331,7 @@ func TestAuditRedactsInviteToken(t *testing.T) {
 // TestAuditRetentionZeroKeepsForever checks that audit_retention_days=0
 // disables the opportunistic prune the middleware runs after every append.
 func TestAuditRetentionZeroKeepsForever(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "audit-retain@b.co", "admin")
 
@@ -322,7 +347,7 @@ func TestAuditRetentionZeroKeepsForever(t *testing.T) {
 	// Any mutating request triggers the opportunistic prune pass.
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"retainproj"}`).Body.Close()
 
-	list, err := st.ListAudit(0, 0, "ancient@b.co", "")
+	list, err := testAuditList(st, 0, 0, "ancient@b.co", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +358,7 @@ func TestAuditRetentionZeroKeepsForever(t *testing.T) {
 
 // TestAuditAPIAdminOnly checks GET /v1/audit's admin gate and the 200-row cap.
 func TestAuditAPIAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "audit-api-admin@b.co", "admin")
 	member := seedUserToken(t, st, "audit-api-member@b.co", "member")
@@ -344,7 +370,7 @@ func TestAuditAPIAdminOnly(t *testing.T) {
 	}
 
 	for i := 0; i < 205; i++ {
-		if err := st.AppendAudit("seed@b.co", "act", "t"); err != nil {
+		if err := testAuditAppend(st, "seed@b.co", "act", "t"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -369,6 +395,7 @@ func TestAuditAPIAdminOnly(t *testing.T) {
 }
 
 func TestAuditAPIEntriesNeverNull(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "audit-empty@b.co", "admin")
 	resp := doAuthed(t, "GET", srv.URL+"/v1/audit", admin, "")
@@ -385,6 +412,7 @@ func TestAuditAPIEntriesNeverNull(t *testing.T) {
 // TestUIAuditPageAdminOnly checks /ui/audit renders rows for an admin and
 // 404s a member, matching /ui/users's non-admin policy.
 func TestUIAuditPageAdminOnly(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	seedUserToken(t, st, "audit-uipage-admin@b.co", "admin")
 	seedUserToken(t, st, "audit-uipage-member@b.co", "member")
@@ -396,7 +424,7 @@ func TestUIAuditPageAdminOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit("someone@b.co", "POST /v1/projects", "/v1/projects"); err != nil {
+	if err := testAuditAppend(st, "someone@b.co", "POST /v1/projects", "/v1/projects"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -435,5 +463,87 @@ func TestUIAuditPageAdminOnly(t *testing.T) {
 	defer memberResp.Body.Close()
 	if memberResp.StatusCode != http.StatusNotFound {
 		t.Fatalf("member: want 404 (same policy as /ui/users), got %d", memberResp.StatusCode)
+	}
+}
+
+type recordingAuditRepository struct {
+	appended  []string
+	entries   []auditrepositories.Entry
+	appendErr error
+}
+
+func (r *recordingAuditRepository) Append(_ context.Context, email, action, target string) error {
+	if r.appendErr != nil {
+		return r.appendErr
+	}
+	r.appended = append(r.appended, email+"|"+action+"|"+target)
+	return nil
+}
+
+func (r *recordingAuditRepository) List(_ context.Context, _ auditrepositories.Query) ([]auditrepositories.Entry, error) {
+	return r.entries, nil
+}
+
+func (r *recordingAuditRepository) Prune(_ context.Context, _ time.Time) (int64, error) {
+	return 0, nil
+}
+
+// TestAuditInjectedRepository verifies the configurable audit repository seam
+// and that an unavailable external backend does not fail the mutation.
+func TestAuditInjectedRepository(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	repo := &recordingAuditRepository{appendErr: errors.New("external audit unavailable")}
+	srv := newHTTPTest(t, Deps{Store: st, AuditRepository: repo})
+	admin := seedUserToken(t, st, "audit-injected@b.co", "admin")
+	resp := doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"injected"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mutation failed despite audit backend error: %d", resp.StatusCode)
+	}
+	if len(repo.appended) != 0 {
+		t.Fatalf("append recorded despite error: %+v", repo.appended)
+	}
+	repo.appendErr = nil
+	resp = doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"injected2"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || len(repo.appended) != 1 {
+		t.Fatalf("injected repository not used: status=%d appended=%+v", resp.StatusCode, repo.appended)
+	}
+}
+
+type channelAuditExporter struct {
+	records chan auditservices.Record
+	err     error
+}
+
+func (e *channelAuditExporter) Export(_ context.Context, record auditservices.Record) error {
+	if e.err != nil {
+		return e.err
+	}
+	e.records <- record
+	return nil
+}
+
+// TestAuditExternalExporterWired verifies an optional exporter receives a
+// copy after the local audit record is accepted.
+func TestAuditExternalExporterWired(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	exporter := &channelAuditExporter{records: make(chan auditservices.Record, 1)}
+	srv := newHTTPTest(t, Deps{Store: st, AuditExporter: exporter})
+	admin := seedUserToken(t, st, "audit-export@b.co", "admin")
+	resp := doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"exported"}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("mutation status=%d", resp.StatusCode)
+	}
+	select {
+	case record := <-exporter.records:
+		if record.Email != "audit-export@b.co" || record.Action != "POST /v1/projects" || record.Target != "/v1/projects" {
+			t.Fatalf("exported record = %+v", record)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("audit record was not exported")
 	}
 }

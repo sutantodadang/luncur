@@ -32,9 +32,10 @@ func getUIPage(t *testing.T, client *http.Client, base, path string, ck *http.Co
 }
 
 // TestUIChipFragment exercises the polling fragment: no session redirects,
-// a building deploy carries the hx-trigger poll, and a live (terminal)
-// deploy does not.
+// it reports the latest deployment state. The page-level live snapshot
+// now owns polling, so neither state starts a separate HTMX timer.
 func TestUIChipFragment(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -63,8 +64,8 @@ func TestUIChipFragment(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("building chip: want 200, got %d", status)
 	}
-	if !strings.Contains(body, "hx-trigger") {
-		t.Fatalf("building chip should carry hx-trigger, got: %s", body)
+	if !strings.Contains(body, "status-building") || strings.Contains(body, "hx-trigger") {
+		t.Fatalf("building chip should report building without its own poll: %s", body)
 	}
 
 	if _, err := st.CreateDeployment(id, "live", "img:v2", 0); err != nil {
@@ -74,8 +75,8 @@ func TestUIChipFragment(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("live chip: want 200, got %d", status)
 	}
-	if strings.Contains(body, "hx-trigger") {
-		t.Fatalf("live chip should not carry hx-trigger, got: %s", body)
+	if !strings.Contains(body, "status-live") || strings.Contains(body, "hx-trigger") {
+		t.Fatalf("live chip should report live without its own poll: %s", body)
 	}
 }
 
@@ -83,6 +84,7 @@ func TestUIChipFragment(t *testing.T) {
 // recent deployments and offers a rollback form per older row, matching
 // handleUIRollback's deploy_id contract.
 func TestUIDeployHistoryAndRollback(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -105,7 +107,7 @@ func TestUIDeployHistoryAndRollback(t *testing.T) {
 	ck := uiSessionCookie(t, st, u.ID)
 	client := noRedirectClient()
 
-	status, body := getUIPage(t, client, srv.URL, "/ui/projects/proj/apps/web", ck)
+	status, body := getUIPage(t, client, srv.URL, "/ui/projects/proj/apps/web?tab=ship", ck)
 	if status != http.StatusOK {
 		t.Fatalf("app page: want 200, got %d", status)
 	}
@@ -129,6 +131,7 @@ func TestUIDeployHistoryAndRollback(t *testing.T) {
 // TestUIAppsListStatusChip checks the project apps list shows a status chip
 // for an app with a deploy, and a "no deploys" chip for a fresh app.
 func TestUIAppsListStatusChip(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -162,6 +165,7 @@ func TestUIAppsListStatusChip(t *testing.T) {
 // TestUICreateAppFormFields checks the create-app form carries the kind and
 // schedule fields the handler parses.
 func TestUICreateAppFormFields(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -187,6 +191,7 @@ func TestUICreateAppFormFields(t *testing.T) {
 // TestUIEjectBanner checks the ejected-app banner text appears only for an
 // ejected app.
 func TestUIEjectBanner(t *testing.T) {
+	t.Parallel()
 	srv, st, _, _ := ejectTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -208,7 +213,7 @@ func TestUIEjectBanner(t *testing.T) {
 
 	const bannerText = "no longer manages its manifests"
 
-	status, body := getUIPage(t, client, srv.URL, "/ui/projects/proj/apps/web", ck)
+	status, body := getUIPage(t, client, srv.URL, "/ui/projects/proj/apps/web?tab=ship", ck)
 	if status != http.StatusOK {
 		t.Fatalf("ejected app page: want 200, got %d", status)
 	}
@@ -216,7 +221,7 @@ func TestUIEjectBanner(t *testing.T) {
 		t.Fatalf("ejected app page should show the eject banner, got: %s", body)
 	}
 
-	status, body = getUIPage(t, client, srv.URL, "/ui/projects/proj/apps/web2", ck)
+	status, body = getUIPage(t, client, srv.URL, "/ui/projects/proj/apps/web2?tab=ship", ck)
 	if status != http.StatusOK {
 		t.Fatalf("non-ejected app page: want 200, got %d", status)
 	}
@@ -226,11 +231,11 @@ func TestUIEjectBanner(t *testing.T) {
 }
 
 // TestUIAppPageBuildLogFollow guards the app page's log script against the
-// nanoid regression: with a building deploy, the inline script must embed
-// the deploy id as a quoted string and gate the follow URL on a string
-// check — the old `latest > 0` never matched a nanoid id (string > 0 is
+// nanoid regression: with a building deploy, the live source region must
+// carry the deploy id as a string and gate the follow URL on a string check — the old `latest > 0` never matched a nanoid id (string > 0 is
 // always false in JS), so the log pane stayed blind during builds.
 func TestUIAppPageBuildLogFollow(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"proj"}`).Body.Close()
@@ -248,12 +253,12 @@ func TestUIAppPageBuildLogFollow(t *testing.T) {
 	}
 	ck := uiSessionCookie(t, st, u.ID)
 
-	status, body := getUIPage(t, noRedirectClient(), srv.URL, "/ui/projects/proj/apps/web", ck)
+	status, body := getUIPage(t, noRedirectClient(), srv.URL, "/ui/projects/proj/apps/web?tab=observe", ck)
 	if status != http.StatusOK {
 		t.Fatalf("app page: want 200, got %d", status)
 	}
-	if !strings.Contains(body, `latest = "`+dep.ID+`"`) {
-		t.Fatalf("app page script should embed quoted deploy id %q", dep.ID)
+	if !strings.Contains(body, `data-status="building" data-deploy="`+dep.ID+`"`) {
+		t.Fatalf("app page should carry the quoted deploy id %q in its live source", dep.ID)
 	}
 	if !strings.Contains(body, `latest !== ""`) {
 		t.Fatal("app page script should gate log follow on a string check, not `latest > 0`")

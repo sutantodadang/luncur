@@ -1,0 +1,53 @@
+/* Responsive additions to the embedded dashboard. Keep the design tokens and
+   desktop density of app.css; contain intrinsically wide content locally. */
+#workspace-nav { flex-shrink: 0; min-width: 0; }
+.workspace-menu { display: flex; flex-direction: column; gap: .25rem; flex: 1; min-width: 0; }
+.mobile-nav-toggle { display: none; }
+.dashboard-main { min-width: 0; max-width: 100%; padding-bottom: calc(3rem + env(safe-area-inset-bottom, 0px)); overflow-wrap: anywhere; }
+.dashboard-main .card, .dashboard-main .err3, .dashboard-main .grid > * { min-width: 0; }
+.dashboard-main input, .dashboard-main select, .dashboard-main textarea,
+.dashboard-main button, .dashboard-main label { max-width: 100%; }
+.dashboard-main .input { min-width: 0; }
+.dashboard-main pre { max-width: 100%; overflow-x: auto; overflow-wrap: normal; }
+.table-scroll { width: 100%; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.table-scroll:focus-visible { outline: 2px solid var(--c-signal); outline-offset: 2px; }
+.tree-row { overflow-wrap: anywhere; }
+.app-state, .app-actions { min-width: 0; max-width: 100%; }
+
+@media (max-width: 1023px) {
+  .dashboard-main .grid.sm\:grid-cols-2 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 767px) {
+  #workspace-nav { padding: .75rem 1rem; }
+  #workspace-nav > div:first-child { margin-bottom: 0; align-items: center; flex-wrap: wrap; }
+  .mobile-nav-toggle { display: inline-flex; min-height: 44px; }
+  #workspace-nav:not(.nav-ready) .mobile-nav-toggle { display: none; }
+  #workspace-nav.nav-ready:not(.nav-open) .workspace-menu { display: none; }
+  .workspace-menu { padding-top: .75rem; }
+  .workspace-menu > a, .workspace-menu button, .tree-row { min-height: 44px; display: flex; align-items: center; }
+  .dashboard-main { padding: 1rem 1rem calc(4rem + env(safe-area-inset-bottom, 0px)); }
+  .dashboard-main .card, .dashboard-main .err3 { padding: 1rem; }
+  .dashboard-main .flex { flex-wrap: wrap; }
+  .dashboard-main .flex > *, .dashboard-main .grid > * { min-width: 0; max-width: 100%; }
+  .dashboard-main .flex > .input { flex-basis: auto; }
+  .dashboard-main .input:not([type="checkbox"]):not([type="radio"]) { font-size: 16px; min-height: 44px; }
+  .dashboard-main .btn, .dashboard-main .btn-ghost, .dashboard-main .btn-danger, .tab-link { min-height: 44px; white-space: normal; }
+  .dashboard-main .tab-link { padding-inline: .65rem; }
+  .dashboard-main .app-actions { margin-left: 0; width: 100%; }
+  .dashboard-main .table-scroll .tbl { width: max-content; min-width: 100%; max-width: none; }
+  .dashboard-main .table-scroll .tbl th, .dashboard-main .table-scroll .tbl td { min-width: 3rem; max-width: 17rem; }
+  .dashboard-main .table-scroll .tbl td .input { width: 12rem; max-width: 100%; }
+  .dashboard-main .table-scroll .tbl td .btn, .dashboard-main .table-scroll .tbl td .btn-ghost,
+  .dashboard-main .table-scroll .tbl td .btn-danger { min-width: max-content; }
+  .dashboard-main .table-scroll .tbl td[colspan] { max-width: none; }
+  .dashboard-main .table-scroll .tbl td.flex { display: table-cell; }
+  .dashboard-main .table-scroll .tbl td.flex > * { margin: .125rem; }
+  .dashboard-main .table-scroll .tbl td code { white-space: normal; overflow-wrap: anywhere; }
+  .dashboard-main .table-scroll .tbl td form { min-width: 0; max-width: 100%; }
+  .dashboard-main .app-address details > div { max-width: calc(100vw - 2rem); }
+  .dashboard-main .app-address details a { white-space: normal; }
+  .dashboard-main .grid.grid-cols-2 { grid-template-columns: minmax(0,1fr); }
+  .dashboard-main .grid.grid-cols-2 > * { grid-column: auto; }
+  main:not(.dashboard-main) { min-width: 0; padding-inline: 1rem; }
+  main:not(.dashboard-main) .card { max-width: 100%; }
+}

@@ -11,6 +11,27 @@
 {{if .Banner}}<p class="err mb-4">{{.Banner}}</p>{{end}}
 {{if .PErrNote}}<p class="err mb-4">{{.PErrNote}}</p>{{end}}
 
+<div class="card mb-6" id="templates">
+<h2>From template</h2>
+<div class="grid gap-3 sm:grid-cols-2">
+{{range .Templates}}
+<form method="post" action="/ui/projects/{{$.Project.Name}}/{{if not $.Env.Default}}envs/{{$.Env.Name}}/{{end}}templates/{{.Name}}" class="rounded-md border border-line bg-panel2 p-3">
+  <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+  <div class="mb-1 flex items-center justify-between gap-2">
+    <span class="font-mono text-sm text-inkhi">{{.Name}}</span>
+    <span class="flex gap-1">{{range .Addons}}<span class="chip chip-muted">{{.Type}}</span>{{end}}{{if .Volumes}}<span class="chip chip-muted">volume</span>{{end}}</span>
+  </div>
+  <p class="mb-2 text-xs text-mut">{{.Description}}</p>
+  <div class="flex items-center gap-2">
+    <input class="input w-auto flex-1 font-mono text-xs" name="app_name" value="{{.Name}}" aria-label="app name for {{.Title}}">
+    <button type="submit" class="btn-ghost" hx-confirm="Install {{.Title}} into {{$.Project.Name}}/{{$.Env.Name}}?">install</button>
+  </div>
+  <div class="cli-echo">$ <b>luncur template install {{.Name}} --project {{$.Project.Name}}{{if not $.Env.Default}} --env {{$.Env.Name}}{{end}}</b></div>
+</form>
+{{end}}
+</div>
+</div>
+
 <div class="card mb-6">
 <h2>Create app</h2>
 <form method="post" action="/ui/projects/{{.Project.Name}}/apps" class="flex flex-wrap items-center gap-2">
@@ -114,51 +135,11 @@ function uiPresetChange(preset) {
 </div>
 {{end}}
 
-{{if not .Apps}}<p class="mb-1 text-sm text-mut">No apps yet. Create one above or with <code>luncur app create</code>.</p><div class="cli-echo mb-6">$ <b>luncur app create &lt;name&gt;</b></div>{{end}}
-<div class="mb-6 grid gap-4 sm:grid-cols-2">
-{{range .Apps}}
-<div class="card">
-  <div class="mb-1 flex items-center justify-between">
-    <a class="font-medium text-inkhi hover:text-signal" href="{{if $.Env.Default}}/ui/projects/{{$.Project.Name}}/apps/{{.Name}}{{else}}/ui/projects/{{$.Project.Name}}/envs/{{$.Env.Name}}/apps/{{.Name}}{{end}}">{{.Name}}</a>
-    <span class="flex gap-1">
-      {{if .Status}}<span class="status-{{.Status}}">{{.Status}}</span>{{else}}<span class="chip chip-muted">no deploys</span>{{end}}
-      {{if ne .Kind "web"}}<span class="chip chip-muted">{{.Kind}}</span>{{end}}
-      {{if .Internal}}<span class="chip chip-muted">internal</span>{{end}}
-      {{if .Ejected}}<span class="chip chip-bad">ejected</span>{{end}}
-    </span>
-  </div>
-  {{if .Internal}}<p class="truncate text-xs text-mut"><code>{{.InternalURL}}</code></p>{{else if .URL}}<p class="truncate text-xs text-inkhi hover:text-signal"><a href="{{.URL}}">{{.URL}}</a></p>{{end}}
-  <p class="text-xs text-mut">{{.Replicas}} replica{{if ne .Replicas 1}}s{{end}}</p>
-</div>
-{{end}}
-</div>
+{{template "apps-live" .}}
 
 <div class="card mb-6">
 <h2>Addons</h2>
-{{if not .Addons}}<p class="mb-1 text-sm text-mut">No addons yet.</p><div class="cli-echo mb-2">$ <b>luncur addon create postgres</b></div>{{end}}
-<table class="tbl"><tr><th>Name</th><th>Type</th><th>Version</th><th>Ready</th><th>Attached</th><th></th><th></th><th></th></tr>
-{{range .Addons}}<tr>
-  <td>{{.Name}}</td>
-  <td>{{.Type}}</td>
-  <td>{{.Version}}</td>
-  <td>{{.Ready}}</td>
-  <td>{{range .AttachedTo}}{{.}} {{end}}</td>
-  <td>{{if eq .Type "mlflow"}}<a class="btn-ghost" href="/ui/mlflow/{{$.Project.Namespace}}/{{.Name}}/" target="_blank">open</a> {{end}}<button type="button" class="btn-ghost" hx-get="/ui/projects/{{$.Project.Name}}/addons/url?name={{.Name}}" hx-target="#addon-url-{{.Name}}" hx-swap="innerHTML">connection</button>
-  <div id="addon-url-{{.Name}}" class="mt-1"></div></td>
-  <td><form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/addons/upgrade">
-    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-    <input type="hidden" name="name" value="{{.Name}}">
-    <input class="input w-20" name="version" placeholder="version" required>
-    <button type="submit" class="btn-ghost" hx-confirm="Upgrade addon {{.Name}}?">upgrade</button>
-  </form></td>
-  <td><form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/addons/delete">
-    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-    <input type="hidden" name="name" value="{{.Name}}">
-    <label class="text-xs text-mut"><input type="checkbox" name="force" value="1"> force</label>
-    <button type="submit" class="btn-danger" hx-confirm="Delete addon {{.Name}}? This cannot be undone.">remove</button>
-  </form></td>
-</tr>{{end}}
-</table>
+{{template "project-addons-live" .}}
 <form method="post" action="/ui/projects/{{.Project.Name}}/addons" class="mt-3 flex flex-wrap items-center gap-2">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">
   <select class="input w-auto" name="type">
@@ -167,30 +148,19 @@ function uiPresetChange(preset) {
     <option value="minio">minio</option>
     <option value="mlflow">mlflow</option>
   </select>
-  <input class="input w-auto flex-1" name="name" placeholder="name (optional)">
+  <input class="input w-40" name="name" placeholder="name (optional)">
+  <input class="input w-28" name="version" placeholder="version (optional)">
+  <label class="flex items-center gap-1 text-xs text-mut">GB<input class="input w-16" name="size_gb" type="number" min="1" value="1"></label>
   <button type="submit" class="btn">create addon</button>
 </form>
-<div class="cli-echo">$ <b>luncur addon create postgres</b></div>
+<div class="cli-echo">$ <b>luncur addon create &lt;type&gt; --name &lt;name&gt; --version &lt;tag&gt; --size &lt;gb&gt;</b></div>
 <div class="cli-echo">$ <b>luncur addon upgrade &lt;name&gt;</b></div>
 <div class="cli-echo">$ <b>luncur addon url &lt;name&gt;</b></div>
 </div>
 
 <div class="card mb-6">
 <h2>Pipelines</h2>
-{{if not .Pipelines}}<p class="mb-1 text-sm text-mut">No pipelines yet. Create one below.</p>{{end}}
-<table class="tbl"><tr><th>Name</th><th>Engine</th><th>Cron</th><th>Last run</th><th></th><th></th></tr>
-{{range .Pipelines}}<tr>
-  <td><a class="text-inkhi hover:text-signal" href="/ui/projects/{{$.Project.Name}}/pipelines/{{.Name}}">{{.Name}}</a></td>
-  <td class="font-mono text-xs">{{.Engine}}</td>
-  <td class="font-mono text-xs">{{if .Cron}}{{.Cron}}{{else}}&ndash;{{end}}</td>
-  <td>{{if .HasRun}}<span class="chip {{.LastRunChip}}">{{.LastRunStatus}}</span>{{else}}<span class="chip chip-muted">never run</span>{{end}}</td>
-  <td><form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/pipelines/{{.Name}}/run">
-    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-    <button type="submit" class="btn-ghost">run</button>
-  </form></td>
-  <td><a class="btn-ghost" href="/ui/projects/{{$.Project.Name}}/pipelines/{{.Name}}">detail</a></td>
-</tr>{{end}}
-</table>
+{{template "project-pipelines-live" .}}
 <details class="mt-3">
   <summary class="cursor-pointer text-xs text-mut">create pipeline</summary>
   <form method="post" action="/ui/projects/{{.Project.Name}}/pipelines" class="mt-2 flex flex-wrap items-end gap-2">
@@ -208,10 +178,52 @@ function uiPresetChange(preset) {
 <div class="cli-echo">$ <b>luncur pipeline create &lt;name&gt; --project {{.Project.Name}} --file pipeline.yaml</b></div>
 </div>
 
+<div class="card mb-6" id="status-page">
+<h2>Status page</h2>
+{{if .StatusPage.Published}}<p class="mb-2 text-sm">Published at <a class="font-mono text-inkhi hover:text-signal" href="/status/{{.StatusPage.Slug}}" target="_blank" rel="noopener">/status/{{.StatusPage.Slug}}</a> &middot; <a class="font-mono text-xs text-mut hover:text-inkhi" href="/status/{{.StatusPage.Slug}}/badge.svg" target="_blank" rel="noopener">badge.svg</a></p>
+{{else}}<p class="mb-2 text-sm text-mut">A public page with your apps' uptime and incidents. Nothing internal is shown.</p>{{end}}
+<form method="post" action="/ui/projects/{{.Project.Name}}/status-page" class="flex flex-wrap items-end gap-2">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <label class="flex flex-col gap-1 text-xs text-mut">slug<input class="input w-40 font-mono" name="slug" value="{{.StatusPage.Slug}}" required></label>
+  <label class="flex flex-col gap-1 text-xs text-mut">title<input class="input w-48" name="title" value="{{.StatusPage.Title}}" placeholder="{{.Project.Name}}"></label>
+  <label class="flex flex-col gap-1 text-xs text-mut">apps (comma-separated)<input class="input w-56 font-mono" name="apps" value="{{.StatusPage.AppsCSV}}" placeholder="web,api"></label>
+  <button type="submit" class="btn">{{if .StatusPage.Published}}save{{else}}publish{{end}}</button>
+</form>
+{{if .StatusPage.Published}}<form method="post" action="/ui/projects/{{.Project.Name}}/status-page" class="mt-2"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="unpublish" value="1"><button type="submit" class="btn-danger" hx-confirm="Unpublish the status page?">unpublish</button></form>{{end}}
+<div class="cli-echo">$ <b>luncur status-page enable --project {{.Project.Name}} --slug {{.StatusPage.Slug}} --apps web</b></div>
+</div>
+
+<div class="card mb-6" id="incidents">
+<h2>Incidents</h2>
+{{if not .Incidents}}<p class="mb-1 text-sm text-mut">No incidents. Uptime checks open one automatically after 3 failed probes.</p>{{end}}
+{{range .Incidents}}
+<div class="mb-3 border-b border-row pb-3">
+  <p class="text-sm text-inkhi">#{{.ID}} {{.Title}} <span class="chip {{if eq .Status "open"}}chip-bad{{else}}chip-ok{{end}}">{{.Status}}</span>{{if .Auto}} <span class="chip chip-muted">auto</span>{{end}}</p>
+  <p class="font-mono text-[11px] text-mut">{{if .App}}{{.App}} &middot; {{end}}opened {{.OpenedAt}}{{if .ResolvedAt}} &middot; resolved {{.ResolvedAt}}{{end}}</p>
+  {{range .Updates}}<p class="mt-1 text-xs"><span class="font-mono text-mut">{{.CreatedAt}}</span> {{.Body}}</p>{{end}}
+  {{if eq .Status "open"}}<div class="mt-2 flex flex-wrap items-center gap-2">
+    <form method="post" action="/ui/projects/{{$.Project.Name}}/incidents" class="flex items-center gap-2"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="note"><input type="hidden" name="id" value="{{.ID}}"><input class="input w-64" name="body" placeholder="update" required><button type="submit" class="btn-ghost">post update</button></form>
+    <form method="post" action="/ui/projects/{{$.Project.Name}}/incidents"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="resolve"><input type="hidden" name="id" value="{{.ID}}"><button type="submit" class="btn-ghost">resolve</button></form>
+  </div>{{end}}
+</div>
+{{end}}
+<details class="mt-2">
+  <summary class="cursor-pointer text-xs text-mut">open an incident (e.g. planned maintenance)</summary>
+  <form method="post" action="/ui/projects/{{.Project.Name}}/incidents" class="mt-2 flex flex-wrap items-end gap-2">
+    <input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="action" value="open">
+    <input class="input w-64" name="title" placeholder="title" required>
+    <input class="input w-32 font-mono" name="app" placeholder="app (optional)">
+    <input class="input w-auto flex-1" name="body" placeholder="first update (optional)">
+    <button type="submit" class="btn">open incident</button>
+  </form>
+</details>
+<div class="cli-echo">$ <b>luncur incident open "Planned maintenance" --project {{.Project.Name}}</b> &middot; $ <b>luncur incident resolve &lt;id&gt; --project {{.Project.Name}}</b></div>
+</div>
+
 <div class="card mb-6">
 <h2>Previews</h2>
 {{if not .Previews}}<p class="mb-1 text-sm text-mut">No preview environments yet. Push a branch, or create one below.</p>{{end}}
-<table class="tbl"><tr><th>Name</th><th>Branch</th><th>Apps</th><th>Last active</th><th></th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Branch</th><th>Apps</th><th>Last active</th><th></th></tr>
 {{range .Previews}}<tr>
   <td><a class="text-inkhi hover:text-signal" href="/ui/projects/{{$.Project.Name}}/envs/{{.Name}}">{{.Name}}</a></td>
   <td class="font-mono text-xs">{{.SourceBranch}}</td>
@@ -223,20 +235,36 @@ function uiPresetChange(preset) {
     <button type="submit" class="btn-danger" hx-confirm="Delete preview {{.Name}}? This cannot be undone.">remove</button>
   </form></td>
 </tr>{{end}}
-</table>
+</table></div>
 <div class="cli-echo">$ <b>luncur preview ls --project {{.Project.Name}}</b></div>
 <div class="cli-echo">$ <b>luncur preview create &lt;branch&gt; --project {{.Project.Name}}</b></div>
 </div>
 
 <div class="card mb-6">
+<h2>Copy environment setup</h2>
+<p class="mb-1 text-sm text-mut">Copy app config, env vars, and missing addons from one environment into another. Apps that only exist in the target are kept; changes apply on each app's next deploy.</p>
+<form method="post" action="/ui/projects/{{.Project.Name}}/envs/copy" class="flex flex-wrap items-center gap-2">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <select class="input w-auto" name="from">
+    {{range .Envs}}<option value="{{.Name}}"{{if eq .Name $.Env.Name}} selected{{end}}>from: {{.Name}}</option>{{end}}
+  </select>
+  <select class="input w-auto" name="to">
+    {{range .Envs}}<option value="{{.Name}}">to: {{.Name}}</option>{{end}}
+  </select>
+  <button type="submit" class="btn" hx-confirm="Overwrite the target environment's app config and env vars with the source's? Target-only apps are kept.">copy</button>
+</form>
+<div class="cli-echo">$ <b>luncur envs copy --project {{.Project.Name}} --from production --to staging</b></div>
+</div>
+
+<div class="card mb-6">
 <h2>Members</h2>
-<table class="tbl"><tr><th>Email</th><th>Role</th><th></th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Email</th><th>Role</th><th></th></tr>
 {{range .Members}}<tr><td>{{.Email}}</td><td>{{.Role}}</td><td>{{if $.IsAdmin}}<form class="inline-flex" method="post" action="/ui/projects/{{$.Project.Name}}/members/remove">
   <input type="hidden" name="_csrf" value="{{$.CSRF}}">
   <input type="hidden" name="email" value="{{.Email}}">
   <button type="submit" class="btn-ghost" hx-confirm="Remove {{.Email}} from this project?">remove</button>
 </form>{{end}}</td></tr>{{end}}
-</table>
+</table></div>
 {{if .IsAdmin}}
 <form method="post" action="/ui/projects/{{.Project.Name}}/members" class="mt-3 flex flex-wrap items-center gap-2">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">
@@ -267,3 +295,63 @@ function uiPresetChange(preset) {
 {{end}}
 {{template "foot" .}}
 {{end}}
+
+{{define "apps-live"}}<div data-live="apps-live">{{if not .Apps}}<p class="mb-1 text-sm text-mut">No apps yet. Create one above or with <code>luncur app create</code>.</p><div class="cli-echo mb-6">$ <b>luncur app create &lt;name&gt;</b></div>{{end}}
+<div class="mb-6 grid gap-4 sm:grid-cols-2">
+{{range .Apps}}
+<div class="card">
+  <div class="mb-1 flex items-center justify-between">
+    <a class="font-medium text-inkhi hover:text-signal" href="{{if $.Env.Default}}/ui/projects/{{$.Project.Name}}/apps/{{.Name}}{{else}}/ui/projects/{{$.Project.Name}}/envs/{{$.Env.Name}}/apps/{{.Name}}{{end}}">{{.Name}}</a>
+    <span class="flex gap-1">
+      {{if .Status}}<span class="status-{{.Status}}">{{.Status}}</span>{{else}}<span class="chip chip-muted">no deploys</span>{{end}}
+      {{if ne .Kind "web"}}<span class="chip chip-muted">{{.Kind}}</span>{{end}}
+      {{if .Internal}}<span class="chip chip-muted">internal</span>{{end}}
+      {{if .Ejected}}<span class="chip chip-bad">ejected</span>{{end}}
+    </span>
+  </div>
+  {{if .Internal}}<p class="truncate text-xs text-mut"><code>{{.InternalURL}}</code></p>{{else if .URL}}<p class="truncate text-xs text-inkhi hover:text-signal"><a href="{{.URL}}">{{.URL}}</a></p>{{end}}
+  <p class="text-xs text-mut">{{.Replicas}} replica{{if ne .Replicas 1}}s{{end}}</p>
+</div>
+{{end}}
+</div>
+</div>{{end}}
+
+{{define "project-addons-live"}}<div data-live="project-addons-live">{{if not .Addons}}<p class="mb-1 text-sm text-mut">No addons yet.</p><div class="cli-echo mb-2">$ <b>luncur addon create postgres</b></div>{{end}}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Type</th><th>Version</th><th>Ready</th><th>Attached</th><th></th><th></th><th></th></tr>
+{{range .Addons}}<tr>
+  <td>{{.Name}}</td>
+  <td>{{.Type}}</td>
+  <td>{{.Version}}</td>
+  <td>{{.Ready}}</td>
+  <td>{{range .AttachedTo}}{{.}} {{end}}</td>
+  <td>{{if eq .Type "mlflow"}}<a class="btn-ghost" href="/ui/mlflow/{{$.Project.Namespace}}/{{.Name}}/" target="_blank">open</a> {{end}}<button type="button" class="btn-ghost" hx-get="/ui/projects/{{$.Project.Name}}/addons/url?name={{.Name}}" hx-target="#addon-url-{{.Name}}" hx-swap="innerHTML">connection</button>
+  <div data-live-keep id="addon-url-{{.Name}}" class="mt-1"></div></td>
+  <td><form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/addons/upgrade">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <input class="input w-20" name="version" placeholder="version" required>
+    <button type="submit" class="btn-ghost" hx-confirm="Upgrade addon {{.Name}}?">upgrade</button>
+  </form></td>
+  <td><form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/addons/delete">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <label class="text-xs text-mut"><input type="checkbox" name="force" value="1"> force</label>
+    <button type="submit" class="btn-danger" hx-confirm="Delete addon {{.Name}}? This cannot be undone.">remove</button>
+  </form></td>
+</tr>{{end}}
+</table></div></div>{{end}}
+
+{{define "project-pipelines-live"}}<div data-live="project-pipelines-live">{{if not .Pipelines}}<p class="mb-1 text-sm text-mut">No pipelines yet. Create one below.</p>{{end}}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Engine</th><th>Cron</th><th>Last run</th><th></th><th></th></tr>
+{{range .Pipelines}}<tr>
+  <td><a class="text-inkhi hover:text-signal" href="/ui/projects/{{$.Project.Name}}/pipelines/{{.Name}}">{{.Name}}</a></td>
+  <td class="font-mono text-xs">{{.Engine}}</td>
+  <td class="font-mono text-xs">{{if .Cron}}{{.Cron}}{{else}}&ndash;{{end}}</td>
+  <td>{{if .HasRun}}<span class="chip {{.LastRunChip}}">{{.LastRunStatus}}</span>{{else}}<span class="chip chip-muted">never run</span>{{end}}</td>
+  <td><form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/pipelines/{{.Name}}/run">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <button type="submit" class="btn-ghost">run</button>
+  </form></td>
+  <td><a class="btn-ghost" href="/ui/projects/{{$.Project.Name}}/pipelines/{{.Name}}">detail</a></td>
+</tr>{{end}}
+</table></div></div>{{end}}

@@ -1,0 +1,72 @@
+{{/* app_data is the Data tab: volumes, addons. */}}
+{{define "app_data"}}
+{{if and (not .App.Ejected) (ne .App.Kind "cron")}}
+<div class="card mb-6" id="app-volumes-card" data-mutation-section>
+<h2>Volumes</h2>
+{{template "volumes-live" .}}
+<form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/volumes" class="mt-3 flex flex-wrap items-center gap-2">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <input class="input w-auto flex-1" name="path" placeholder="/data" required>
+  <input class="input w-auto" type="number" name="size_gb" min="1" max="1000" placeholder="size (GB)" required>
+  <input class="input w-auto" name="name" placeholder="name (optional)">
+  <button type="submit" class="btn">add volume</button>
+</form>
+<div class="cli-echo">$ <b>luncur volume add {{.App.Name}} &lt;path&gt;</b></div>
+<p class="mt-2 text-xs text-mut">apps with volumes redeploy with brief downtime; volume data is not in luncur backup</p>
+<p class="mt-1 text-xs text-mut">Mount path must match the app's actual data directory (Postgres PGDATA is usually <code>/var/lib/postgresql/data</code>). Data written outside the mounted volume lives in the container layer and is lost when the pod is recreated.</p>
+<p class="mt-1 text-xs text-mut">Reusing an existing volume name keeps its PVC. Existing local-path PVCs cannot be resized — use the same size, or back up and remove with purge before adding a different size.</p>
+</div>
+{{end}}
+
+<div class="card mb-6" id="app-addons-card" data-mutation-section>
+<h2>Addons</h2>
+{{template "app-addons-live" .}}
+{{if .ProjectAddons}}
+<form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/addons/attach" class="mt-3 flex flex-wrap items-center gap-2">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <select class="input w-auto" name="name">
+    {{range .ProjectAddons}}<option value="{{.Name}}">{{.Name}} ({{.Type}})</option>{{end}}
+  </select>
+  <button type="submit" class="btn">attach</button>
+</form>
+{{end}}
+</div>
+{{end}}
+
+{{define "volumes-live"}}<div data-live="volumes-live"><div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Path</th><th>Size</th><th></th></tr>
+{{range .Volumes}}<tr>
+  <td>{{.Name}}</td>
+  <td><code>{{.Path}}</code></td>
+  <td>{{.SizeGB}}GB</td>
+  <td>
+  <details class="mb-2">
+    <summary class="cursor-pointer text-xs text-mut">edit</summary>
+    <form class="mt-2 flex flex-wrap items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/volumes/update">
+      <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="name" value="{{.Name}}">
+      <input class="input w-auto flex-1" name="path" value="{{.Path}}" required>
+      <input class="input w-auto" type="number" name="size_gb" min="1" max="1000" value="{{.SizeGB}}" required>
+      <button type="submit" class="btn">save</button>
+    </form>
+  </details>
+  <form class="inline-flex items-center gap-2" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/volumes/remove">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}">
+    <label class="text-xs text-mut"><input type="checkbox" name="purge" value="1"> purge data</label>
+    <button type="submit" class="btn-danger" hx-confirm="Remove volume {{.Name}}? This immediately redeploys the app without it; data outside the volume is lost. If purge data is checked, the PVC and all its data are permanently deleted. Back up first.">remove</button>
+  </form></td>
+</tr>{{end}}
+</table></div></div>{{end}}
+
+{{define "app-addons-live"}}<div data-live="app-addons-live">{{if not .Addons}}<p class="text-sm text-mut">No addons attached.</p>{{end}}
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Name</th><th>Type</th><th>Version</th><th></th></tr>
+{{range .Addons}}<tr>
+  <td>{{.Name}}</td>
+  <td>{{.Type}}</td>
+  <td>{{.Version}}</td>
+  <td><form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/addons/detach">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn-ghost" hx-confirm="Detach addon {{.Name}} from {{$.App.Name}}?">detach</button>
+  </form></td>
+</tr>{{end}}
+</table></div></div>{{end}}

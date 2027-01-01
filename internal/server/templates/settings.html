@@ -1,34 +1,43 @@
 {{define "settings.html"}}
 {{template "head" .}}{{template "nav" .}}
 <h1 class="mb-1 text-xl font-semibold text-inkhi">Settings</h1>
-<p class="mb-4 text-sm text-mut">Install-level configuration. Write-only secrets show <code>(set)</code> instead of their value.</p>
+<p class="mb-4 text-sm text-mut">Install-level configuration.</p>
 {{if .Banner}}<p class="mb-4 text-sm text-ink">{{.Banner}}</p>{{end}}
 
+<div id="settings-fields" hx-history="false">
 {{range .Groups}}
 <div class="card mb-6">
 <h2>{{.Title}}</h2>
 <div class="flex flex-col gap-2">
 {{range .Rows}}
-<form method="post" action="/ui/settings" class="flex flex-wrap items-center gap-2">
+<form method="post" action="/ui/settings" class="flex flex-wrap items-center gap-2"{{if and .Sealed .HasValue}} data-secret-url="/ui/settings/{{.Key}}/reveal"{{end}}>
   <input type="hidden" name="_csrf" value="{{$.CSRF}}">
   <input type="hidden" name="key" value="{{.Key}}">
-  <label class="w-56 shrink-0 text-sm text-mut">{{.Key}}</label>
+  <label for="setting-{{.Key}}" class="w-56 shrink-0 text-sm text-mut">{{.Key}}</label>
   {{if .Options}}
-  <select class="input w-auto flex-1" name="value">
+  <select id="setting-{{.Key}}" class="input w-auto flex-1" name="value">
     {{$val := .Value}}
     {{range .Options}}<option value="{{.}}" {{if eq . $val}}selected{{end}}>{{.}}</option>{{end}}
   </select>
   {{else if .Sealed}}
-  <input class="input flex-1" type="password" name="value" placeholder="{{.Placeholder}}">
+  <input id="setting-{{.Key}}" class="input min-w-0 flex-1" type="password" name="value" placeholder="{{if .HasValue}}(set){{else}}not set{{end}}" autocomplete="new-password">
   {{else}}
-  <input class="input flex-1" name="value" value="{{.Value}}">
+  <input id="setting-{{.Key}}" class="input flex-1" name="value" value="{{.Value}}">
   {{end}}
   <button type="submit" class="btn-ghost">save</button>
+  {{if and .Sealed .HasValue}}
+  <button type="button" class="btn-ghost" data-show-secret aria-label="Show {{.Key}}" aria-expanded="false" aria-controls="secret-{{.Key}}">show</button>
+  <button type="button" class="btn-ghost" data-copy-secret aria-label="Copy {{.Key}}">copy</button>
+  <pre id="secret-{{.Key}}" class="input w-full overflow-x-auto whitespace-pre-wrap font-mono text-xs" hidden></pre>
+  <span class="text-xs text-mut" role="status"></span>
+  {{end}}
 </form>
 {{end}}
 </div>
 </div>
 {{end}}
+</div>
+<script src="/ui/static/settings-secrets.js?v={{v}}"></script>
 
 {{if .PanelDomain}}
 <div class="card mb-6">

@@ -6,10 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
@@ -61,6 +64,7 @@ func containsID(ids []string, id string) bool {
 // --- decidePipelineRun pure-core matrix ------------------------------------
 
 func TestDecidePipelineRunParallelRootsBothLaunch(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "pending", nil),
 		stepView("b", "app", "pending", nil),
@@ -78,6 +82,7 @@ func TestDecidePipelineRunParallelRootsBothLaunch(t *testing.T) {
 }
 
 func TestDecidePipelineRunDiamondJoinWaitsForBoth(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "done", nil),
 		stepView("b", "app", "pending", []string{"a"}),
@@ -94,6 +99,7 @@ func TestDecidePipelineRunDiamondJoinWaitsForBoth(t *testing.T) {
 }
 
 func TestDecidePipelineRunDiamondJoinLaunchesOnceBothDone(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "done", nil),
 		stepView("b", "app", "done", []string{"a"}),
@@ -107,6 +113,7 @@ func TestDecidePipelineRunDiamondJoinLaunchesOnceBothDone(t *testing.T) {
 }
 
 func TestDecidePipelineRunFailedStepSkipsDownstreamKeepsSibling(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "failed", nil),
 		stepView("b", "app", "pending", []string{"a"}), // downstream of failed a
@@ -122,6 +129,7 @@ func TestDecidePipelineRunFailedStepSkipsDownstreamKeepsSibling(t *testing.T) {
 }
 
 func TestDecidePipelineRunRunningAppRetryUnderBudgetLaunches(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		{
 			Row:  store.PipelineRunStep{ID: "r", Name: "r", State: "running", Attempt: 1},
@@ -136,16 +144,17 @@ func TestDecidePipelineRunRunningAppRetryUnderBudgetLaunches(t *testing.T) {
 }
 
 func TestDecidePipelineRunRunningAppRetryExhaustedDoesNotLaunch(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		{
-			Row:  store.PipelineRunStep{ID: "r", Name: "r", State: "running", Attempt: 2},
+			Row:  store.PipelineRunStep{ID: "r", Name: "r", State: "running", Attempt: 3},
 			Spec: pipeline.Step{Name: "r", Kind: "app", Retries: 2},
 			Run:  &store.JobRun{Status: "failed"},
 		},
 	}
 	actions := launchIDs(t, views)
 	if len(actions.Launch) != 0 {
-		t.Fatalf("Launch = %v, want none (attempt == retries, engine fails it instead)", actions.Launch)
+		t.Fatalf("Launch = %v, want none (attempt 3 = 1 + retries 2, engine fails it instead)", actions.Launch)
 	}
 	if actions.Finish != "" {
 		t.Fatalf("Finish = %q, want \"\" (row still running from decide's point of view)", actions.Finish)
@@ -153,6 +162,7 @@ func TestDecidePipelineRunRunningAppRetryExhaustedDoesNotLaunch(t *testing.T) {
 }
 
 func TestDecidePipelineRunAllDoneFinishesDone(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "done", nil),
 		stepView("b", "app", "done", []string{"a"}),
@@ -164,6 +174,7 @@ func TestDecidePipelineRunAllDoneFinishesDone(t *testing.T) {
 }
 
 func TestDecidePipelineRunFailedAndSkippedDrainedFinishesFailed(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "failed", nil),
 		stepView("b", "app", "skipped", []string{"a"}),
@@ -179,6 +190,7 @@ func TestDecidePipelineRunFailedAndSkippedDrainedFinishesFailed(t *testing.T) {
 // nothing left to launch — Finish only fires once a later tick observes b
 // already skipped (see TestDecidePipelineRunFailedAndSkippedDrainedFinishesFailed).
 func TestDecidePipelineRunFinishEmptyWhileSkipPending(t *testing.T) {
+	t.Parallel()
 	views := []pipeStepView{
 		stepView("a", "app", "failed", nil),
 		stepView("b", "app", "pending", []string{"a"}),
@@ -195,6 +207,7 @@ func TestDecidePipelineRunFinishEmptyWhileSkipPending(t *testing.T) {
 // --- pipelineStepEnv (pure) --------------------------------------------
 
 func TestPipelineStepEnvStepEnvOverlaysArtifactEnv(t *testing.T) {
+	t.Parallel()
 	pl := store.Pipeline{Name: "pl"}
 	st := pipeline.Step{
 		Name: "train", Kind: "app", Outputs: []string{"model"},
@@ -336,6 +349,7 @@ func pipelineFindStep(t *testing.T, st *store.Store, runID, name string) store.P
 // --- loop-level tests (store + fakes) ------------------------------------
 
 func TestPipelineTickLaunchesRootAppStep(t *testing.T) {
+	t.Parallel()
 	dyn := recordingDyn(t)
 	s := pipelineTestServer(t, dyn, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
@@ -354,6 +368,7 @@ func TestPipelineTickLaunchesRootAppStep(t *testing.T) {
 }
 
 func TestPipelineTickHarvestDoneFinishesRun(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil) // no launch needed: only step is already running
 	p := pipelineSeedProject(t, s.st, "ml")
 	a := pipelineSeedApp(t, s.st, p.ID, "train", "job", "trainer:1")
@@ -389,6 +404,7 @@ func TestPipelineTickHarvestDoneFinishesRun(t *testing.T) {
 }
 
 func TestPipelineTickAppRetryRelaunchesUnderRetryLimit(t *testing.T) {
+	t.Parallel()
 	dyn := recordingDyn(t)
 	s := pipelineTestServer(t, dyn, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
@@ -424,6 +440,7 @@ func TestPipelineTickAppRetryRelaunchesUnderRetryLimit(t *testing.T) {
 }
 
 func TestPipelineTickAppRetryExhaustedFailsStep(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil) // exhausted -> FinishStep directly, no relaunch, no kube needed
 	p := pipelineSeedProject(t, s.st, "ml")
 	a := pipelineSeedApp(t, s.st, p.ID, "train", "job", "trainer:1")
@@ -440,7 +457,7 @@ func TestPipelineTickAppRetryExhaustedFailsStep(t *testing.T) {
 	}
 	row := pipelineFindStep(t, s.st, run.ID, "a")
 	jrID := jr.ID
-	if err := s.st.MarkStepRunning(row.ID, &jrID, 2); err != nil { // already at attempt 2 == retries
+	if err := s.st.MarkStepRunning(row.ID, &jrID, 3); err != nil { // already at attempt 3 = first try + 2 retries
 		t.Fatal(err)
 	}
 
@@ -448,7 +465,7 @@ func TestPipelineTickAppRetryExhaustedFailsStep(t *testing.T) {
 
 	got := pipelineFindStep(t, s.st, run.ID, "a")
 	if got.State != "failed" || got.Detail != "exit 1" {
-		t.Fatalf("step a = %+v, want failed/exit 1 (attempt == retries, no more relaunches)", got)
+		t.Fatalf("step a = %+v, want failed/exit 1 (retries used up, no more relaunches)", got)
 	}
 	gotRun, err := s.st.GetPipelineRun(run.ID)
 	if err != nil {
@@ -460,6 +477,7 @@ func TestPipelineTickAppRetryExhaustedFailsStep(t *testing.T) {
 }
 
 func TestPipelineTickFailFastSkipsDownstreamKeepsSibling(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil) // both siblings unreachable/skipped -> no kube needed
 	p := pipelineSeedProject(t, s.st, "ml")
 	pipelineSeedApp(t, s.st, p.ID, "train", "job", "trainer:1")
@@ -503,6 +521,7 @@ func TestPipelineTickFailFastSkipsDownstreamKeepsSibling(t *testing.T) {
 }
 
 func TestPipelineTickDeployActionRedeploysLiveImage(t *testing.T) {
+	t.Parallel()
 	dyn := recordingDyn(t)
 	s := pipelineTestServer(t, dyn, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
@@ -526,6 +545,7 @@ func TestPipelineTickDeployActionRedeploysLiveImage(t *testing.T) {
 }
 
 func TestPipelineTickScaleActionSetsReplicas(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil) // app has no live deployment -> scaleApp never touches kube
 	p := pipelineSeedProject(t, s.st, "ml")
 	a := pipelineSeedApp(t, s.st, p.ID, "web1", "web", "")
@@ -550,6 +570,7 @@ func TestPipelineTickScaleActionSetsReplicas(t *testing.T) {
 }
 
 func TestPipelineTickNotifyActionFiresAndFinishes(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil)
 	ch := make(chan []byte, 4)
 	ts := httptest.NewServer(captureHandler(ch))
@@ -576,6 +597,7 @@ func TestPipelineTickNotifyActionFiresAndFinishes(t *testing.T) {
 }
 
 func TestStopPipelineRunKillsRunningAndSkipsPending(t *testing.T) {
+	t.Parallel()
 	cs := k8sfake.NewSimpleClientset()
 	dyn := recordingDyn(t)
 	s := pipelineTestServer(t, dyn, cs)
@@ -630,6 +652,7 @@ func TestStopPipelineRunKillsRunningAndSkipsPending(t *testing.T) {
 }
 
 func TestPipelineReconcileMarksOrphanedAppStepFailed(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	dyn := dynamicfake.NewSimpleDynamicClient(scheme) // no Job objects seeded -> JobExists is false
 	s := pipelineTestServer(t, dyn, nil)
@@ -664,6 +687,7 @@ func TestPipelineReconcileMarksOrphanedAppStepFailed(t *testing.T) {
 }
 
 func TestPipelineReconcileMarksOrphanedImageStepFailed(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	dyn := dynamicfake.NewSimpleDynamicClient(scheme) // no Job objects seeded -> JobExists is false
 	s := pipelineTestServer(t, dyn, nil)
@@ -704,6 +728,7 @@ func pipelineSeedCronPipeline(t *testing.T, st *store.Store, projectID int64, na
 }
 
 func TestFirePipelineCronsDueMinuteFiresTriggerCron(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
 	pl := pipelineSeedCronPipeline(t, s.st, p.ID, "nightly", "0 3 * * *")
@@ -740,6 +765,7 @@ func TestFirePipelineCronsDueMinuteFiresTriggerCron(t *testing.T) {
 }
 
 func TestFirePipelineCronsSameMinuteNoDoubleFire(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
 	pl := pipelineSeedCronPipeline(t, s.st, p.ID, "everymin", "* * * * *")
@@ -785,6 +811,7 @@ func TestFirePipelineCronsSameMinuteNoDoubleFire(t *testing.T) {
 }
 
 func TestFirePipelineCronsRunningPreviousRunSkips(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
 	a := pipelineSeedApp(t, s.st, p.ID, "train", "job", "trainer:1")
@@ -818,6 +845,7 @@ func TestFirePipelineCronsRunningPreviousRunSkips(t *testing.T) {
 }
 
 func TestFirePipelineCronsEmptyCronNeverFires(t *testing.T) {
+	t.Parallel()
 	s := pipelineTestServer(t, nil, nil)
 	p := pipelineSeedProject(t, s.st, "ml")
 	pl := pipelineSeedCronPipeline(t, s.st, p.ID, "manual-only", "")
@@ -838,6 +866,7 @@ func TestFirePipelineCronsEmptyCronNeverFires(t *testing.T) {
 // persistence: bad cron -> 400 bad_request naming the field, good cron
 // persists (and comes back in the detail JSON), empty cron clears.
 func TestPipelineCronValidationAPI(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -908,6 +937,7 @@ func TestPipelineCronValidationAPI(t *testing.T) {
 // launching its root step instantly, deleting a busy pipeline, idempotent
 // stop, and topo-ordered step output.
 func TestPipelinesAPI(t *testing.T) {
+	t.Parallel()
 	// kubeServerWithPods (not kubeServer): stopping the run below calls
 	// kube.DeleteJob, which needs the typed clientset half wired (nil cs
 	// panics), unlike a plain create/list flow.
@@ -1052,6 +1082,7 @@ func TestPipelinesAPI(t *testing.T) {
 // step applied+marked running, then immediately flipped to failed by that
 // same first tick's missing-workflow handling.
 func TestPipelineRunEngineArgoHTTP(t *testing.T) {
+	t.Parallel()
 	srv, st, _ := kubeServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -1102,6 +1133,7 @@ func TestPipelineRunEngineArgoHTTP(t *testing.T) {
 // TestPipelinesUnknownProjectNotFound covers the existing project-scope
 // pattern (requireProject) for a project that doesn't exist.
 func TestPipelinesUnknownProjectNotFound(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 
@@ -1114,6 +1146,7 @@ func TestPipelinesUnknownProjectNotFound(t *testing.T) {
 // TestSettingPipelineEngineValidation covers settableKeys["pipeline_engine"]:
 // native/argo accepted, anything else rejected.
 func TestSettingPipelineEngineValidation(t *testing.T) {
+	t.Parallel()
 	srv, st := testServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 
@@ -1204,6 +1237,7 @@ func pipelineWebhookCreate(t *testing.T, srv *httptestServer, admin, project, na
 // in the DB never equal the plaintext, and a second generate rotates the
 // secret — the old signature stops verifying.
 func TestPipelineWebhookSecretGenerateSealedAndRotate(t *testing.T) {
+	t.Parallel()
 	srv, st := pipelineWebhookHTTPTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -1240,6 +1274,7 @@ func TestPipelineWebhookSecretGenerateSealedAndRotate(t *testing.T) {
 // answers with the byte-identical 401 body (no existence oracle), and that a
 // correctly signed request fires a run recorded with trigger "webhook".
 func TestPipelineWebhookTriggerAuthIdenticalAndFires(t *testing.T) {
+	t.Parallel()
 	srv, st := pipelineWebhookHTTPTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -1301,6 +1336,7 @@ func TestPipelineWebhookTriggerAuthIdenticalAndFires(t *testing.T) {
 // TestPipelineWebhookSecretDeleteClearsHook covers DELETE .../webhook-secret:
 // the hook stops verifying once cleared.
 func TestPipelineWebhookSecretDeleteClearsHook(t *testing.T) {
+	t.Parallel()
 	srv, st := pipelineWebhookHTTPTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -1328,6 +1364,7 @@ func TestPipelineWebhookSecretDeleteClearsHook(t *testing.T) {
 // needed to make a step "running"), then a webhook fire must still create a
 // brand new run.
 func TestPipelineWebhookTriggerNotForbidGated(t *testing.T) {
+	t.Parallel()
 	srv, st := pipelineWebhookHTTPTestServer(t)
 	admin := seedUserToken(t, st, "root@b.co", "admin")
 	doAuthed(t, "POST", srv.URL+"/v1/projects", admin, `{"name":"ml"}`).Body.Close()
@@ -1370,5 +1407,65 @@ func TestPipelineWebhookTriggerNotForbidGated(t *testing.T) {
 	}
 	if len(runs) != 2 {
 		t.Fatalf("runs = %+v, want 2 (webhook not Forbid-gated)", runs)
+	}
+}
+
+// A deploy step whose deploy is still rolling out stays running across
+// ticks and finishes with the rollout gate's verdict.
+func TestPipelineDeployStepWaitsForRolloutGate(t *testing.T) {
+	t.Parallel()
+	s := pipelineTestServer(t, nil, nil)
+	p := pipelineSeedProject(t, s.st, "ml")
+	a := pipelineSeedApp(t, s.st, p.ID, "api", "web", "api:1")
+	pl := pipelineSeedPipeline(t, s.st, p.ID, "pipe")
+	run := pipelineSeedRun(t, s.st, pl, []pipeline.Step{{Name: "d", Kind: "deploy", Deploy: "api"}})
+	row := pipelineFindStep(t, s.st, run.ID, "d")
+	if err := s.st.MarkStepRunning(row.ID, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.st.CreateDeployment(a.ID, "deploying", "api:2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.st.SetStepDetail(row.ID, pipelineDeployWaitPrefix+d.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	s.pipelineTick(context.Background())
+	if got := pipelineFindStep(t, s.st, run.ID, "d"); got.State != "running" {
+		t.Fatalf("step while deploying = %+v, want running", got)
+	}
+
+	s.st.SetDeploymentStatus(d.ID, "failed")
+	s.st.SetDeployFailReason(d.ID, "crash-looping: Error (3 restarts)")
+	s.pipelineTick(context.Background())
+	got := pipelineFindStep(t, s.st, run.ID, "d")
+	if got.State != "failed" || !strings.Contains(got.Detail, "crash-looping") {
+		t.Fatalf("step after gate failure = %+v", got)
+	}
+}
+
+// S12: an image step whose Job was deleted mid-run fails instead of
+// hanging until the next restart.
+func TestPipelineImageStepFailsWhenJobDeleted(t *testing.T) {
+	t.Parallel()
+	dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	dyn.PrependReactor("*", "*", func(a ktesting.Action) (bool, runtime.Object, error) {
+		if a.GetVerb() == "get" && a.GetResource().Resource == "jobs" {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Group: "batch", Resource: "jobs"}, "x")
+		}
+		return true, nil, nil
+	})
+	s := pipelineTestServer(t, dyn, nil)
+	p := pipelineSeedProject(t, s.st, "ml")
+	pl := pipelineSeedPipeline(t, s.st, p.ID, "pipe")
+	run := pipelineSeedRun(t, s.st, pl, []pipeline.Step{{Name: "i", Kind: "image", Image: "busybox:1", Command: []string{"true"}}})
+	row := pipelineFindStep(t, s.st, run.ID, "i")
+	if err := s.st.MarkStepRunning(row.ID, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	s.pipelineTick(context.Background())
+	if got := pipelineFindStep(t, s.st, run.ID, "i"); got.State != "failed" || got.Detail != "job deleted" {
+		t.Fatalf("step = %+v, want failed/job deleted", got)
 	}
 }

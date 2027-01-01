@@ -12,7 +12,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -22,7 +22,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v6
         with:
@@ -54,7 +54,7 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # QEMU + Buildx let the amd64 runner emit multi-arch (amd64 + arm64)
       # images, so a Raspberry Pi / arm64 node can pull the same tag.
@@ -76,6 +76,7 @@ jobs:
           IMG=ghcr.io/${{ github.repository }}
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="${GITHUB_REF_NAME}" \
             -t "$IMG:${GITHUB_REF_NAME}" -t "$IMG:latest" \
             --push .
 
@@ -90,3 +91,11 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             -t "$BIMG:${GITHUB_REF_NAME}" -t "$BIMG:latest" \
             --push build/builder
+
+      - name: Build and push native build client image
+        run: |
+          BIMG=ghcr.io/${{ github.repository_owner }}/luncur-native-builder
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            -t "$BIMG:${GITHUB_REF_NAME}" -t "$BIMG:latest" \
+            --push build/native-builder
