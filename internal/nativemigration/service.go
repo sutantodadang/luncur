@@ -391,6 +391,9 @@ type Status struct {
 	Replicas          int64  `json:"replicas"`
 	Phase             string `json:"phase,omitempty"`
 	Staged            bool   `json:"staged"`
+	DryRun            bool   `json:"dryRun,omitempty"`
+	Deactivated       bool   `json:"deactivated,omitempty"`
+	Drained           bool   `json:"drained,omitempty"`
 	Scheduled         bool   `json:"scheduled,omitempty"`
 	ScheduleSuspended bool   `json:"scheduleSuspended,omitempty"`
 }
@@ -407,8 +410,12 @@ func status(a *unstructured.Unstructured) Status {
 	suspended, _, _ := unstructured.NestedBool(a.Object, "spec", "cron", "suspended")
 	inactive := (!scheduled && replicas == 0) || (scheduled && suspended && replicas == 1)
 	raw, err := json.Marshal(spec)
-	staged := err == nil && replicaErr == nil && hasReplicas && a.GetDeletionTimestamp() == nil && a.GetLabels()["app.kubernetes.io/managed-by"] == migrationManager && an["luncur.dev/migration-staged"] == "true" && an["luncur.dev/migration-staged-spec"] == digest(raw) && a.GetGeneration() == 1 && inactive && !scaling && !route
-	return Status{Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), Replicas: replicas, Phase: phase, Staged: staged, Scheduled: scheduled, ScheduleSuspended: suspended}
+	reviewedInactive := err == nil && replicaErr == nil && hasReplicas && a.GetDeletionTimestamp() == nil &&
+		a.GetLabels()["app.kubernetes.io/managed-by"] == migrationManager &&
+		an["luncur.dev/migration-staged-spec"] == digest(raw) && inactive && !scaling && !route
+	staged := reviewedInactive && an["luncur.dev/migration-staged"] == "true" && a.GetGeneration() == 1
+	deactivated := reviewedInactive && an["luncur.dev/migration-staged"] == "false" && an[annotationDeactivated] == "true"
+	return Status{Deactivated: deactivated, Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), Replicas: replicas, Phase: phase, Staged: staged, Scheduled: scheduled, ScheduleSuspended: suspended}
 }
 
 func (s Service) Status(ctx context.Context, namespace, name string) (Status, error) {

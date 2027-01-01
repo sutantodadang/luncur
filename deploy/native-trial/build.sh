@@ -37,6 +37,7 @@ docker build --platform "linux/$arch" -t "$image" \
   echo "Built image does not match Linux/$arch" >&2; exit 1;
 }
 docker save -o "$bundle/image.tar" "$image"
+cp "$tmp/image/luncur" "$bundle/luncur"
 bash "$src/deploy/native-trial/render.sh" "$sha" "$bundle/manifests"
 cp "$src/deploy/native-trial/install.sh" "$bundle/install.sh"
 cp "$src/deploy/native-trial/README.md" "$bundle/README.md"
@@ -44,7 +45,7 @@ printf '%s\n' "$sha" > "$bundle/COMMIT"
 printf '%s\n' "$arch" > "$bundle/ARCH"
 (
   cd "$bundle"
-  sha256sum ARCH COMMIT image.tar install.sh README.md manifests/* > SHA256SUMS
+  sha256sum ARCH COMMIT image.tar luncur install.sh README.md manifests/* > SHA256SUMS
 )
 name="luncur-native-trial-linux-$arch-$sha.tar.gz"
 tar -czf "$out/$name" -C "$tmp" bundle

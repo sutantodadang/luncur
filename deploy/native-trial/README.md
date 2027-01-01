@@ -90,6 +90,19 @@ No Docker daemon or Go toolchain is required on the K3s node if using a
 prebuilt package. Reference image manifests use Never so the control-plane
 image cannot silently fall back to a registry.
 
+## Existing legacy cluster (permanent migration preparation)
+
+Do **not** run this create-only trial installer on your existing Luncur K3s
+cluster. The bundle also includes the matching standalone Linux `luncur`
+binary (covered by SHA256SUMS); run `./luncur version` to check its identity.
+It can inventory, plan and stage migration against a reviewed existing cluster
+without replacing the installed legacy binary. The control-plane archive can
+be imported on a single-node staging/legacy cluster after review; use a
+digest-pinned registry image on multi-node installations. Follow the
+[legacy-to-native migration guide](https://github.com/sutantodadang/luncur/blob/main/docs/architecture/native-migration.md#prepare-native-on-the-existing-cluster).
+Keep legacy installed and retain verified backups until acceptance and rollback
+testing passes. The package is still experimental, not a production release.
+
 ## Scope
 
 Two operator and two dashboard Pods demonstrate the native process layout,

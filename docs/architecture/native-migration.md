@@ -94,6 +94,58 @@ Use a non-root compatible workload image. One-shot jobs may use NVIDIA
 GPU capacity but not PVC mounts or arbitrary command/argument overrides.
 This does not replay legacy Job runs or import old triggers.
 
+## Prepare native on the existing cluster
+
+A permanent upgrade does **not** require another VPS or another Kubernetes
+cluster. Native workloads are staged in a separate restricted namespace on
+the same cluster; the legacy runtime stays available until every dependency
+has a verified migration and rollback path. On an existing legacy VPS, do not
+use the disposable trial installer, uninstall K3s, overwrite the old binary,
+or run the legacy upgrade command with an experimental build.
+
+1. Take verified application-consistent backups of the legacy SQLite database,
+   configuration/sealer key, PVCs, addons and external databases; preserve
+   image digests, DNS/TLS and routing configuration. Record the actual cluster
+   context and available capacity. Rehearse on a restored staging cluster first.
+2. Obtain the reviewed native image and matching CLI from the Native trial
+   artifact (or build both from the same reviewed commit). Verify the archive
+   checksum, bundled checksums and binary version before use. On single-node
+   K3s import the exact image with `sudo k3s ctr images import image.tar`.
+   On multi-node clusters publish a trusted digest-pinned image to a registry
+   accessible to all nodes instead.
+3. Inspect the current CRDs and namespaces. If the native Application/Release
+   CRDs are absent, create them once; if they already exist, independently
+   review compatibility and the native upgrade path. Never replace existing
+   cluster-scoped schemas blindly. With an explicit context, on a reviewed
+   cluster **without** either CRD or the native operator namespace:
+
+   ```sh
+   kubectl --context=prod create -f manifests/application-crd.yaml -f manifests/release-crd.yaml
+   kubectl --context=prod wait --for=condition=Established --timeout=60s crd/applications.luncur.dev crd/releases.luncur.dev
+   kubectl --context=prod create namespace luncur-native-system
+   ./luncur native-tenant render acme-native --operator-image="$(cat manifests/IMAGE)" > tenant.yaml
+   # Carefully review tenant.yaml; adjust quotas and explicitly allow required
+   # dependency traffic, including access to any retained legacy databases.
+   # Create the complete bundle on staging first. After staging acceptance,
+   # review and create it on the intended cluster (not automatically).
+   ```
+
+   The tenant bundle is create-only for a **new** namespace; review and create
+   it only after staging validation, then check the operator rollout and
+   reconcile a synthetic application. Do not install two independently elected
+   operators against the same namespace. See [tenant provisioning](native-tenancy.md)
+   for quotas, RBAC, DNS/NetworkPolicy and public-route prerequisites.
+4. Run the bundled binary directly (`./luncur migrate native ...`), using
+   explicit source/target namespace and context, first for an audited low-risk
+   application. The existing panel and its data are not overwritten. Run
+   `./luncur native-dashboard -n acme-native --context=prod --port=18080`
+   using appropriately restricted credentials for a loopback-only observer;
+   use an SSH tunnel, never an unauthenticated public listener.
+
+Only proceed to the following cutover steps after documentation, the live plan,
+dependency connectivity, data restoration and actual target capacity have been
+reviewed. This is an incremental migration, not an automatic production upgrade.
+
 ## Prerequisites and boundaries
 
 * Use the **same cluster** with explicitly selected Kubernetes context. This
@@ -358,11 +410,45 @@ concurrent edits; foreground garbage collection may remove only owned native
 children. Target configuration and legacy objects remain. Do not use this
 command as data rollback.
 
-After activation, remove/switch traffic deliberately, quiesce the target
-(including its HPA), reconcile any writes and external state, then restore
-legacy traffic/workload through its owner. Test the recovery procedure
-before enabling production writes. Never restart both stateful consumers at
-once.
+After activation, remove/switch traffic deliberately, freeze native and legacy
+deployments/triggers, and withdraw any migration-managed route using the route
+rollback below. The new guarded rollback commands restore only the reviewed
+inactive Application spec (zero replicas/no HPA, or suspended CronJob) and
+then inspect actual native resources. They require the reviewed original plan
+and UID, never write the legacy source, and retain the Application, Release,
+PVCs and configuration.
+
+```sh
+# Preview first (server-side admission; defaults to dry-run).
+luncur migrate native deactivate web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID"
+
+luncur migrate native deactivate web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID" --apply
+
+# Retry only the read-only check until it succeeds.
+luncur migrate native verify-drained web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID"
+```
+
+Deactivation rejects changed active settings, route/spec drift and mismatched
+plan or identities; edited targets require manual recovery. Changing desired
+state does **not** prove drain. Verify-drained checks the
+native controller's current suspended generation, checks no matching
+autoscaler/HTTPRoute, verifies the owned zero-replica Deployment and its
+ReplicaSets/Pods or suspended CronJob and terminal Jobs/Pods, and rereads the
+Application revision. It fails closed on incomplete lists or read errors.
+It is a point-in-time observation, not a transaction or a proof that unrelated
+controllers, external traffic or independently submitted Jobs are stopped.
+The caller needs read permissions on these resources, and patch permission for
+the explicitly reviewed Application; no additional operator privilege is
+granted. An activated-then-deactivated Application cannot be mistaken for
+untouched staging or silently reactivated.
+
+Only after verifying source identity, independent traffic/trigger shutdown,
+and reconciling any writes and external state, restore legacy traffic/workload
+through its owner. Test recovery before enabling production writes. Never
+restart both stateful consumers at once.
 
 ## Public Gateway route cutover
 

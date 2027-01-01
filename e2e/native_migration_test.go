@@ -363,6 +363,40 @@ func exerciseNativeCronMigration(t *testing.T, ctx context.Context, kube kuberne
 	if err = s.Rollback(ctx, target, req.Name, st.UID); err == nil {
 		t.Fatal("rollback must refuse an activated scheduled workload")
 	}
+	// Wait for the active generation to settle before the guarded two-phase
+	// PATCH, rather than racing a status update from the real controller.
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		a, e := client.Resource(native.ApplicationGVR).Namespace(target).Get(ctx, req.Name, metav1.GetOptions{})
+		if e != nil {
+			return false, e
+		}
+		gen, _, _ := unstructured.NestedInt64(a.Object, "status", "observedGeneration")
+		phase, _, _ := unstructured.NestedString(a.Object, "status", "phase")
+		return gen == a.GetGeneration() && phase == "Ready", nil
+	}); err != nil {
+		t.Fatal("native active generation not observed:", err)
+	}
+	preview, err = s.Deactivate(ctx, p, st.UID, true)
+	if err != nil || !preview.Deactivated || !preview.ScheduleSuspended {
+		t.Fatalf("cron deactivation dry-run: %+v %v", preview, err)
+	}
+	active, err = s.Status(ctx, target, req.Name)
+	if err != nil || active.Deactivated || active.ScheduleSuspended {
+		t.Fatalf("deactivation dry-run persisted: %+v %v", active, err)
+	}
+	inactive, err := s.Deactivate(ctx, p, st.UID, false)
+	if err != nil || !inactive.Deactivated || !inactive.ScheduleSuspended {
+		t.Fatalf("cron deactivation: %+v %v", inactive, err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		drained, e := s.VerifyDrained(ctx, p, st.UID)
+		return e == nil && drained.Drained, nil
+	}); err != nil {
+		t.Fatal("native schedule not drained:", err)
+	}
+	if err = s.Rollback(ctx, target, req.Name, st.UID); err == nil {
+		t.Fatal("deactivated schedule must not become abandonable staging")
+	}
 	if _, err = client.Resource(native.ReleaseGVR).Namespace(target).Get(ctx, req.ReleaseName, metav1.GetOptions{}); err != nil {
 		t.Fatal("migration affected independently published Release:", err)
 	}

@@ -313,6 +313,64 @@ func migrateCmd() *cobra.Command {
 	activate.Flags().StringVar(&uid, "uid", "", "Untouched staging Application UID")
 	activate.Flags().BoolVar(&activationDryRun, "dry-run", false, "Server-side dry-run; do not activate")
 	activate.Flags().BoolVar(&confirmVolumeRestore, "confirm-volume-restore", false, "Confirm final target PVC restore and data integrity after source Pods stopped")
+	// Rollback after activation is deliberately separate from abandoning an
+	// untouched staged Application. Neither command ever restarts legacy.
+	var deactivatePlan, deactivateUID string
+	var deactivateApply bool
+	deactivate := &cobra.Command{
+		Use: "deactivate APPLICATION", Short: "Quiesce a reviewed activated native migration; default dry-run",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if deactivatePlan == "" || deactivateUID == "" || target == "" || kubeContext == "" {
+				return fmt.Errorf("--plan-file, --uid, --namespace and explicit --context are required")
+			}
+			reviewed, err := readPlanFile(deactivatePlan, args[0], target)
+			if err != nil {
+				return err
+			}
+			s, err := connect()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+			defer cancel()
+			result, err := s.Deactivate(ctx, reviewed, deactivateUID, !deactivateApply)
+			if err != nil {
+				return err
+			}
+			return printJSON(cmd, result)
+		},
+	}
+	deactivate.Flags().StringVar(&deactivatePlan, "plan-file", "", "Reviewed migration plan JSON")
+	deactivate.Flags().StringVar(&deactivateUID, "uid", "", "Reviewed active Application UID")
+	deactivate.Flags().BoolVar(&deactivateApply, "apply", false, "Persist after server-side dry-run; does not restart source")
+	var drainPlan, drainUID string
+	verifyDrained := &cobra.Command{
+		Use: "verify-drained APPLICATION", Short: "Read-only check that a deactivated native workload is drained",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if drainPlan == "" || drainUID == "" || target == "" || kubeContext == "" {
+				return fmt.Errorf("--plan-file, --uid, --namespace and explicit --context are required")
+			}
+			reviewed, err := readPlanFile(drainPlan, args[0], target)
+			if err != nil {
+				return err
+			}
+			s, err := connect()
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), time.Minute)
+			defer cancel()
+			result, err := s.VerifyDrained(ctx, reviewed, drainUID)
+			if err != nil {
+				return err
+			}
+			return printJSON(cmd, result)
+		},
+	}
+	verifyDrained.Flags().StringVar(&drainPlan, "plan-file", "", "Reviewed migration plan JSON")
+	verifyDrained.Flags().StringVar(&drainUID, "uid", "", "Reviewed deactivated Application UID")
 	copyConfig := &cobra.Command{Use: "copy-config APPLICATION", Short: "Copy referenced legacy ConfigMaps and Secrets into the restricted target namespace", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if source == "" || target == "" {
 			return fmt.Errorf("--source-namespace and --namespace are required")
@@ -389,7 +447,7 @@ func migrateCmd() *cobra.Command {
 	inventory.Flags().StringVar(&snapshot, "database-snapshot", "", "Standalone legacy SQLite backup (never use a live database)")
 	inventory.Flags().IntVar(&maxRecords, "max-records", 10000, "Maximum records per report section")
 	inventory.Flags().BoolVar(&includeHistory, "include-deployments", false, "Include bounded redacted deployment history")
-	native.AddCommand(plan, apply, status, rollback, activate, inventory, copyConfig, route)
+	native.AddCommand(plan, apply, status, rollback, activate, deactivate, verifyDrained, inventory, copyConfig, route)
 	root.AddCommand(native)
 	return root
 }
