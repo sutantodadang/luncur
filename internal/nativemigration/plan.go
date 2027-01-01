@@ -380,7 +380,7 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 		}
 	}
 	for k := range dep.Spec.Template.Annotations {
-		if k != "luncur.dev/deploy" {
+		if k != "luncur.dev/deploy" && k != "kubectl.kubernetes.io/restartedAt" {
 			p.block("custom pod annotations require manual migration")
 			break
 		}

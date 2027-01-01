@@ -108,6 +108,10 @@ type uiAppRow struct {
 	InternalURL string
 	Ejected     bool
 	Status      string
+	NativePhase string
+	NativeClass string
+	NativeWhere string
+	NativeCount int64
 }
 
 type uiEnvVar struct {
@@ -136,6 +140,7 @@ func (s *server) handleUIApps(w http.ResponseWriter, r *http.Request, u store.Us
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	nativeStatuses := s.nativeMigrationStatuses(r.Context())
 	rows := make([]uiAppRow, 0, len(list))
 	for _, a := range list {
 		// Every row here is already scoped to env (ListAppsInEnv), so its
@@ -157,11 +162,19 @@ func (s *server) handleUIApps(w http.ResponseWriter, r *http.Request, u store.Us
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		rows = append(rows, uiAppRow{
+		row := uiAppRow{
 			Name: a.Name, Kind: a.Kind, Schedule: a.Schedule,
 			Replicas: a.Replicas, URL: url, Internal: a.Internal, InternalURL: internalURL,
 			Ejected: a.Ejected, Status: status,
-		})
+		}
+		if st, ok := nativeStatuses[env.Namespace+"/"+a.Name]; ok {
+			row.Status = uiNativeStatus(st.Phase)
+			row.NativePhase = st.Phase
+			row.NativeClass = nativeStatusClass(st.Phase)
+			row.NativeWhere = st.Namespace + "/" + st.Name
+			row.NativeCount = st.Replicas
+		}
+		rows = append(rows, row)
 	}
 	addons, err := s.addonRows(r.Context(), p)
 	if err != nil {
@@ -877,6 +890,15 @@ func (s *server) renderAppDetail(w http.ResponseWriter, r *http.Request, u store
 	latestID := ""
 	var latestSeq int64
 	var latestImageRef, latestFailReason string
+	var nativeView map[string]any
+	if st, ok := s.nativeMigrationStatuses(r.Context())[env.Namespace+"/"+a.Name]; ok {
+		status = uiNativeStatus(st.Phase)
+		nativeView = map[string]any{
+			"Namespace": st.Namespace, "Name": st.Name, "Source": st.Source,
+			"Phase": st.Phase, "StatusClass": nativeStatusClass(st.Phase),
+			"Replicas": st.Replicas, "UID": st.UID, "PlanID": st.PlanID,
+		}
+	}
 	if d, err := s.st.LatestDeployment(a.ID); err == nil {
 		status = d.Status
 		latestID = d.ID
@@ -1074,7 +1096,7 @@ func (s *server) renderAppDetail(w http.ResponseWriter, r *http.Request, u store
 	data := map[string]any{
 		"User": u, "Project": p, "App": a,
 		"Status": status, "LatestID": latestID, "LatestSeq": latestSeq, "URL": url, "InternalURL": internalURL,
-		"Chip": chip, "Building": chip.Building,
+		"Native": nativeView, "Chip": chip, "Building": chip.Building,
 		"Deploys": uiDeployRows(history, 10), "EnvKeys": envKeys, "EnvVars": envVars,
 		"IsGit":          a.SourceType == "git",
 		"WebhookEnabled": a.WebhookSecret != nil,

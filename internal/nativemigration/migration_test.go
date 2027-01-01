@@ -80,6 +80,18 @@ func TestMigrationTranslateLegacy(t *testing.T) {
 	if s.Port != 8080 || s.ServicePort != 80 || s.HealthPath != "/health" || s.PreStopSleep != 5 || !s.Spread || s.Scaling == nil || s.Scaling.MaxReplicas != 5 || len(s.SecretRefs) != 1 || *s.Replicas != 2 {
 		t.Fatalf("translation: %+v", s)
 	}
+	t.Run("rollout restart annotation allowed", func(t *testing.T) {
+		copy := d.DeepCopy()
+		copy.Spec.Template.Annotations = map[string]string{"luncur.dev/deploy": "abc", "kubectl.kubernetes.io/restartedAt": "2027-01-01T00:00:00Z"}
+		p := translate(req, copy, svc, hpa)
+		if len(p.Blockers) != 0 {
+			t.Fatalf("restart annotation blocked migration: %v", p.Blockers)
+		}
+		copy.Spec.Template.Annotations["example.com/custom"] = "x"
+		if p = translate(req, copy, svc, hpa); len(p.Blockers) == 0 {
+			t.Fatal("custom pod annotation accepted")
+		}
+	})
 	for _, tc := range []struct {
 		name   string
 		change func(*appsv1.Deployment)

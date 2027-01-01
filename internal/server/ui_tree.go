@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -78,11 +79,12 @@ func uiTreeDotClass(status string) string {
 // Per project this issues exactly 3 queries (environments, apps, latest
 // deployment statuses) — the batch LatestStatusesForProject query keeps
 // status resolution to one round trip per project instead of one per app.
-func (s *server) uiTreeData(u store.User, activePath string) ([]uiTreeProject, error) {
+func (s *server) uiTreeData(ctx context.Context, u store.User, activePath string) ([]uiTreeProject, error) {
 	projects, err := s.visibleProjects(u)
 	if err != nil {
 		return nil, err
 	}
+	nativeStatuses := s.nativeMigrationStatuses(ctx)
 
 	out := make([]uiTreeProject, 0, len(projects))
 	for _, p := range projects {
@@ -101,6 +103,7 @@ func (s *server) uiTreeData(u store.User, activePath string) ([]uiTreeProject, e
 
 		projectURL := "/ui/projects/" + p.Name
 		treeEnvs := make([]uiTreeEnv, 0, len(envs))
+		envNamespaces := make([]string, 0, len(envs))
 		envIdxByID := map[int64]int{}
 		defaultIdx := -1
 		for i, e := range envs {
@@ -109,6 +112,7 @@ func (s *server) uiTreeData(u store.User, activePath string) ([]uiTreeProject, e
 				URL:     projectURL + "/envs/" + e.Name,
 				Preview: e.Kind == "preview",
 			})
+			envNamespaces = append(envNamespaces, e.Namespace)
 			envIdxByID[e.ID] = i
 			if e.IsDefault {
 				defaultIdx = i
@@ -116,7 +120,7 @@ func (s *server) uiTreeData(u store.User, activePath string) ([]uiTreeProject, e
 		}
 		// Legacy apps written before environments existed carry
 		// EnvironmentID 0, which never matches a real environments row
-		// (autoincrement starts at 1) — see App.EnvironmentID's doc
+		// (autoincrement starts at 1) - see App.EnvironmentID's doc
 		// comment. Route those into the project's default env row, same
 		// as uiEnv's own env-less fallback; synthesize one if the project
 		// somehow has no environments row at all yet.
@@ -128,6 +132,7 @@ func (s *server) uiTreeData(u store.User, activePath string) ([]uiTreeProject, e
 				Name: p.DefaultEnv,
 				URL:  projectURL + "/envs/" + p.DefaultEnv,
 			})
+			envNamespaces = append(envNamespaces, p.Namespace)
 			defaultIdx = len(treeEnvs) - 1
 			return defaultIdx
 		}
@@ -144,10 +149,14 @@ func (s *server) uiTreeData(u store.User, activePath string) ([]uiTreeProject, e
 				continue
 			}
 			appURL := env.URL + "/apps/" + a.Name
+			dotStatus := statuses[a.ID]
+			if st, ok := nativeStatuses[envNamespaces[idx]+"/"+a.Name]; ok {
+				dotStatus = uiNativeStatus(st.Phase)
+			}
 			treeEnvs[idx].Apps = append(treeEnvs[idx].Apps, uiTreeApp{
 				Name:     a.Name,
 				URL:      appURL,
-				DotClass: uiTreeDotClass(statuses[a.ID]),
+				DotClass: uiTreeDotClass(dotStatus),
 				Active:   activePath == appURL || (idx == defaultIdx && activePath == projectURL+"/apps/"+a.Name),
 			})
 		}

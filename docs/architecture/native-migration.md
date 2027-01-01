@@ -563,10 +563,15 @@ per-app migration, data restoration, route acceptance and rollback procedures
 above. The same migration page can also run the guarded per-application
 actions (plan, stage preflight/apply, activate/deactivate preflight/apply,
 Gateway route attach/remove, verify drained and staging rollback) once the
-target tenant and native CRDs are prepared out of band. Reviewed plan files
-are stored under the server data directory and the buttons call the same
-`nativemigration` service and admission guards as the CLI; preparing tenants,
-restoring data, changing DNS/TLS and switching traffic remain explicit
-operator steps.
+target tenant and native CRDs are prepared out of band. Each inventory
+application has a one-click plan button with an editable target namespace
+field, optional create-only configuration copy, and automatic verification of
+a tag-pinned source image from a running Pod's digest. The page can also create
+an HTTP Gateway in the target namespace. Migrated applications show their
+native phase/replica status in the legacy app list, sidebar tree and app
+overview instead of the intentionally scaled-down legacy Deployment. Reviewed plan files are stored under the
+server data directory and the buttons call the same `nativemigration`
+service and admission guards as the CLI; preparing tenants, restoring data,
+changing DNS/TLS and switching traffic remain explicit operator steps.
 Do not expose the native dashboard publicly before OIDC/TLS and RBAC are
 configured and verified.

@@ -16,7 +16,12 @@ import (
 
 	"github.com/sutantodadang/luncur/internal/nativemigration"
 	"github.com/sutantodadang/luncur/internal/store"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/client-go/kubernetes"
 )
 
 const migrationPlanDir = "native-migration/plans"
@@ -77,6 +82,115 @@ func (s *server) nativeMigrationService() (nativemigration.Service, bool) {
 		return nativemigration.Service{}, false
 	}
 	return nativemigration.Service{Kube: kube, Dynamic: dyn}, true
+}
+
+// uiNativeStatus maps a native Application phase onto the legacy UI's
+// existing status buckets/CSS so migrated apps do not appear down.
+func uiNativeStatus(phase string) string {
+	switch phase {
+	case "Ready":
+		return "live"
+	case "Failed":
+		return "failed"
+	case "Progressing":
+		return "deploying"
+	default:
+		return "pending"
+	}
+}
+
+func nativeStatusClass(phase string) string { return uiNativeStatus(phase) }
+
+func (s *server) nativeMigrationStatuses(ctx context.Context) (out map[string]nativemigration.Status) {
+	out = map[string]nativemigration.Status{}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("native migration statuses: %v", r)
+			out = map[string]nativemigration.Status{}
+		}
+	}()
+	svc, ok := s.nativeMigrationService()
+	if !ok {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	statuses, err := svc.ListStatuses(ctx)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			log.Printf("native migration statuses: %v", err)
+		}
+		return out
+	}
+	for _, st := range statuses {
+		out[st.Source] = st
+	}
+	return out
+}
+
+func imageRepository(image string) string {
+	image = strings.SplitN(image, "@", 2)[0]
+	if i := strings.LastIndex(image, ":"); i > strings.LastIndex(image, "/") {
+		image = image[:i]
+	}
+	return image
+}
+
+func isImageDigest(image string) bool {
+	i := strings.LastIndex(image, "@sha256:")
+	if i <= 0 || len(image)-i-8 != 64 {
+		return false
+	}
+	for _, c := range image[i+8:] {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// resolveMigrationImage fills a missing verified digest from one live source
+// Pod's imageID. It returns "" when the source is already digest-pinned or no
+// matching running Pod is available, leaving the planner's own guard in place.
+func resolveMigrationImage(ctx context.Context, kube kubernetes.Interface, req nativemigration.Request) (string, error) {
+	var sourceImage string
+	if req.WorkloadKind == "cron" {
+		cj, err := kube.BatchV1().CronJobs(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+		if err != nil {
+			return "", nil
+		}
+		if len(cj.Spec.JobTemplate.Spec.Template.Spec.Containers) == 1 {
+			sourceImage = cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Image
+		}
+	} else {
+		dep, err := kube.AppsV1().Deployments(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{})
+		if err != nil {
+			return "", nil
+		}
+		if len(dep.Spec.Template.Spec.Containers) == 1 {
+			sourceImage = dep.Spec.Template.Spec.Containers[0].Image
+		}
+	}
+	if sourceImage == "" || isImageDigest(sourceImage) {
+		return "", nil
+	}
+	repo := imageRepository(sourceImage)
+	pods, err := kube.CoreV1().Pods(req.SourceNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name, Limit: 50})
+	if err != nil {
+		return "", nil
+	}
+	for _, pod := range pods.Items {
+		for _, status := range pod.Status.ContainerStatuses {
+			id := strings.TrimPrefix(status.ImageID, "docker-pullable://")
+			if !strings.HasPrefix(id, repo+"@sha256:") {
+				continue
+			}
+			if digest := repo + strings.TrimPrefix(id, repo); isImageDigest(digest) {
+				return digest, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func (s *server) migrationPlanPath(namespace, name string) (string, error) {
@@ -203,23 +317,85 @@ func (s *server) handleUINativeMigrationAction(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, "/ui/settings/native-migration", http.StatusSeeOther)
 	}
 	action := r.PostFormValue("action")
+	source := strings.TrimSpace(r.PostFormValue("source_namespace"))
 	target, name := strings.TrimSpace(r.PostFormValue("target_namespace")), strings.TrimSpace(r.PostFormValue("name"))
+	kind := strings.TrimSpace(r.PostFormValue("workload_kind"))
 	timeout := 2 * time.Minute
-	if action == "plan" || strings.HasSuffix(action, "preflight") || action == "verify-drained" {
+	if action == "plan" || action == "copy-config" || action == "copy-config-preflight" || action == "create-gateway" || strings.HasSuffix(action, "preflight") || action == "verify-drained" {
 		timeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	if action == "plan" {
+	if action == "create-gateway" {
+		gateway := strings.TrimSpace(r.PostFormValue("gateway_name"))
+		if gateway == "" {
+			gateway = "public"
+		}
+		class := strings.TrimSpace(r.PostFormValue("gateway_class"))
+		if class == "" {
+			class = "seimbang"
+		}
+		if len(validation.IsDNS1123Label(target)) != 0 || len(validation.IsDNS1123Subdomain(gateway)) != 0 || len(validation.IsDNS1123Subdomain(class)) != 0 {
+			fail(fmt.Errorf("valid target namespace, gateway name and GatewayClass are required"))
+			return
+		}
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "Gateway",
+			"metadata": map[string]any{"name": gateway, "namespace": target},
+			"spec": map[string]any{
+				"gatewayClassName": class,
+				"listeners": []any{map[string]any{
+					"name": "http", "port": int64(80), "protocol": "HTTP",
+					"allowedRoutes": map[string]any{"namespaces": map[string]any{"from": "All"}},
+				}},
+			},
+		}}
+		resource := svc.Dynamic.Resource(schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}).Namespace(target)
+		if _, err := resource.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				fail(fmt.Errorf("gateway %s/%s already exists", target, gateway))
+				return
+			}
+			fail(err)
+			return
+		}
+		okay("created HTTP Gateway " + target + "/" + gateway)
+		return
+	}
+
+	if action == "plan" || action == "copy-config" || action == "copy-config-preflight" {
 		req := nativemigration.Request{
-			SourceNamespace: strings.TrimSpace(r.PostFormValue("source_namespace")),
+			SourceNamespace: source,
 			TargetNamespace: target,
 			Name:            name,
-			WorkloadKind:    strings.TrimSpace(r.PostFormValue("workload_kind")),
+			WorkloadKind:    kind,
 			Image:           strings.TrimSpace(r.PostFormValue("image")),
 			ReleaseName:     strings.TrimSpace(r.PostFormValue("release_name")),
 			RestoredVolumes: r.PostFormValue("restored_volumes") != "",
+		}
+		if action == "plan" && req.Image == "" {
+			digest, err := resolveMigrationImage(ctx, svc.Kube, req)
+			if err != nil {
+				fail(err)
+				return
+			}
+			req.Image = digest
+		}
+		if action == "copy-config-preflight" || action == "copy-config" || (action == "plan" && r.PostFormValue("copy_config") != "") {
+			dryRun := action == "copy-config-preflight"
+			if _, err := svc.CopyConfig(ctx, req, dryRun); err != nil {
+				fail(err)
+				return
+			}
+			if dryRun {
+				okay("copy-config preflight passed")
+				return
+			}
+		}
+		if action != "plan" {
+			okay("referenced configuration copied to " + target)
+			return
 		}
 		p, err := svc.Plan(ctx, req)
 		if err != nil {

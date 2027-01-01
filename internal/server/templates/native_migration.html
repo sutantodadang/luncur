@@ -37,10 +37,22 @@
       <label class="text-sm text-mut" for="migration-image">Verified image digest (optional)<br><input id="migration-image" class="input w-80" name="image" placeholder="registry/image@sha256:..."></label>
       <label class="text-sm text-mut" for="migration-release">Target Release (optional)<br><input id="migration-release" class="input" name="release_name" placeholder="web-v1"></label>
       <label class="flex items-center gap-2 text-sm text-mut"><input type="checkbox" name="restored_volumes" value="1"> PVCs independently restored to target</label>
+      <label class="flex items-center gap-2 text-sm text-mut"><input type="checkbox" name="copy_config" value="1" checked> Copy referenced config first (create-only)</label>
       <button type="submit" class="btn" name="action" value="plan">Review plan (read-only)</button>
     </div>
   </form>
   <div class="cli-echo">$ <b>luncur migrate native plan &lt;app&gt; --source-namespace=&lt;legacy-ns&gt; -n &lt;native-ns&gt;</b></div>
+  <div class="mt-4 border-t pt-3">
+    <h2>Target HTTP Gateway</h2>
+    <p class="mb-2 text-sm text-mut">Create a Gateway in the tenant namespace for native HTTP routes. Configure TLS and listeners separately before HTTPS cutover.</p>
+    <form method="post" action="/ui/settings/native-migration/action" class="flex flex-wrap items-end gap-2">
+      <input type="hidden" name="_csrf" value="{{.CSRF}}">
+      <label class="text-sm text-mut" for="gateway-target">Target namespace<br><input id="gateway-target" class="input" name="target_namespace" placeholder="acme-native" required></label>
+      <label class="text-sm text-mut" for="gateway-name">Gateway name<br><input id="gateway-name" class="input" name="gateway_name" value="public" required></label>
+      <label class="text-sm text-mut" for="gateway-class">GatewayClass<br><input id="gateway-class" class="input" name="gateway_class" value="seimbang" required></label>
+      <button type="submit" class="btn-ghost" name="action" value="create-gateway" hx-confirm="Create an HTTP Gateway in the target namespace?">Create HTTP Gateway</button>
+    </form>
+  </div>
   {{else}}<p class="text-sm text-mut">Kubernetes is not configured on this server; migration actions are unavailable.</p>{{end}}
 </div>
 
@@ -149,6 +161,17 @@
     <p class="text-sm font-semibold">{{.Namespace}} / {{.Name}}</p>
     <p class="text-xs text-mut">{{.Kind}} · {{.SourceType}} · {{if .LatestStatus}}{{.LatestStatus}}{{else}}not deployed{{end}} · {{.VolumeCount}} volumes · {{.DomainCount}} domains · {{.AddonCount}} addon attachments</p>
     {{range .Review}}<p class="mt-1 text-sm text-ink">· {{.}}</p>{{else}}<p class="mt-1 text-sm text-mut">No metadata-specific review flags; live workload plan still required.</p>{{end}}
+    {{if $.KubeReady}}
+    <form method="post" action="/ui/settings/native-migration/action" class="mt-2 flex flex-wrap items-center gap-2">
+      <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+      <input type="hidden" name="source_namespace" value="{{.Namespace}}">
+      <input type="hidden" name="name" value="{{.Name}}">
+      {{if eq .Kind "cron"}}<input type="hidden" name="workload_kind" value="cron">{{end}}
+      <label class="text-xs text-mut">Target namespace<br><input class="input" name="target_namespace" placeholder="acme-native" required></label>
+      <label class="flex items-center gap-2 text-xs text-mut"><input type="checkbox" name="copy_config" value="1" checked> copy config</label>
+      <button type="submit" class="btn" name="action" value="plan">Plan + copy config</button>
+    </form>
+    {{end}}
   </div>
   {{else}}<p class="text-sm text-mut">No saved applications.</p>{{end}}
 </div>
