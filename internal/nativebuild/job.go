@@ -1,6 +1,7 @@
 package nativebuild
 
 import (
+	"fmt"
 	"reflect"
 
 	"github.com/sutantodadang/luncur/internal/native"
@@ -87,6 +88,36 @@ func renderJob(cfg Config, obj *unstructured.Unstructured, s Spec) (*unstructure
 				},
 			},
 		},
+	}
+	// Private credentials exist only in the dedicated fetch init container.
+	// The BuildKit client receives only an archived source tree and has no
+	// Git credential mount, even if the repository contains malicious links.
+	if cfg.PrivateGitURL != "" {
+		if s.GitURL != cfg.PrivateGitURL || cfg.GitCredentialSecret == "" {
+			return nil, fmt.Errorf("private build repository does not match the approved configuration")
+		}
+		pod := &job.Spec.Template.Spec
+		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "git-auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: cfg.GitCredentialSecret, DefaultMode: ptr(int32(0440)),
+			Items: []corev1.KeyToPath{{Key: "username", Path: "username"}, {Key: "token", Path: "token"}},
+		}}})
+		main := &pod.Containers[0]
+		fetch := main.DeepCopy()
+		fetch.Name = "fetch"
+		fetch.Args = []string{"fetch-only"}
+		fetch.Env = []corev1.EnvVar{
+			{Name: "LUNCUR_GIT_URL", Value: s.GitURL},
+			{Name: "LUNCUR_GIT_COMMIT", Value: s.Commit},
+			{Name: "LUNCUR_PRIVATE_GIT_URL", Value: cfg.PrivateGitURL},
+			{Name: "HOME", Value: "/work/home"},
+			{Name: "TMPDIR", Value: "/work/tmp"},
+		}
+		fetch.VolumeMounts = []corev1.VolumeMount{
+			{Name: "work", MountPath: "/work"},
+			{Name: "git-auth", MountPath: "/git-auth", ReadOnly: true},
+		}
+		pod.InitContainers = []corev1.Container{*fetch}
+		main.Args = []string{"build-only"}
 	}
 	data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&job)
 	return &unstructured.Unstructured{Object: data}, err

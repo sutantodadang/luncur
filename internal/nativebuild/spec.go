@@ -48,6 +48,7 @@ type Spec struct {
 type Config struct {
 	Namespace, RunnerImage, BuildkitAddress, GitHost, RepositoryPrefix string
 	TLSSecret, RegistrySecret                                          string
+	PrivateGitURL, GitCredentialSecret                                 string
 	Workers                                                            int
 }
 
@@ -77,6 +78,14 @@ func (cfg Config) Validate() error {
 	}
 	if len(validation.IsDNS1123Subdomain(cfg.TLSSecret)) != 0 || (cfg.RegistrySecret != "" && len(validation.IsDNS1123Subdomain(cfg.RegistrySecret)) != 0) {
 		return fmt.Errorf("valid buildkit mTLS secret and optional registry secret are required")
+	}
+	if (cfg.PrivateGitURL == "") != (cfg.GitCredentialSecret == "") {
+		return fmt.Errorf("private Git requires both an exact approved URL and a credential Secret")
+	}
+	if cfg.PrivateGitURL != "" && (!validGitURL(cfg.PrivateGitURL, cfg.GitHost) ||
+		len(validation.IsDNS1123Subdomain(cfg.GitCredentialSecret)) != 0 ||
+		cfg.GitCredentialSecret == cfg.TLSSecret || cfg.GitCredentialSecret == cfg.RegistrySecret) {
+		return fmt.Errorf("private Git requires a credential-free approved HTTPS URL and a separate credential Secret")
 	}
 	return nil
 }
@@ -123,11 +132,15 @@ func decodeSpec(obj *unstructured.Unstructured, gitHost string) (Spec, error) {
 }
 
 // validateSpec normalizes input identically for CI submitters and the operator.
+func validGitURL(raw, gitHost string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && len(raw) <= 512 && !strings.ContainsAny(raw, "?#%") && u.Scheme == "https" && u.Host == gitHost && u.User == nil &&
+		u.Fragment == "" && u.RawQuery == "" && !u.ForceQuery && u.RawPath == "" &&
+		strings.HasPrefix(raw, "https://"+gitHost+"/") && validRelativePath(strings.TrimPrefix(u.Path, "/"))
+}
+
 func validateSpec(s Spec, gitHost string) (Spec, error) {
-	u, err := url.Parse(s.GitURL)
-	if err != nil || len(s.GitURL) > 512 || strings.ContainsAny(s.GitURL, "?#%") || u.Scheme != "https" || u.Host != gitHost || u.User != nil ||
-		u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.RawPath != "" ||
-		!strings.HasPrefix(s.GitURL, "https://"+gitHost+"/") || !validRelativePath(strings.TrimPrefix(u.Path, "/")) {
+	if !validGitURL(s.GitURL, gitHost) {
 		return s, fmt.Errorf("git URL must be credential-free HTTPS on the approved host")
 	}
 	if !commitPattern.MatchString(s.Commit) {

@@ -72,6 +72,8 @@ func buildOperatorCmd() *cobra.Command {
 	flags.StringVar(&config.GitHost, "git-host", "github.com", "Approved public Git HTTPS hostname")
 	flags.StringVar(&config.RepositoryPrefix, "registry-prefix", "", "Approved output registry/repository prefix (required)")
 	flags.StringVar(&config.TLSSecret, "tls-secret", "luncur-buildkit-client", "Build namespace Secret with ca.pem, cert.pem, key.pem")
+	flags.StringVar(&config.PrivateGitURL, "private-git-url", "", "Exact administrator-approved credential-free HTTPS repository URL")
+	flags.StringVar(&config.GitCredentialSecret, "git-credential-secret", "", "Separate username/token Secret mounted only by the private fetch init container")
 	flags.StringVar(&config.RegistrySecret, "registry-secret", "luncur-build-registry", "Fixed Docker config Secret, empty for anonymous push")
 	flags.StringVar(&leaseNamespace, "lease-namespace", "luncur-native-system", "Coordination Lease namespace")
 	flags.StringVar(&leaseName, "lease-name", "luncur-native-build", "Unique coordination Lease name")

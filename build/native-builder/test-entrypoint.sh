@@ -25,6 +25,12 @@ case " $* " in
     [[ " $* " == *" protocol.allow=never "* ]]
     [[ " $* " == *" protocol.https.allow=always "* ]]
     [[ "${@: -1}" == "$LUNCUR_GIT_COMMIT" ]]
+    if [[ "${LUNCUR_PRIVATE_GIT_URL:-}" != "" ]]; then
+      [[ " $* " == *" credential.useHttpPath=true "* ]]
+      [[ " $* " == *" credential.helper=$FIXTURE_ROOT/git-credential.sh "* ]]
+      credential="$(printf 'protocol=https\nhost=github.com\npath=example/demo\n\n' | bash "$FIXTURE_ROOT/git-credential.sh" get)"
+      [[ "$credential" == $'username=fixture-user\npassword=fixture-token' ]]
+    fi
     ;;
   *" rev-parse "*) echo "${FIXTURE_COMMIT:-$LUNCUR_GIT_COMMIT}" ;;
   *" archive "*) cat "$FIXTURE_ROOT/source.tar" ;;
@@ -48,7 +54,7 @@ MOCK
 chmod +x "$root/bin/"*
 export PATH="$root/bin:$PATH"
 # Mount paths are the only substitutions; no changes to execution logic.
-sed -e "s|/work|$root/work|g" -e "s|/buildkit-tls|$root/tls|g" -e "s|/dev/termination-log|$root/result|g" "$(dirname "$0")/entrypoint.sh" > "$root/entrypoint.sh"
+sed -e "s|/work|$root/work|g" -e "s|/buildkit-tls|$root/tls|g" -e "s|/git-auth|$root/git-auth|g" -e "s|/usr/local/bin/luncur-native-git-credential|$root/git-credential.sh|g" -e "s|/dev/termination-log|$root/result|g" "$(dirname "$0")/entrypoint.sh" > "$root/entrypoint.sh"
 bash "$root/entrypoint.sh"
 test "$(cat "$root/result")" = sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 for failure in digest commit build; do
@@ -64,4 +70,32 @@ for failure in digest commit build; do
   test ! -e "$root/result"
   unset FIXTURE_DIGEST FIXTURE_COMMIT FIXTURE_EXIT
 done
+# Private fetch only receives the read-only Git credential files. Git helper
+# refuses other hosts, paths and protocols; store/erase never write.
+mkdir -p "$root/git-auth"
+printf '%s' fixture-user > "$root/git-auth/username"
+printf '%s' fixture-token > "$root/git-auth/token"
+sed "s|/git-auth|$root/git-auth|g" "$(dirname "$0")/git-credential.sh" > "$root/git-credential.sh"
+export LUNCUR_PRIVATE_GIT_URL="$LUNCUR_GIT_URL"
+rm -f "$root/result"
+bash "$root/entrypoint.sh" fetch-only
+test ! -e "$root/result"
+test ! -e "$root/work/repo"
+test -f "$root/work/source/Dockerfile"
+for bad_request in \
+  'protocol=http\nhost=github.com\npath=example/demo\n\n' \
+  'protocol=https\nhost=attacker.invalid\npath=example/demo\n\n' \
+  'protocol=https\nhost=github.com\npath=other/demo\n\n'; do
+  if printf '%b' "$bad_request" | bash "$root/git-credential.sh" get > "$root/credential-output"; then
+    echo "wrong credential target accepted" >&2; exit 1
+  fi
+  test ! -s "$root/credential-output"
+done
+printf 'protocol=https\nhost=github.com\npath=example/demo\n\n' | bash "$root/git-credential.sh" store > "$root/credential-output"
+test ! -s "$root/credential-output"
+# Simulate the build container without the Git Secret mount.
+mv "$root/git-auth" "$root/unmounted"
+unset LUNCUR_PRIVATE_GIT_URL
+bash "$root/entrypoint.sh" build-only
+test "$(cat "$root/result")" = sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 echo "native build runner contract passed"
