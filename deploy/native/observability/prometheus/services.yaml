@@ -29,18 +29,3 @@ spec:
     - name: metrics
       port: 9090
       targetPort: metrics
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: luncur-native-dashboard-metrics
-  namespace: luncur-native-system
-  labels:
-    luncur.dev/metrics: "true"
-spec:
-  selector:
-    app.kubernetes.io/name: luncur-native-dashboard
-  ports:
-    - name: metrics
-      port: 9090
-      targetPort: metrics

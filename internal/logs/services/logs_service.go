@@ -20,7 +20,7 @@ var (
 )
 
 type Service interface {
-	Pods(ctx context.Context, namespace, app string) ([]string, error)
+	Pods(ctx context.Context, namespace, selector string) ([]string, error)
 	Stream(ctx context.Context, namespace string, pods []string, follow bool, tail, since int64, emit func(string)) error
 }
 
@@ -53,8 +53,8 @@ func ParseBounds(r *http.Request) (tail, since int64, err error) {
 	return tail, since, nil
 }
 
-func (s *LogsService) Pods(ctx context.Context, namespace, app string) ([]string, error) {
-	pods, err := s.repo.AppPods(ctx, namespace, app)
+func (s *LogsService) Pods(ctx context.Context, namespace, selector string) ([]string, error) {
+	pods, err := s.repo.PodsBySelector(ctx, namespace, selector)
 	if err != nil {
 		return nil, ErrPodsUnavailable
 	}

@@ -66,22 +66,3 @@ spec:
           annotations:
             summary: Luncur native builds are failing
             description: Recent native Build jobs reached the Failed phase.
-        - alert: LuncurSSESlowConsumers
-          expr: sum(rate(luncur_sse_slow_consumers_total[5m])) > 0
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: Luncur dashboard is disconnecting slow SSE clients
-            description: Bounded SSE buffers are filling faster than clients read them.
-        - alert: LuncurDashboardErrorRate
-          expr: |
-            sum(rate(luncur_http_requests_total{status="5xx"}[5m]))
-              / clamp_min(sum(rate(luncur_http_requests_total[5m])), 1)
-              > 0.05
-          for: 10m
-          labels:
-            severity: warning
-          annotations:
-            summary: Luncur dashboard 5xx error rate exceeds 5 percent
-            description: The native dashboard is returning server errors for 10 minutes.

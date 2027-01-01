@@ -18,11 +18,11 @@ func NewKubeLogRepository(kc *kube.Client) *KubeLogRepository {
 	return &KubeLogRepository{kube: kc}
 }
 
-func (r *KubeLogRepository) AppPods(ctx context.Context, namespace, app string) ([]string, error) {
+func (r *KubeLogRepository) PodsBySelector(ctx context.Context, namespace, selector string) ([]string, error) {
 	if r.kube == nil {
 		return nil, ErrKubeUnavailable
 	}
-	return r.kube.AppPods(ctx, namespace, app)
+	return r.kube.AppPodsBySelector(ctx, namespace, selector)
 }
 
 func (r *KubeLogRepository) PodLogStream(ctx context.Context, namespace, pod string, follow bool, tailLines, sinceSeconds int64) (io.ReadCloser, error) {

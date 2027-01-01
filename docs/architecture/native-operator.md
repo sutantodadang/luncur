@@ -4,7 +4,7 @@ The native operator is an **opt-in greenfield runtime**, not a migration or repl
 
 ## Try on a disposable cluster
 
-For a single-node VPS with a fresh K3s cluster, the [native trial package](https://github.com/sutantodadang/luncur/tree/main/deploy/native-trial) includes a commit-stamped local image archive, create-only installer, isolated namespaces, and loopback-only SSE dashboard. The Native trial workflow smoke-tests the package on kind before publishing its temporary artifact. This is an experimental trial, not a release or an upgrade of an existing cluster.
+For a single-node VPS with a fresh K3s cluster, the [native trial package](https://github.com/sutantodadang/luncur/tree/main/deploy/native-trial) includes a commit-stamped local image archive, create-only installer and isolated namespaces. The Native trial workflow smoke-tests the package on kind before publishing its temporary artifact. This is an experimental trial, not a release or an upgrade of an existing cluster.
 
 Build an image containing this commit (the sample tag is for a local kind cluster):
 
@@ -68,7 +68,7 @@ and three successful/failed history entries. Choose the deadline explicitly
 (10–86400 seconds) and understand Kubernetes suspend/resume behavior. Suspending
 does not cancel active Jobs; wait for them before migration or changing traffic.
 Cron workloads do not use replica scaling, HPA, Service, Gateway routes, spread
-or PVC mounts. The dashboard reports schedule configured/suspended, not a
+or PVC mounts. Native status reports schedule configured/suspended, not a
 successful run; inspect native CronJob/Job status with kubectl. The [migration
 workflow](native-migration.md) can stage standard legacy schedules safely.
 
@@ -354,9 +354,10 @@ The native data model supports prebuilt-image web/worker applications,
 immutable digest Release promotion and rollback, Kubernetes rolling updates,
 HPA, optional Gateway API routes, restart-safe reconciliation and bounded
 observed status. Additional opt-in slices include the native Build pipeline
-(using an external BuildKit), live responsive dashboard, authenticated team
-access/mutations, tenant isolation, protected release promotion and external
-retention. Kubernetes authentication, RBAC and admission remain authoritative.
+(using an external BuildKit), tenant isolation, protected release promotion
+and external retention. The legacy dashboard provides the merged native view
+(status, logs, pods, resource usage and migration actions). Kubernetes
+authentication, RBAC and admission remain authoritative.
 There is no native control-plane dependency on PostgreSQL, Redis or an
 object-storage endpoint. Provision stateful data services outside the control
 plane and pass their connection configuration through namespace-local Secrets.
@@ -428,7 +429,7 @@ Argo/GitOps tools can operate the native CRDs through the Kubernetes API.
 
 ## Metrics and observability
 
-The operator, Build controller and dashboard expose opt-in Prometheus metrics
+The operator and Build controller expose opt-in Prometheus metrics
 on `--metrics-address` without affecting reconciliation when the listener is
 unavailable. The sample manifests enable port 9090. See [native observability](native-observability.md)
 for metric names, cardinality/security rules and optional ServiceMonitor/PrometheusRule resources.
@@ -437,27 +438,26 @@ for metric names, cardinality/security rules and optional ServiceMonitor/Prometh
 
 For Git-to-image builds with independently provisioned BuildKit, see [native build pipeline](native-build.md). The base operator remains build-independent.
 
-## Native live dashboard
+## Native dashboard
 
-The default loopback-only [native live dashboard](native-dashboard.md) watches scoped resources and streams updates to a responsive browser UI without a Luncur database. The optional [team access](native-dashboard-team.md) and [mutation API](native-dashboard-mutations.md) require caller authorization.
+The separate native dashboard process and its standalone deployment were
+removed. Use the legacy dashboard's migration views for native Applications,
+routes, logs, pods and resource usage.
 
 ### Automated failover verification
 
 The Kind pull-request workflow builds the Luncur binary from the commit under
-test and installs the two-replica operator and loopback-only dashboard with
-their real namespace-scoped RBAC. The HA end-to-end scenario:
+test and installs the two-replica operator with its real namespace-scoped
+RBAC. The HA end-to-end scenario:
 
 * Identifies the current leader via the coordination Lease, deletes its Pod,
   writes a new desired replica count and waits for another live Pod to hold the
   Lease and reconcile the write without replacing the application's Deployment.
-* Opens an SSE connection to each dashboard Pod, removes one, confirms its
-  stream disconnects, and observes fresh state through the surviving replica
-  and a new snapshot connection without a shared session/cache.
 * Rolls the operator Deployment and verifies another successful reconcile,
   retaining the original application Deployment UID.
 
-The operator, build operator and dashboard manifests each protect one replica
-from voluntary eviction with a PodDisruptionBudget. A PDB does not prevent
+The operator and build operator manifests each protect one replica from
+voluntary eviction with a PodDisruptionBudget. A PDB does not prevent
 involuntary Pod/node loss, guarantee a zero-downtime rollout or make a
 single-node Kubernetes control plane highly available. This CI test exercises
 process failover on a disposable cluster; validate control-plane quorum,

@@ -6,7 +6,7 @@ bundle, with no new service, database, custom tenancy CRD or cluster-wide RBAC.
 It does **not** contact the API server or create anything by itself. Use it for
 new application namespaces; it does not migrate the legacy Luncur panel,
 adopt an existing namespace, provision external infrastructure or configure
-a dashboard/identity gateway.
+the legacy dashboard's identity gateway.
 
 ## Provision a tenant
 
@@ -192,13 +192,10 @@ tenant-specific admission policy or image verification.
 
 Builds are not installed by this command. Keep builds in a separate
 restricted namespace with independent registry/BuildKit credentials and
-quotas; see [native build](native-build.md). Likewise a team dashboard is
-optional: deploy the [team access](native-dashboard-team.md) overlay scoped
-to exactly this tenant with a dedicated read-only cache ServiceAccount and
-gateway origin. The generated viewer/writer roles cover the application-only
-dashboard watch scope. Build readers need separately scoped permissions.
-Do not reuse a dashboard watching a different team's namespace or expose a
-cluster-wide cache.
+quotas; see [native build](native-build.md). The generated viewer/writer
+roles cover the application-only dashboard watch scope; build readers need
+separately scoped permissions. Do not expose the legacy dashboard publicly
+before its OIDC/TLS and RBAC controls are configured and verified.
 
 ## Verification and limitations
 

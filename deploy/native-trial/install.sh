@@ -44,9 +44,7 @@ m=$root/manifests
 "${k[@]}" create -f "$m/application-crd.yaml" -f "$m/release-crd.yaml"
 "${k[@]}" wait --for=condition=Established --timeout=60s crd/applications.luncur.dev crd/releases.luncur.dev
 "${k[@]}" create -f "$m/operator.yaml"
-"${k[@]}" create -f "$m/dashboard.yaml"
 "${k[@]}" -n luncur-trial-system rollout status deployment/luncur-native --timeout=180s
-"${k[@]}" -n luncur-trial-system rollout status deployment/luncur-native-dashboard --timeout=180s
 "${k[@]}" create -f "$m/hello.yaml"
 "${k[@]}" -n luncur-trial-apps wait --for=condition=Ready --timeout=180s application/hello
-printf '\nNative trial %s ready. Dashboard: use loopback kubectl port-forward and SSH tunnel (README.md).\n' "$sha"
+printf '\nNative trial %s ready. Manage it from the legacy dashboard after migrating or inspect with kubectl (README.md).\n' "$sha"

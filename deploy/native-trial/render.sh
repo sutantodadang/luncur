@@ -17,7 +17,6 @@ render() {
       -e 's/imagePullPolicy: IfNotPresent/imagePullPolicy: Never/g' "$1"
 }
 render "$root/deploy/native/operator.yaml" > "$out/operator.yaml"
-render "$root/deploy/native-dashboard/base/dashboard.yaml" > "$out/dashboard.yaml"
 sed -e 's/luncur-apps/luncur-trial-apps/g' -e 's/replicas: 2/replicas: 1/' \
   "$root/deploy/native/examples/application.yaml" > "$out/hello.yaml"
 cp "$root/deploy/native/application-crd.yaml" "$root/deploy/native/release-crd.yaml" "$out/"

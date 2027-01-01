@@ -49,17 +49,6 @@ jobs:
           cd "$RUNNER_TEMP/trial/bundle"
           kind load image-archive image.tar --name "$(kind get clusters)"
           bash install.sh --kubeconfig "$HOME/.kube/config" --context "$(kubectl config current-context)" --confirm-disposable
-      - name: Verify live scaling without reconnect
-        run: |
-          kubectl -n luncur-trial-system port-forward --address 127.0.0.1 deployment/luncur-native-dashboard 18080:8080 > "$RUNNER_TEMP/trial-port-forward.log" 2>&1 &
-          forward=$!
-          trap 'kill "$forward" 2>/dev/null || true' EXIT
-          for attempt in {1..30}; do
-            if curl -fsS http://127.0.0.1:18080/readyz; then break; fi
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:18080/
-          python3 deploy/native-trial/smoke.py
       - name: Verify installer refuses a repeat install
         run: |
           cd "$RUNNER_TEMP/trial/bundle"

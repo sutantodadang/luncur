@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sutantodadang/luncur/internal/kube"
+	"github.com/sutantodadang/luncur/internal/nativemigration"
 	"github.com/sutantodadang/luncur/internal/render"
 	"github.com/sutantodadang/luncur/internal/store"
 	"github.com/sutantodadang/luncur/internal/templates"
@@ -891,7 +892,9 @@ func (s *server) renderAppDetail(w http.ResponseWriter, r *http.Request, u store
 	var latestSeq int64
 	var latestImageRef, latestFailReason string
 	var nativeView map[string]any
+	var nativeStatus *nativemigration.Status
 	if st, ok := s.nativeMigrationStatuses(r.Context())[env.Namespace+"/"+a.Name]; ok {
+		nativeStatus = &st
 		status = uiNativeStatus(st.Phase)
 		nativeView = map[string]any{
 			"Namespace": st.Namespace, "Name": st.Name, "Source": st.Source,
@@ -981,14 +984,22 @@ func (s *server) renderAppDetail(w http.ResponseWriter, r *http.Request, u store
 	var metrics appMetricsView
 	var pods []kube.PodInfo
 	if tab == tabOverview || tab == tabObserve {
-		metrics, err = s.appMetricsData(r.Context(), p, env, a)
+		if nativeStatus != nil {
+			metrics, err = s.nativeAppMetricsData(r.Context(), a, *nativeStatus)
+		} else {
+			metrics, err = s.appMetricsData(r.Context(), p, env, a)
+		}
 		if err != nil {
 			log.Printf("ui app metrics: %v", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
 		if s.kube != nil {
-			if list, err := s.kube.AppPodInfos(r.Context(), env.Namespace, a.Name); err == nil {
+			if nativeStatus != nil {
+				if list, err := s.kube.PodInfos(r.Context(), nativeStatus.Namespace, "luncur.dev/application-uid="+nativeStatus.UID); err == nil {
+					pods = list
+				}
+			} else if list, err := s.kube.AppPodInfos(r.Context(), env.Namespace, a.Name); err == nil {
 				pods = list
 			}
 		}
