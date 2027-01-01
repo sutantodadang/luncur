@@ -75,6 +75,18 @@ type Plan struct {
 	ID                   string        `json:"planID"`
 }
 
+func (r Request) validateNamespaces() error {
+	for _, ns := range []string{r.SourceNamespace, r.TargetNamespace} {
+		if len(validation.IsDNS1123Label(ns)) != 0 || ns == "default" || strings.HasPrefix(ns, "kube-") || ns == "luncur-native-system" || ns == "luncur-system" {
+			return fmt.Errorf("explicit non-system source and target namespaces required")
+		}
+	}
+	if r.SourceNamespace == r.TargetNamespace {
+		return fmt.Errorf("source and target namespace must differ")
+	}
+	return nil
+}
+
 func (r Request) validate() error {
 	if r.ReleaseName != "" && len(validation.IsDNS1123Subdomain(r.ReleaseName)) != 0 {
 		return fmt.Errorf("target Release name must be a DNS subdomain")
@@ -85,13 +97,8 @@ func (r Request) validate() error {
 	if r.WorkloadKind == "cron" && len(r.Name) > 45 {
 		return fmt.Errorf("cron application name must not exceed 45 characters")
 	}
-	for _, ns := range []string{r.SourceNamespace, r.TargetNamespace} {
-		if len(validation.IsDNS1123Label(ns)) != 0 || ns == "default" || strings.HasPrefix(ns, "kube-") || ns == "luncur-native-system" || ns == "luncur-system" {
-			return fmt.Errorf("explicit non-system source and target namespaces required")
-		}
-	}
-	if r.SourceNamespace == r.TargetNamespace {
-		return fmt.Errorf("source and target namespace must differ")
+	if err := r.validateNamespaces(); err != nil {
+		return err
 	}
 	if len(r.Name) > 55 || len(validation.IsDNS1035Label(r.Name)) != 0 {
 		return fmt.Errorf("application name must be a DNS label beginning with a letter (max 55 characters)")

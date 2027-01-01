@@ -18,9 +18,9 @@ cutover. The plan is intentionally conservative.
 | Legacy capability | Native support / migration handling |
 | --- | --- |
 | Web/worker Deployment and single TCP Service | Supported: digest pin, replicas, CPU/memory, standard probes, service port, bounded preStop sleep and standard soft topology spread. |
-| Environment / image pull secrets | Same-name target references must be independently provisioned; data and type are checked in memory. No values or hashes of values are printed or written. Inline env and optional/interleaved envFrom are blocked. |
+| Environment / image pull secrets | Same-name target references can be created with `copy-config` or independently provisioned; data and type are checked in memory. No values or hashes of values are printed or written. Inline env and optional/interleaved envFrom are blocked. |
 | CPU HPA | Standard CPU utilization only. Stage without HPA; reviewed bounds restored only by explicit activation. |
-| Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API exists; migration never changes traffic. Review hostname/port mapping, DNS dependencies, TLS, ingress and NetworkPolicy manually. |
+| Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API route cutover exists for supported legacy Ingress shapes after the target is Ready. Legacy Ingress, DNS and TLS are never modified; review Gateway listeners, TLS, DNS dependencies and NetworkPolicy before switching public traffic. |
 | Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
 | Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Actual data copy, CSI backup/restore and addon-specific data remain external. |
 | Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; standard NVIDIA GPU requests and legacy placement are supported; ad-hoc Jobs can be explicitly created from a reviewed Release using the manual Job CLI. Automatic legacy Job conversion, model-specific command/env, and distributed training remain unsupported. |
@@ -152,6 +152,69 @@ luncur migrate native apply web --source-namespace=luncur-acme \
   -n acme-native --context=prod --plan-id="$PLAN_ID"
 
 luncur migrate native status web -n acme-native --context=prod
+```
+
+To review every legacy-managed Deployment and CronJob in a source namespace
+without writing anything, run a read-only batch plan:
+
+```sh
+luncur migrate native plan --all --source-namespace=luncur-acme \
+  -n acme-native --context=prod > migration-plans.json
+
+luncur migrate native status --all -n acme-native --context=prod
+```
+
+The batch output contains one independently fingerprinted plan per application,
+sorted by name and bounded to 100 workloads. `--all` rejects per-application
+overrides (`--image`, `--release`, `--workload-kind`); plan those applications
+individually. A name shared by a legacy Deployment and CronJob is blocked
+instead of selecting one. Review every blocker and warning before applying.
+`status --all` lists only migration-owned Applications in the target namespace
+and still shows each application's staged state separately.
+
+After reviewing the batch file, preflight all plans and stage every Application
+in one command:
+
+```sh
+luncur migrate native apply --all --plan-file=migration-plans.json \
+  -n acme-native --context=prod --dry-run
+
+luncur migrate native apply --all --plan-file=migration-plans.json \
+  -n acme-native --context=prod
+```
+
+Batch apply runs server-side dry-run admission for every plan before creating
+any object. A failed preflight writes nothing. During the create loop a later
+failure stops remaining writes and reports already-staged items, which can be
+removed with batch rollback using the same plan file:
+
+```sh
+luncur migrate native rollback --all --plan-file=migration-plans.json \
+  -n acme-native --context=prod --dry-run
+
+luncur migrate native rollback --all --plan-file=migration-plans.json \
+  -n acme-native --context=prod
+```
+
+Batch rollback checks every live Application against the reviewed plan ID and
+untouched staged state before deleting anything; it never removes activated
+Applications, legacy resources or copied configuration.
+
+## Copy referenced configuration
+
+`copy-config` copies only the ConfigMaps and Secrets directly referenced by the
+supported legacy workload's envFrom and imagePullSecrets into the restricted
+target namespace. It is create-only and idempotent: identical target objects are
+reported unchanged, differing targets are refused, and configuration values are
+never printed. Delete manually provisioned/created target objects yourself;
+migration rollback does not remove them.
+
+```sh
+luncur migrate native copy-config web --source-namespace=luncur-acme \
+  -n acme-native --context=prod --dry-run
+
+luncur migrate native copy-config web --source-namespace=luncur-acme \
+  -n acme-native --context=prod
 ```
 
 Use the same `--image` argument for plan and apply when pinning an image.
@@ -293,6 +356,38 @@ After activation, remove/switch traffic deliberately, quiesce the target
 legacy traffic/workload through its owner. Test the recovery procedure
 before enabling production writes. Never restart both stateful consumers at
 once.
+
+## Public Gateway route cutover
+
+After the activated target Application reports Ready, attach an explicitly
+reviewed native Gateway route derived from the supported legacy Ingress shape:
+
+```sh
+luncur migrate native route web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID" \
+  --gateway=public --gateway-namespace=gateway-system --dry-run
+
+luncur migrate native route web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID" \
+  --gateway=public --gateway-namespace=gateway-system
+```
+
+Route cutover verifies reviewed plan identity, live namespaces, target Ready
+status, an unchanged target spec, the supported legacy Ingress shape (one rule
+per host, `/` Prefix to the legacy app Service on port 80, at most 16 hosts),
+and an existing live target Gateway. It patches `spec.route` with UID and
+resourceVersion preconditions after server-side dry-run admission and records
+the route digest. It does not modify legacy Ingress, DNS, TLS or Gateway
+listeners. Verify route acceptance and switch public traffic deliberately.
+Remove only a migration-recorded route (refuses edited routes and other drift):
+
+```sh
+luncur migrate native route web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID" --remove --dry-run
+
+luncur migrate native route web -n acme-native --context=prod \
+  --plan-file=migration-plan.json --uid="$TARGET_UID" --remove
+```
 
 ## Release gates
 
