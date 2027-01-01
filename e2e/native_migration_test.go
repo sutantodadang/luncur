@@ -29,7 +29,7 @@ import (
 
 func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Interface) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
 	kube, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
@@ -201,6 +201,153 @@ func exerciseNativeMigration(t *testing.T, cfg *rest.Config, client dynamic.Inte
 	}
 	exerciseNativeExistingPVC(t, ctx, kube, client, req.TargetNamespace)
 	exerciseNativeCronMigration(t, ctx, kube, client, req.SourceNamespace, req.TargetNamespace)
+	exerciseNativeWebCutover(t, ctx, kube, client, req.SourceNamespace, req.TargetNamespace)
+}
+
+// Exercises the activated-then-deactivated web path through the real
+// controller: review, stage, source stop, activation, rollback refusal,
+// deactivation, and drain verification. Native migration route cutover stays
+// covered by the unit tests in internal/nativemigration.
+func exerciseNativeWebCutover(t *testing.T, ctx context.Context, kube kubernetes.Interface, client dynamic.Interface, source, target string) {
+	t.Helper()
+	req := nativemigration.Request{SourceNamespace: source, TargetNamespace: target, Name: "cutover"}
+	raw, err := render.Render(render.Input{AppName: req.Name, Namespace: source, Image: "registry.invalid/cutover@sha256:" + strings.Repeat("b", 64), Host: "cutover.example.com", Port: 8080, Replicas: 1, CPUMilli: 100, MemoryMB: 128, HealthPath: "/health", PreStopSleep: 5, Security: "restricted"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sourceDep *appsv1.Deployment
+	for _, obj := range raw.Objects {
+		switch obj.Kind {
+		case "Deployment":
+			var d appsv1.Deployment
+			if err = json.Unmarshal(obj.JSON, &d); err != nil {
+				t.Fatal(err)
+			}
+			sourceDep, err = kube.AppsV1().Deployments(source).Create(ctx, &d, metav1.CreateOptions{})
+		case "Service":
+			var svc corev1.Service
+			if err = json.Unmarshal(obj.JSON, &svc); err != nil {
+				t.Fatal(err)
+			}
+			_, err = kube.CoreV1().Services(source).Create(ctx, &svc, metav1.CreateOptions{})
+		default:
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = wait.PollUntilContextCancel(ctx, 200*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		pods, e := kube.CoreV1().Pods(source).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name})
+		if e != nil {
+			return false, e
+		}
+		return len(pods.Items) > 0, nil
+	}); err != nil {
+		t.Fatal("legacy fixture Pod not created:", err)
+	}
+	s := nativemigration.Service{Kube: kube, Dynamic: client}
+	p, err := s.Plan(ctx, req)
+	if err != nil || len(p.Blockers) > 0 {
+		t.Fatalf("web cutover plan: %v %+v", err, p.Blockers)
+	}
+	st, err := s.Apply(ctx, req, p.ID, false)
+	if err != nil || !st.Staged {
+		t.Fatalf("web cutover stage: %+v %v", st, err)
+	}
+	deps := kube.AppsV1().Deployments(target)
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		d, e := deps.Get(ctx, "native-"+req.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(e) {
+			return false, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		return d.Spec.Replicas != nil && *d.Spec.Replicas == 0, nil
+	}); err != nil {
+		t.Fatal("staged web Deployment not ready:", err)
+	}
+	apps := client.Resource(native.ApplicationGVR).Namespace(target)
+	awaitObserved := func() {
+		t.Helper()
+		if err := wait.PollUntilContextCancel(ctx, 200*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+			a, e := apps.Get(ctx, req.Name, metav1.GetOptions{})
+			if e != nil {
+				return false, e
+			}
+			gen, _, _ := unstructured.NestedInt64(a.Object, "status", "observedGeneration")
+			return gen == a.GetGeneration(), nil
+		}); err != nil {
+			t.Fatal("settled Application status not observed:", err)
+		}
+	}
+	awaitObserved()
+	scale, err := kube.AppsV1().Deployments(source).GetScale(ctx, req.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scale.Spec.Replicas = 0
+	if _, err = kube.AppsV1().Deployments(source).UpdateScale(ctx, req.Name, scale, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		pods, e := kube.CoreV1().Pods(source).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=" + req.Name})
+		if e != nil {
+			return false, e
+		}
+		return len(pods.Items) == 0, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	proposed, err := s.Activate(ctx, p, st.UID, true, false)
+	if err != nil || proposed.Staged || proposed.Replicas != 1 {
+		t.Fatalf("web activation admission dry-run: %+v %v", proposed, err)
+	}
+	if unchanged, err := s.Status(ctx, target, req.Name); err != nil || !unchanged.Staged || unchanged.Replicas != 0 {
+		t.Fatalf("web activation dry-run persisted: %+v %v", unchanged, err)
+	}
+	active, err := s.Activate(ctx, p, st.UID, false, false)
+	if err != nil || active.Staged || active.Deactivated || active.Replicas != 1 || active.UID != st.UID {
+		t.Fatalf("web activation: %+v %v", active, err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		d, e := deps.Get(ctx, "native-"+req.Name, metav1.GetOptions{})
+		if e != nil {
+			return false, e
+		}
+		return d.Spec.Replicas != nil && *d.Spec.Replicas == 1, nil
+	}); err != nil {
+		t.Fatal("activated web Deployment not reconciled:", err)
+	}
+	awaitObserved()
+	if err = s.Rollback(ctx, target, req.Name, st.UID); err == nil {
+		t.Fatal("rollback must refuse an activated web workload")
+	}
+	deactivation, err := s.Deactivate(ctx, p, st.UID, true)
+	if err != nil || !deactivation.Deactivated || deactivation.Replicas != 0 || deactivation.Drained {
+		t.Fatalf("web deactivation dry-run: %+v %v", deactivation, err)
+	}
+	if unchanged, err := s.Status(ctx, target, req.Name); err != nil || unchanged.Deactivated || unchanged.Replicas != 1 {
+		t.Fatalf("web deactivation dry-run persisted: %+v %v", unchanged, err)
+	}
+	inactive, err := s.Deactivate(ctx, p, st.UID, false)
+	if err != nil || !inactive.Deactivated || inactive.Replicas != 0 {
+		t.Fatalf("web deactivation: %+v %v", inactive, err)
+	}
+	if err = wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		drained, e := s.VerifyDrained(ctx, p, st.UID)
+		return e == nil && drained.Drained && drained.Deactivated && drained.Replicas == 0, nil
+	}); err != nil {
+		t.Fatalf("web workload not drained: %v", err)
+	}
+	if err = s.Rollback(ctx, target, req.Name, st.UID); err == nil {
+		t.Fatal("deactivated web workload must not become abandonable staging")
+	}
+	legacy, err := kube.AppsV1().Deployments(source).Get(ctx, req.Name, metav1.GetOptions{})
+	if err != nil || legacy.UID != sourceDep.UID || legacy.Spec.Replicas == nil || *legacy.Spec.Replicas != 0 {
+		t.Fatalf("legacy web source changed unexpectedly: %v", err)
+	}
 }
 
 // The claim is deliberately Pending with no automatic provisioner; zero

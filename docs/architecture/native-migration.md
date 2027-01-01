@@ -154,6 +154,11 @@ or run the legacy upgrade command with an experimental build.
    a digest-pinned registry image and [tenant provisioning](native-tenancy.md)
    to render an additional tenant. Never overwrite shared CRDs or deploy
    two independently elected operators against one namespace.
+   A version candidate tag also runs the Native trial workflow for the same
+   commit, so the bundle's standalone CLI and local operator image match the
+   candidate server installed through Settings → Update. Confirm `COMMIT`
+   against the reviewed tag commit before using it; the matching bundle still
+   does not authorize cutover or change the default runtime.
 4. Run the bundled binary directly (`./luncur migrate native ...`), using
    explicit source/target namespace and context, first for an audited low-risk
    application. The existing panel and its data are not overwritten. Run

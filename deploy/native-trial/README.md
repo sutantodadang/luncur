@@ -19,6 +19,11 @@ installation, not an upgrade or migration of an existing Luncur instance.
   that its regular CI and docs checks are green. The checksum detects
   corruption; it is not an independent signature or provenance attestation.
 
+Pushing a version or candidate tag (for example `v0.10.0-rc.1`) runs this
+workflow for that commit as well. Use the run whose `COMMIT` matches the
+reviewed candidate commit; the package is still an Actions artifact, not a
+stable runtime switch or a GitHub Release.
+
 Unzip the GitHub Actions artifact (if downloaded as a ZIP), then:
 
 ```sh
