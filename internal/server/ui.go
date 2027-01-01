@@ -34,6 +34,7 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ui/ticker", s.uiPage(s.handleUITicker))
 	mux.HandleFunc("GET /ui/transcript", s.uiPage(s.handleUITranscript))
 	mux.HandleFunc("GET /ui/settings", s.uiPage(s.handleUISettings))
+	mux.HandleFunc("GET /ui/settings/native-migration", s.uiPage(s.handleUINativeMigration))
 	mux.HandleFunc("POST /ui/settings", s.uiPage(s.handleUISettingsSet))
 	settingsrouters.RegisterSettingSecretRoute(mux, s.settingSecrets, isUISealedSetting, s.uiAdminPage)
 	mux.HandleFunc("POST /ui/settings/update", s.uiPage(s.handleUISettingsUpdate))

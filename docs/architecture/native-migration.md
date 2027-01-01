@@ -529,3 +529,31 @@ luncur migrate native route web -n acme-native --context=prod \
   successful schema check is **not** a passing infrastructure drill.
 - [ ] Legacy installer/database remains supported through the transition;
   native mode is not made default by this change.
+
+### Legacy dashboard upgrade readiness
+
+A compatibility server version can be installed through the existing **Settings
+→ Update** form by entering its published image tag. This only rolls the legacy
+Deployment; it does not change the runtime, create native CRDs, or migrate
+workloads. A release candidate (for example, `vX.Y.Z-rc.1`, with actual numeric
+version components) is an explicit opt-in: the release workflow publishes the
+versioned images and marks the GitHub release as a prerelease without updating
+any of the three stable `:latest` image aliases. The normal CLI latest-release
+lookup continues to select a stable release. A prerelease is not a production
+acceptance result.
+
+After installing a compatible version, open **Settings → Native migration →
+Review migration readiness** as an install administrator. The report reads a
+consistent metadata transaction from the running legacy database (including
+committed WAL changes) and can be downloaded as redacted JSON. It contains
+project/environment mappings, application review flags, dependency counts and
+history counts but no raw environment values, tokens, credentials or log paths.
+The live page is capped at 1,000 records per section; use the offline inventory
+command with a consistent backup and a reviewed limit for larger installations.
+
+The report is not a backup, an admission check, or a live workload plan. It
+never authorizes staging, changes traffic, retires a legacy workload, or flips
+the default runtime. Continue with the separately reviewed bootstrap, per-app
+migration, data restoration, route acceptance and rollback procedures above.
+Do not expose the native dashboard publicly before OIDC/TLS and RBAC are
+configured and verified.
