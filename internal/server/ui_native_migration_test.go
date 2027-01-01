@@ -153,6 +153,7 @@ func TestUINativeMigrationPlanAndActionGuards(t *testing.T) {
 		{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}:          "PodDisruptionBudgetList",
 		{Group: "batch", Version: "v1", Resource: "cronjobs"}:                       "CronJobList",
 		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}: "HTTPRouteList",
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}:   "GatewayList",
 	})
 	dataDir := t.TempDir()
 	srv := newHTTPTest(t, Deps{Store: st, Sealer: sealer, Kube: kube.NewForTest(dyn, cs), DataDir: dataDir})
@@ -169,7 +170,7 @@ func TestUINativeMigrationPlanAndActionGuards(t *testing.T) {
 	adminCookie := uiSessionCookie(t, st, admin.ID)
 	memberCookie := uiSessionCookie(t, st, member.ID)
 	actionURL := srv.URL + "/ui/settings/native-migration/action"
-	form := url.Values{"action": {"plan"}, "source_namespace": {source}, "name": {"web"}, "target_namespace": {target}}
+	form := url.Values{"action": {"plan"}, "source_namespace": {source}, "name": {"web"}, "copy_config": {"1"}}
 	resp := uiPost(t, client, actionURL, csrf, memberCookie, form)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
@@ -211,5 +212,34 @@ func TestUINativeMigrationPlanAndActionGuards(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "err=") {
 		t.Fatalf("wrong plan id accepted: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	gwForm := url.Values{"action": {"create-gateway"}, "target_namespace": {target}, "gateway_name": {"public"}, "gateway_class": {"seimbang"}}
+	resp = uiPost(t, client, actionURL, csrf, adminCookie, gwForm)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/ui/settings/native-migration" {
+		t.Fatalf("create gateway: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	gw, err := dyn.Resource(schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}).Namespace(target).Get(t.Context(), "public", metav1.GetOptions{})
+	if err != nil || gw.GetName() != "public" {
+		t.Fatalf("gateway not created: %v", err)
+	}
+}
+
+func TestResolveMigrationImageFromRunningPod(t *testing.T) {
+	t.Parallel()
+	digest := "sha256:" + strings.Repeat("a", 64)
+	image := "registry.example.com/web@" + digest
+	cs := kubefake.NewSimpleClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "luncur-acme"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "registry.example.com/web:1"}}}}}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "luncur-acme", Labels: map[string]string{"app.kubernetes.io/name": "web"}}, Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "app", ImageID: "docker-pullable://" + image}}}},
+	)
+	got, err := resolveMigrationImage(t.Context(), cs, nativemigration.Request{SourceNamespace: "luncur-acme", Name: "web"})
+	if err != nil || got != image {
+		t.Fatalf("resolve image: %q %v", got, err)
+	}
+	digestSource := "registry.example.com/web@" + digest
+	cs2 := kubefake.NewSimpleClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "luncur-acme"}, Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: digestSource}}}}}})
+	if got, err := resolveMigrationImage(t.Context(), cs2, nativemigration.Request{SourceNamespace: "luncur-acme", Name: "web"}); err != nil || got != "" {
+		t.Fatalf("digest source should stay unchanged: %q %v", got, err)
 	}
 }
