@@ -480,24 +480,36 @@ func (s Service) Rollback(ctx context.Context, namespace, name, expectedUID stri
 		return fmt.Errorf("explicit --uid from migration status required")
 	}
 	r := s.Dynamic.Resource(native.ApplicationGVR).Namespace(namespace)
-	a, err := r.Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	if !status(a).Staged || a.GetAnnotations()[annotationPlan] == "" || string(a.GetUID()) != expectedUID || a.GetResourceVersion() == "" {
-		return fmt.Errorf("refusing rollback: wrong UID or staging Application changed/activated")
-	}
 	ns, err := s.Kube.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
 	if err != nil {
 		return err
 	}
-	if string(ns.UID) != a.GetAnnotations()["luncur.dev/migration-target-namespace-uid"] {
-		return fmt.Errorf("target namespace identity changed")
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		a, err := r.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if !status(a).Staged || a.GetAnnotations()[annotationPlan] == "" || string(a.GetUID()) != expectedUID || a.GetResourceVersion() == "" {
+			return fmt.Errorf("refusing rollback: wrong UID or staging Application changed/activated")
+		}
+		if string(ns.UID) != a.GetAnnotations()["luncur.dev/migration-target-namespace-uid"] {
+			return fmt.Errorf("target namespace identity changed")
+		}
+		uid := types.UID(expectedUID)
+		rv := a.GetResourceVersion()
+		policy := metav1.DeletePropagationForeground
+		lastErr = r.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}, PropagationPolicy: &policy})
+		if lastErr == nil {
+			return nil
+		}
+		// The controller may write status between Get and Delete. Retry only
+		// a conflict after revalidating the untouched staged object.
+		if !apierrors.IsConflict(lastErr) {
+			return lastErr
+		}
 	}
-	uid := types.UID(expectedUID)
-	rv := a.GetResourceVersion()
-	policy := metav1.DeletePropagationForeground
-	return r.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}, PropagationPolicy: &policy})
+	return lastErr
 }
 
 // Activate restores the reviewed desired replica count/HPA on an untouched
