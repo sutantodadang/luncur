@@ -67,6 +67,11 @@ func (s Service) inventory(ctx context.Context, req Request, checkTarget bool) (
 		if err != nil {
 			return Plan{}, err
 		}
+		if _, e := s.Kube.BatchV1().CronJobs(req.SourceNamespace).Get(ctx, req.Name, metav1.GetOptions{}); e == nil {
+			p.block("same-name legacy CronJob exists; disambiguate before deployment migration")
+		} else if !apierrors.IsNotFound(e) {
+			return Plan{}, e
+		}
 	}
 	p.SourceNamespaceUID, p.TargetNamespaceUID = string(source.UID), string(target.UID)
 	if target.Labels["pod-security.kubernetes.io/enforce"] != "restricted" {
