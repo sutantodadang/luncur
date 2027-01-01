@@ -87,8 +87,12 @@ with sync_playwright() as p:
     assert not errors, errors
     # Optional CronJob and Job tabs update on the same SSE connection.
     page.locator("#nav-cronjobs").click()
+    expect(page.locator("#page-title")).to_have_text("CronJobs")
+    expect(page.locator("#rows .resource-row")).to_have_count(1)
     expect(page.locator("#rows .name")).to_have_text("native-daily")
     page.locator("#nav-jobs").click()
+    expect(page.locator("#page-title")).to_have_text("Jobs")
+    expect(page.locator("#rows .resource-row")).to_have_count(1)
     expect(page.locator("#rows .name")).to_have_text("manual-import")
     expect(page.locator("#rows .summary")).to_have_text("0 / 1 completed")
     assert page.request.post(url + "/__test/job-done").ok
