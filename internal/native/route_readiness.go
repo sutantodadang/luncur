@@ -206,7 +206,7 @@ func VerifyRouteReadiness(ctx context.Context, client dynamic.Interface, ns, nam
 		return out, err
 	}
 	if current.GetUID() != uid || current.GetResourceVersion() != app.GetResourceVersion() {
-		return out, fmt.Errorf("Application changed during route verification; retry")
+		return out, fmt.Errorf("application changed during route verification; retry")
 	}
 	return RouteReadiness{Namespace: ns, Application: name, ApplicationUID: uid, Route: child,
 		Gateway: gns + "/" + gateway.GetName(), Hostnames: slices.Clone(spec.Route.Hostnames), ReadyEndpoints: len(ready), DesiredPods: st.desired}, nil
