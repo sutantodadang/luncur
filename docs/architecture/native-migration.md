@@ -23,7 +23,7 @@ cutover. The plan is intentionally conservative.
 | Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API exists; migration never changes traffic. Review hostname/port mapping, DNS dependencies, TLS, ingress and NetworkPolicy manually. |
 | Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
 | Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Actual data copy, CSI backup/restore and addon-specific data remain external. |
-| Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; standard NVIDIA GPU requests and legacy placement are supported; ad-hoc Jobs, model-specific command/env, and distributed training remain unsupported, and Build Jobs are not general-purpose app Jobs. |
+| Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; standard NVIDIA GPU requests and legacy placement are supported; ad-hoc Jobs can be explicitly created from a reviewed Release using the manual Job CLI. Automatic legacy Job conversion, model-specific command/env, and distributed training remain unsupported. |
 | Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
 | Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; standard app PDB is automatically recreated for replica floors of at least two; custom or overlapping PDBs block migration. Priority and project/environment mapping remain manual. |
 | Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion is manual. Protected tenants can stage using an independently published matching Release. |
@@ -60,6 +60,39 @@ and release history, and dependent services with their owners. Separate
 environments change isolation and project-wide quota semantics; allocate
 the intended capacity explicitly. Use the live cluster plan for each app.
 A report with no review flags is not proof of migration readiness.
+
+## Run a reviewed one-shot workload
+
+Ad-hoc Jobs do not need a Luncur scheduler or another control plane database.
+Publish a digest-pinned Release, review the namespace and configuration
+references, and use the explicit Job runner:
+
+```sh
+# First, use server-side dry-run (default).
+luncur native-job run version-a --context=staging --namespace=team-a \
+  --release-uid=REVIEWED_RELEASE_UID --name=import-20270101-001 \
+  --configmap=import-config --secret=import-credentials --deadline=1800
+# Add --apply only after reviewing the exact run.
+```
+
+The command creates a single exclusive Job name, with zero retry budget,
+a bounded active deadline and finished Job TTL. Kubernetes handles status,
+logs, scheduling and cleanup. Check `kubectl get job`, `kubectl describe job`
+and `kubectl logs job/NAME` in the same context/namespace. Export logs and
+audit events independently before TTL cleanup; do not reuse run names.
+A deadline or zero retry budget is **not** an exactly-once execution
+guarantee; workloads must be idempotent.
+
+The caller must already be a trusted Job launcher, with Release read and Job
+create permissions. Ordinary Application writers, Release publishers and
+the native operator are **not** granted Job creation by this CLI. In protected
+namespaces keep direct Job creation restricted to trusted operators and use
+namespace admission policy for any independent Job automation; direct Job
+creation is not governed by the Application/Release approval webhook.
+The runner never retrieves Secret values or uses a service account token.
+Use a non-root compatible workload image. One-shot jobs may use NVIDIA
+GPU capacity but not PVC mounts or arbitrary command/argument overrides.
+This does not replay legacy Job runs or import old triggers.
 
 ## Prerequisites and boundaries
 

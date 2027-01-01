@@ -125,6 +125,12 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	if app.GetUID() == "" || app.GetNamespace() == "" {
 		return s, fmt.Errorf("application must be persisted in a namespace")
 	}
+	_, hasImage := data["image"]
+	return validateSpec(s, app.GetName(), hasImage, routes)
+}
+
+// validateSpec is shared by declarative Applications and explicit manual Jobs.
+func validateSpec(s Spec, name string, hasImage, routes bool) (Spec, error) {
 	if s.Kind == "" {
 		s.Kind = "web"
 	}
@@ -132,7 +138,7 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 		return s, fmt.Errorf("kind must be web, worker or cron")
 	}
 	if s.Kind == "cron" {
-		if len(app.GetName()) > 45 || s.Cron == nil || s.replicas() != 1 || s.Scaling != nil || len(s.VolumeMounts) > 0 || s.Spread {
+		if len(name) > 45 || s.Cron == nil || s.replicas() != 1 || s.Scaling != nil || len(s.VolumeMounts) > 0 || s.Spread {
 			return s, fmt.Errorf("cron requires schedule, name <=45 characters, and no replica scaling, spread or PVC mounts")
 		}
 		if len(s.Cron.Schedule) > 128 || cronspec.ValidSpec(s.Cron.Schedule) != nil {
@@ -149,7 +155,6 @@ func decodeSpec(app *unstructured.Unstructured, routes bool) (Spec, error) {
 	}
 	// A release is an immutable, UID-pinned reference in the same namespace.
 	// Direct images remain supported for existing Applications.
-	_, hasImage := data["image"]
 	if hasImage == (s.ReleaseRef != nil) {
 		return s, fmt.Errorf("exactly one of image or releaseRef is required")
 	}
@@ -305,7 +310,7 @@ func stringsMap(m map[string]string) map[string]any {
 	return out
 }
 
-func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 	res := map[string]any{"requests": stringsMap(s.Resources.Requests)}
 	if len(s.Resources.Limits) > 0 {
 		res["limits"] = stringsMap(s.Resources.Limits)
@@ -360,7 +365,7 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 	if s.Spread {
 		var constraints []any
 		for _, key := range []string{"kubernetes.io/hostname", "topology.kubernetes.io/zone"} {
-			constraints = append(constraints, map[string]any{"maxSkew": int64(1), "topologyKey": key, "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": map[string]any{"matchLabels": labels(app)}})
+			constraints = append(constraints, map[string]any{"maxSkew": int64(1), "topologyKey": key, "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": map[string]any{"matchLabels": workloadLabels}})
 		}
 		pod["topologySpreadConstraints"] = constraints
 	}
@@ -371,6 +376,11 @@ func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unst
 		}
 		pod["imagePullSecrets"] = refs
 	}
+	return pod
+}
+
+func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	pod := renderPodSpec(s, labels(app))
 	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": map[string]any{"labels": labels(app)}, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
 	if len(s.VolumeMounts) > 0 {
 		spec["strategy"] = map[string]any{"type": "Recreate"}
