@@ -3,9 +3,9 @@
   const $ = id => document.getElementById(id);
   const teamMode = document.documentElement.dataset.teamMode === 'true';
   const mutationsEnabled = teamMode && document.documentElement.dataset.mutations === 'true';
-  const kinds = ['applications', 'deployments', 'builds', 'releases'];
-  const names = {applications: 'Applications', deployments: 'Deployments', builds: 'Builds', releases: 'Releases'};
-  const resources = {applications: 'applications.luncur.dev', deployments: 'deployments.apps', builds: 'builds.luncur.dev', releases: 'releases.luncur.dev'};
+  const kinds = ['applications', 'deployments', 'builds', 'releases', 'cronjobs', 'jobs'];
+  const names = {applications: 'Applications', deployments: 'Deployments', builds: 'Builds', releases: 'Releases', cronjobs: 'CronJobs', jobs: 'Jobs'};
+  const resources = {applications: 'applications.luncur.dev', deployments: 'deployments.apps', builds: 'builds.luncur.dev', releases: 'releases.luncur.dev', cronjobs: 'cronjobs.batch', jobs: 'jobs.batch'};
   const data = new Map(), sources = new Map(), nodes = new Map();
   const pageSize = 50;
   let kind = 'applications', page = 0, connected = false, initialized = false, pendingRender = false;
@@ -142,21 +142,28 @@
     put(node, '.resource-namespace', row.namespace);
     const status = node.querySelector('.phase');
     if (status.textContent !== row.phase) chip(status, row.phase);
-    put(node, '.summary', row.replicasKnown ? row.available + ' / ' + row.desired + ' available' :
-      (row.release ? 'Release ' + row.release : row.owner ? 'App ' + row.owner : row.revision ? 'Pinned revision' : '—'));
+    put(node, '.summary', row.replicasKnown ? row.available + ' / ' + row.desired + (row.kind === 'jobs' ? ' completed' : ' available') :
+      (row.release ? 'Release ' + row.release : row.owner ? (row.kind === 'jobs' ? 'CronJob ' : 'App ') + row.owner : row.revision ? 'Pinned revision' : '—'));
     put(node, '.created', row.created ? new Date(row.created).toLocaleString() : '—');
     put(node, '.image', row.image || (row.release ? 'Release ' + row.release : '—'));
-    put(node, '.revision', row.revision || (row.owner ? 'App ' + row.owner : row.release ? 'Release ' + row.release : '—'));
+    put(node, '.revision', row.revision || (row.owner ? (row.kind === 'jobs' ? 'CronJob ' : 'App ') + row.owner : row.release ? 'Release ' + row.release : '—'));
     put(node, '.command', '$ kubectl -n ' + row.namespace + ' get ' + resources[row.kind] + ' ' + row.name + ' -o yaml');
     const edit = node.querySelector('.edit-app');
     edit.hidden = !editor || row.kind !== 'applications';
     edit.disabled = !editor || !connected || sources.get('applications')?.state !== 'Watching' || row.phase === 'Terminating';
   }
   function render() {
+    if ((kind === 'jobs' || kind === 'cronjobs') && !sources.has(kind)) {
+      choose('applications');
+    }
     const counts = Object.fromEntries(kinds.map(k => [k, 0]));
     for (const row of data.values()) counts[row.kind]++;
     for (const k of kinds) {
       const src = sources.get(k);
+      if (k === 'jobs' || k === 'cronjobs') {
+        $('nav-' + k).hidden = !src;
+        $('total-' + k).hidden = !src;
+      }
       const label = initialized && !src ? 'Not configured' : !connected && initialized ? 'Disconnected' : src ? src.state : 'Syncing';
       const number = initialized && src ? String(counts[k]) : '—';
       $('count-' + k).textContent = number;

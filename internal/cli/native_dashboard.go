@@ -151,6 +151,7 @@ func nativeDashboardCmd() *cobra.Command {
 	}}
 	flags := cmd.Flags()
 	flags.StringVarP(&config.Namespace, "namespace", "n", "luncur-apps", "Application, Release and Deployment namespace")
+	flags.BoolVar(&config.IncludeJobs, "include-jobs", false, "Watch native CronJobs and manual/scheduled Jobs (requires additional namespace list/watch RBAC)")
 	flags.StringVar(&config.BuildNamespace, "build-namespace", "", "Optional Build namespace; omit if native builds are disabled")
 	flags.IntVar(&port, "port", 8080, "HTTP loopback or authenticated HTTPS port")
 	flags.StringVar(&teamURL, "team-url", "", "Opt in to Kubernetes bearer authorization at this public HTTPS origin")

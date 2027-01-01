@@ -58,3 +58,35 @@ LUNCUR_BROWSER_TEST=1 go test ./internal/nativedashboard -run '^TestNativeDashbo
 ```
 
 PR CI includes a native operator Kind watch/SSE round trip and the browser coverage.
+
+## Optional live scheduled and manual job views
+
+Enable `--include-jobs` to add namespace-local CronJob and Job tabs to the
+existing SSE stream. The opt-in adds two shared watches, not a watcher per
+browser or Job. It shows native Application-owned schedules, scheduled Jobs
+from native CronJobs, and explicit `native-job run` Jobs with Release metadata.
+A CronJob Ready status describes a configured schedule, not successful past
+execution. Job state and completion counts reflect Kubernetes status; logs
+and historic results after TTL deletion remain external.
+
+Add the permission to the dashboard's own identity before enabling the
+flag. In team mode **each authorized viewer** also needs list/watch on both
+batch resource types in that application namespace; the existing scope
+authorization remains fail-closed. For example, create a separate
+namespace Role:
+
+```sh
+kubectl -n luncur-apps create role luncur-native-dashboard-jobs \
+  --verb=list,watch --resource=cronjobs.batch,jobs.batch
+kubectl -n luncur-apps create rolebinding luncur-native-dashboard-jobs \
+  --role=luncur-native-dashboard-jobs \
+  --serviceaccount=luncur-native-system:luncur-native-dashboard
+```
+
+Bind the same role only to intended team viewer identities if using team
+mode, and add the flag to your dashboard deployment or CLI. Existing
+installations keep their previous permissions and UI when the flag is
+omitted. Resource labels and owner-reference shapes filter displayed
+objects; they are not independent attestation or per-object authorization.
+The bounded projection excludes raw Pod templates, Secret values and
+arbitrary annotations. The view cannot create, cancel, rerun or mutate Jobs.
