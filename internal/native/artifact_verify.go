@@ -68,7 +68,7 @@ func VerifyReleaseArtifact(ctx context.Context, client dynamic.Interface, namesp
 			return ArtifactRef{}, err
 		}
 		if ref != expected {
-			return ArtifactRef{}, fmt.Errorf("Release UID changed; review the current identity")
+			return ArtifactRef{}, fmt.Errorf("release UID changed; review the current identity")
 		}
 		return findArtifact(spec, uri)
 	}
