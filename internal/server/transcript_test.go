@@ -96,11 +96,11 @@ func TestUITickerScoping(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.AppendAudit("ticker-member@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/memberapp/deploy"); err != nil {
+	if err := testAuditAppend(st, "ticker-member@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/memberapp/deploy"); err != nil {
 		t.Fatal(err)
 	}
 	// A different user's action, appended after — the global latest row.
-	if err := st.AppendAudit("ticker-other@b.co", "POST /ui/projects/{project}/apps/{app}/scale", "/ui/projects/p1/apps/otherapp/scale"); err != nil {
+	if err := testAuditAppend(st, "ticker-other@b.co", "POST /ui/projects/{project}/apps/{app}/scale", "/ui/projects/p1/apps/otherapp/scale"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -139,13 +139,13 @@ func TestUITranscriptRendersChronologicalAndSkipsUnmappable(t *testing.T) {
 	}
 
 	// Oldest first: deploy, then an unmappable settings change, then scale.
-	if err := st.AppendAudit("transcript-member@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/appA/deploy"); err != nil {
+	if err := testAuditAppend(st, "transcript-member@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/appA/deploy"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit("transcript-member@b.co", "POST /ui/settings", "/ui/settings"); err != nil {
+	if err := testAuditAppend(st, "transcript-member@b.co", "POST /ui/settings", "/ui/settings"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit("transcript-member@b.co", "POST /ui/projects/{project}/apps/{app}/scale", "/ui/projects/p1/apps/appB/scale"); err != nil {
+	if err := testAuditAppend(st, "transcript-member@b.co", "POST /ui/projects/{project}/apps/{app}/scale", "/ui/projects/p1/apps/appB/scale"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -184,10 +184,10 @@ func TestUITranscriptScopedToOwnEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := st.AppendAudit("transcript-member2@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/mine/deploy"); err != nil {
+	if err := testAuditAppend(st, "transcript-member2@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/mine/deploy"); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendAudit("transcript-other2@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/notmine/deploy"); err != nil {
+	if err := testAuditAppend(st, "transcript-other2@b.co", "POST /ui/projects/{project}/apps/{app}/deploy", "/ui/projects/p1/apps/notmine/deploy"); err != nil {
 		t.Fatal(err)
 	}
 

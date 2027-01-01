@@ -216,10 +216,10 @@ flips traffic straight back.
 
 How traffic is split:
 
-- **Weighted** (default on K3s): when Traefik's CRDs are installed, a
-  `TraefikService` splits traffic by weight. It sits behind `IngressRoute`s that
-  outrank the app's Ingress for the same hosts. Removing them hands routing
-  back to the untouched Ingress.
+- **Weighted** (default on fresh installs): Seimbang uses a standard Gateway
+  API `HTTPRoute` with weighted backends. The Traefik compatibility path uses a
+  `TraefikService` behind `IngressRoute`s that outrank the app's Ingress for
+  the same hosts. Removing them hands routing back to the untouched Ingress.
 - **Replica ratio** (fallback): without those CRDs, canary pods join the app's
   Service and are scaled to approximate each weight.
 

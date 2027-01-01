@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,11 +200,9 @@ func TestBearerWinsOverCookie(t *testing.T) {
 // uiSessionCookie mints a session token for a user directly against the
 // store (bypassing the /ui/login HTTP round trip) and wraps it as the
 // cookie uiPage expects.
-func uiSessionCookie(t *testing.T, st interface {
-	CreateSessionToken(int64, string) (string, error)
-}, userID int64) *http.Cookie {
+func uiSessionCookie(t *testing.T, st *store.Store, userID int64) *http.Cookie {
 	t.Helper()
-	tok, err := st.CreateSessionToken(userID, "test")
+	tok, err := testTokenService(st).CreateSession(context.Background(), userID, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1154,7 +1153,7 @@ func TestUIRegisterFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv, err := st.CreateInvite("member", admin.ID)
+	inv, err := testInviteService(st).Create(context.Background(), "member", admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1763,7 +1762,7 @@ func TestUIInviteEmailNote(t *testing.T) {
 	if got := resp.Header.Get("Location"); got != "/ui/users?mail=failed" {
 		t.Fatalf("redirect = %q, want /ui/users?mail=failed", got)
 	}
-	invs, err := st.ListInvites()
+	invs, err := testInviteService(st).List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1893,7 +1892,7 @@ func TestUITokensPage(t *testing.T) {
 	// minted by uiSessionCookie (newer). ListTokens is newest-first. (The
 	// helper names its session "test"; the real login flow names it
 	// "session" — the ordering, not the name, identifies it here.)
-	tokens, err := st.ListTokens(u.ID)
+	tokens, err := testTokenService(st).List(context.Background(), u.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1909,7 +1908,7 @@ func TestUITokensPage(t *testing.T) {
 	if resp.StatusCode != http.StatusSeeOther {
 		t.Fatalf("revoke: want 303, got %d", resp.StatusCode)
 	}
-	if left, _ := st.ListTokens(u.ID); len(left) != 1 {
+	if left, _ := testTokenService(st).List(context.Background(), u.ID); len(left) != 1 {
 		t.Fatalf("tokens after revoke = %+v", left)
 	}
 

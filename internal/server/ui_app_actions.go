@@ -14,67 +14,6 @@ import (
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
-// handleUIWebhookEnable is enableWebhook's UI twin: same core, but renders
-// the app page directly (never redirects) so the freshly generated secret
-// rides along on this one response — it must never be persisted in
-// plaintext or appear in a URL/query string.
-func (s *server) handleUIWebhookEnable(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if a.Ejected {
-		http.Error(w, errAppEjected.Error(), http.StatusConflict)
-		return
-	}
-
-	secretHex, err := s.enableWebhook(a)
-	if err != nil {
-		switch {
-		case errors.Is(err, errNotGitApp):
-			http.Error(w, errNotGitApp.Error(), http.StatusBadRequest)
-		case errors.Is(err, errSealerUnavailable):
-			http.Error(w, errSealerUnavailable.Error(), http.StatusServiceUnavailable)
-		default:
-			log.Printf("ui enable webhook: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-		}
-		return
-	}
-	a.WebhookSecret = []byte("x") // renderAppDetail only checks non-nil-ness
-
-	s.renderAppDetail(w, r, u, p, a, tabShip, map[string]any{"WebhookSecretOnce": secretHex})
-}
-
-// handleUIWebhookDisable is disableWebhook's UI twin: clear the secret,
-// then redirect back — nothing sensitive to show, so a normal redirect
-// (unlike enable) is fine here.
-func (s *server) handleUIWebhookDisable(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if a.Ejected {
-		http.Error(w, errAppEjected.Error(), http.StatusConflict)
-		return
-	}
-	if err := s.st.SetWebhookSecret(a.ID, nil); err != nil {
-		log.Printf("ui disable webhook: %v", err)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	flash(w, "ok", "webhook disabled")
-	uiRedirect(w, r, p, a, tabShip)
-}
-
 func (s *server) handleUIScale(w http.ResponseWriter, r *http.Request, u store.User) {
 	p, ok := s.uiProjectWrite(w, r, u)
 	if !ok {
@@ -315,37 +254,6 @@ func (s *server) handleUITraining(w http.ResponseWriter, r *http.Request, u stor
 	uiRedirect(w, r, p, a, tabJobs)
 }
 
-func (s *server) handleUIHealth(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-
-	env, ok := s.uiAppEnv(w, a)
-	if !ok {
-		return
-	}
-	if err := s.setAppHealth(r.Context(), p, env, a, r.PostFormValue("health_path")); err != nil {
-		switch {
-		case errors.Is(err, errAppEjected):
-			http.Error(w, err.Error(), http.StatusConflict)
-		default:
-			http.Error(w, err.Error(), http.StatusBadRequest)
-		}
-		return
-	}
-	flash(w, "ok", "health check saved")
-	uiRedirect(w, r, p, a, tabObserve)
-}
-
 // handleUIGitTokenSet is handleSetGitToken's UI twin: seal+store a
 // private-repo clone token from the app page, redirecting back on success.
 func (s *server) handleUIGitTokenSet(w http.ResponseWriter, r *http.Request, u store.User) {
@@ -443,66 +351,6 @@ func (s *server) handleUIDeploy(w http.ResponseWriter, r *http.Request, u store.
 		return
 	}
 	flash(w, "ok", "deploy started")
-	uiRedirect(w, r, p, a, tabShip)
-}
-
-// handleUIRollback is handleRollback's UI twin: same shared s.rollback
-// core, plain-text statuses instead of a JSON envelope, redirect instead of
-// a 202 body. Guards on s.kube itself (rather than relying on a sentinel
-// out of s.rollback) because applyImageDeploy would otherwise panic on a
-// nil client — mirroring handleRollback's requireKube check.
-func (s *server) handleUIRollback(w http.ResponseWriter, r *http.Request, u store.User) {
-	p, ok := s.uiProjectWrite(w, r, u)
-	if !ok {
-		return
-	}
-	a, ok := s.uiApp(w, r, p)
-	if !ok {
-		return
-	}
-	if s.kube == nil {
-		http.Error(w, "kubernetes is not configured", http.StatusServiceUnavailable)
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	// Unlike the JSON API, the UI form's hidden deploy_id field is always
-	// populated by app.html — an empty or malformed value here is a bad
-	// request, same as before ids became opaque nanoids (ParseInt of "" or
-	// garbage failed the same way).
-	deployID := r.PostFormValue("deploy_id")
-	if !validDeployID(deployID) {
-		http.Error(w, "invalid deploy_id", http.StatusBadRequest)
-		return
-	}
-
-	env, ok := s.uiAppEnv(w, a)
-	if !ok {
-		return
-	}
-	if _, err := s.rollback(r.Context(), p, env, a, u, deployID); err != nil {
-		var missing *errImageMissing
-		var regErr *errRegistryCheck
-		switch {
-		case errors.Is(err, errAppEjected):
-			http.Error(w, err.Error(), http.StatusConflict)
-		case errors.Is(err, store.ErrNotFound):
-			http.Error(w, "no such deployment for this app", http.StatusNotFound)
-		case errors.Is(err, errNoRollbackTarget):
-			http.Error(w, errNoRollbackTarget.Error(), http.StatusConflict)
-		case errors.As(err, &missing):
-			http.Error(w, missing.Error(), http.StatusConflict)
-		case errors.As(err, &regErr):
-			http.Error(w, "could not verify image in registry", http.StatusServiceUnavailable)
-		default:
-			log.Printf("ui rollback: %v", err)
-			http.Error(w, "internal error", http.StatusInternalServerError)
-		}
-		return
-	}
-	flash(w, "ok", "rollback started")
 	uiRedirect(w, r, p, a, tabShip)
 }
 

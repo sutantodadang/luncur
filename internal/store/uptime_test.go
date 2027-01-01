@@ -34,7 +34,10 @@ func TestP95(t *testing.T) {
 
 func TestUptimeSamplesStatsAndDays(t *testing.T) {
 	st, a, _ := uptimeStore(t)
-	now := time.Now().UTC()
+	// Keep the ten-minute sample window inside one UTC day. A wall clock near
+	// midnight splits samples across daily roll-ups and makes `today.Total`
+	// depend on the runner's start time.
+	now := time.Date(2025, 1, 15, 12, 0, 0, 0, time.UTC)
 	for i := 0; i < 10; i++ {
 		ok := i != 3
 		if err := st.AddUptimeSample(a.ID, UptimeSample{At: now.Add(-time.Duration(10-i) * time.Minute), OK: ok, LatencyMS: 10 + i, Code: 200}); err != nil {

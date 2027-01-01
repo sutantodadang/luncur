@@ -32,7 +32,7 @@ func (s *server) handleUILogin(w http.ResponseWriter, r *http.Request) {
 		s.renderPage(w, r, "login.html", map[string]any{"Error": "internal error", "CSRF": s.csrf(w, r)})
 		return
 	}
-	tok, err := s.st.CreateSessionToken(u.ID, "session")
+	tok, err := s.tokens.CreateSession(r.Context(), u.ID, "session")
 	if err != nil {
 		log.Printf("ui session token: %v", err)
 		s.renderPage(w, r, "login.html", map[string]any{"Error": "internal error", "CSRF": s.csrf(w, r)})
@@ -60,7 +60,7 @@ func (s *server) handleUILogout(w http.ResponseWriter, r *http.Request) {
 // looking the invite up fresh so GET and the POST error paths render
 // identically.
 func (s *server) registerPageData(w http.ResponseWriter, r *http.Request, token string, extra map[string]any) map[string]any {
-	inv, err := s.st.GetValidInvite(token)
+	inv, err := s.invites.GetValid(r.Context(), token)
 	data := map[string]any{"CSRF": s.csrf(w, r), "Token": token, "Valid": err == nil, "Role": inv.Role}
 	for k, v := range extra {
 		data[k] = v
@@ -84,7 +84,7 @@ func (s *server) handleUIRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.PostFormValue("token")
-	inv, err := s.st.GetValidInvite(token)
+	inv, err := s.invites.GetValid(r.Context(), token)
 	if err != nil {
 		s.renderPage(w, r, "register.html", s.registerPageData(w, r, token, nil))
 		return
@@ -108,14 +108,14 @@ func (s *server) handleUIRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.st.MarkInviteUsed(token, u.ID); err != nil {
+	if err := s.invites.MarkUsed(r.Context(), token, u.ID); err != nil {
 		// The user account already exists at this point; a failure here
 		// just means the invite could be replayed, not that registration
 		// failed, so we log and continue rather than error out.
 		log.Printf("ui register mark invite used: %v", err)
 	}
 
-	tok, err := s.st.CreateSessionToken(u.ID, "session")
+	tok, err := s.tokens.CreateSession(r.Context(), u.ID, "session")
 	if err != nil {
 		log.Printf("ui register session token: %v", err)
 		s.renderPage(w, r, "register.html", s.registerPageData(w, r, token, map[string]any{"Error": "internal error"}))

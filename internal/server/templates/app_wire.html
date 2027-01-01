@@ -3,7 +3,7 @@
      NOT its own tab (DESIGN.md UX Architecture v3). */}}
 {{define "app_wire"}}
 {{if not .App.Ejected}}
-<div class="card mb-6">
+<div class="card mb-6" id="app-scale-card" data-mutation-section>
 <h2>Scale</h2>
 <form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/scale" class="flex flex-wrap items-end gap-2">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">
@@ -45,7 +45,7 @@
 {{end}}
 
 {{if not .App.Ejected}}
-<div class="card mb-6" id="rollout-policy">
+<div class="card mb-6" id="rollout-policy" data-mutation-section>
 <h2>Rollout</h2>
 <form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/policy" class="flex flex-col gap-3">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">
@@ -88,24 +88,9 @@
 {{end}}
 
 {{if and (not .App.Ejected) (eq .App.Kind "web") (not .App.Internal)}}
-<div class="card mb-6">
+<div class="card mb-6" id="app-domains-card" data-mutation-section>
 <h2>Domains</h2>
-<table class="tbl"><tr><th>Hostname</th><th>Cert</th><th>Expires</th><th></th></tr>
-{{range .Domains}}<tr>
-  <td>{{.Hostname}}</td>
-  <td><span class="status-{{.CertStatus}}">{{.CertStatus}}</span>{{if .CertError}} — {{.CertError}}{{end}}</td>
-  <td>{{.CertExpiresAt}}</td>
-  <td class="flex items-center gap-2">
-    {{if eq .CertStatus "failed"}}<form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/domains/retry">
-    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-    <input type="hidden" name="hostname" value="{{.Hostname}}"><button type="submit" class="btn-ghost">retry</button>
-  </form>{{end}}
-  <form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/domains/delete">
-    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
-    <input type="hidden" name="hostname" value="{{.Hostname}}"><button type="submit" class="btn-danger" hx-confirm="Delete domain {{.Hostname}}? This cannot be undone.">remove</button>
-  </form></td>
-</tr>{{end}}
-</table>
+{{template "domains-live" .}}
 <form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/domains" class="mt-3 flex flex-wrap items-center gap-2">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">
   <input class="input w-auto flex-1" name="hostname" placeholder="www.example.com" required>
@@ -117,9 +102,9 @@
 {{end}}
 
 {{if not .App.Ejected}}
-<div class="card mb-6">
+<div class="card mb-6" id="app-env-card" data-mutation-section>
 <h2>Environment</h2>
-<table class="tbl">{{range $i, $env := .EnvVars}}<tr><td><code>{{$env.Key}}</code></td><td class="flex flex-wrap items-center gap-2">
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl">{{range $i, $env := .EnvVars}}<tr><td><code>{{$env.Key}}</code></td><td class="flex flex-wrap items-center gap-2">
   <input id="env-secret-{{$i}}" class="input min-w-48 flex-1 font-mono text-xs" type="password" value="{{$env.Value}}" readonly autocomplete="off">
   <button type="button" class="btn-ghost" aria-label="Show {{$env.Key}}" aria-pressed="false" onclick="luncurToggleSecret(this, 'env-secret-{{$i}}')">show</button>
   <button type="button" class="btn-ghost" aria-label="Copy {{$env.Key}}" onclick="luncurCopySecret(this, 'env-secret-{{$i}}')">copy</button>
@@ -127,7 +112,7 @@
     <input type="hidden" name="_csrf" value="{{$.CSRF}}">
     <input type="hidden" name="key" value="{{$env.Key}}"><button type="submit" class="btn-ghost" hx-confirm="Unset env var {{$env.Key}}? This cannot be undone.">unset</button>
   </form></td></tr>{{end}}
-</table>
+</table></div>
 {{template "envSetForm" .}}
 <details class="mt-3">
   <summary class="cursor-pointer text-xs text-mut">bulk edit (.env)</summary>
@@ -189,3 +174,20 @@ function luncurCopySecret(btn, id) {
   <input class="input w-auto flex-1" name="value" placeholder="value" required>
   <button type="submit" class="btn">set</button>
 </form>{{end}}
+
+{{define "domains-live"}}<div data-live="domains-live"><div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>Hostname</th><th>Cert</th><th>Expires</th><th></th></tr>
+{{range .Domains}}<tr>
+  <td>{{.Hostname}}</td>
+  <td><span class="status-{{.CertStatus}}">{{.CertStatus}}</span>{{if .CertError}} — {{.CertError}}{{end}}</td>
+  <td>{{.CertExpiresAt}}</td>
+  <td class="flex items-center gap-2">
+    {{if eq .CertStatus "failed"}}<form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/domains/retry">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="hostname" value="{{.Hostname}}"><button type="submit" class="btn-ghost">retry</button>
+  </form>{{end}}
+  <form class="inline" method="post" action="/ui/projects/{{$.Project.Name}}/apps/{{$.App.Name}}/domains/delete">
+    <input type="hidden" name="_csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="hostname" value="{{.Hostname}}"><button type="submit" class="btn-danger" hx-confirm="Delete domain {{.Hostname}}? This cannot be undone.">remove</button>
+  </form></td>
+</tr>{{end}}
+</table></div></div>{{end}}

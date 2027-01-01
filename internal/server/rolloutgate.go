@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	auditservices "github.com/sutantodadang/luncur/internal/audit/services"
 	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/store"
 )
@@ -75,7 +76,7 @@ func (s *server) gateFailed(ctx context.Context, p store.Project, env store.Envi
 			s.abortCanary(ctx, p, env, a, d, reason)
 			return
 		case "promoting":
-			s.cleanupCanary(ctx, env, a)
+			s.cleanupCanary(ctx, p, env, a, s.previousLiveImage(a.ID, d.ID))
 			if err := s.st.SetRolloutPhase(d.ID, "aborted", reason); err != nil {
 				log.Printf("rollout %s: mark aborted: %v", d.ID, err)
 			}
@@ -93,7 +94,7 @@ func (s *server) gateDone(ctx context.Context, p store.Project, env store.Enviro
 			s.startCanarySteps(p, env, a, d)
 			return
 		case "promoting":
-			s.finishCanary(ctx, env, a, d)
+			s.finishCanary(ctx, p, env, a, d)
 		}
 	}
 	s.markDeployLive(ctx, p, env, a, d)
@@ -214,7 +215,11 @@ func (s *server) failDeploy(ctx context.Context, p store.Project, env store.Envi
 	}
 	target, _ := s.st.GetDeployment(rb.RolledBackFrom)
 	msg := fmt.Sprintf("deploy #%d failed (%s); restoring #%d as deploy #%d", d.Seq, reason, target.Seq, rb.Seq)
-	if err := s.st.AppendAudit(autoRollbackActor, "POST /v1/projects/{project}/apps/{app}/rollback", "/v1/projects/"+p.Name+"/apps/"+a.Name+"/rollback"); err != nil {
+	if err := s.audit.Record(context.WithoutCancel(ctx), auditservices.Record{
+		Email:  autoRollbackActor,
+		Action: "POST /v1/projects/{project}/apps/{app}/rollback",
+		Target: "/v1/projects/" + p.Name + "/apps/" + a.Name + "/rollback",
+	}); err != nil {
 		log.Printf("audit auto-rollback: %v", err)
 	}
 	s.notify(notifyEvent{Event: "deploy_rolled_back", Project: p.Name, App: a.Name, DeployID: rb.ID, Seq: rb.Seq, Message: msg})

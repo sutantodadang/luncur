@@ -5,11 +5,12 @@
      app that has never deployed — the Launch Sequence checklist in place
      of the status board + pipeline entirely (DESIGN.md "Launch
      Sequence"). */}}
-{{define "app_overview"}}
+{{define "app_overview"}}{{template "overview-live" .}}{{end}}
+{{define "overview-live"}}<div data-live="overview-live">
 {{if .LaunchSequence}}
 <div class="card mb-6">
 <h2 class="font-mono text-[11px] font-semibold uppercase tracking-[.14em] text-mut">LAUNCH SEQUENCE &mdash; {{.App.Name}}</h2>
-<table class="tbl mt-1">
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl mt-1">
 {{range $step := .LaunchSequence.Steps}}<tr>
   <td class="w-6">{{if eq $step.State "done"}}<span class="text-phosphor">&#9679;</span>{{else if eq $step.State "skipped"}}<span class="text-mut">&check;</span>{{else if eq $step.State "current"}}<span class="text-signal">&#9678;</span>{{else}}<span class="text-mut">&#9675;</span>{{end}}</td>
   <td>{{$step.Label}}</td>
@@ -29,7 +30,7 @@
 {{end}}
 </td></tr>{{end}}
 {{end}}
-</table>
+</table></div>
 </div>
 {{else}}
 <div class="card mb-4">
@@ -60,4 +61,4 @@
 </div>
 {{end}}
 {{end}}
-{{end}}
+</div>{{end}}

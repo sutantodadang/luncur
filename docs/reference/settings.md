@@ -2,8 +2,9 @@
 
 What this documents: every install-level setting luncur has, in one table.
 
-`luncur config set <key> <value>` writes an install-level setting; secret
-values are write-only (reads show `(set)`). This table collects every
+`luncur config set <key> <value>` writes an install-level setting. Secret
+values are masked in CLI and API reads. In the web panel, admins can show or copy
+saved secrets that appear on the Settings page. This table collects every
 setting documented elsewhere in this manual, assembled from the pages
 where each one is explained in context.
 

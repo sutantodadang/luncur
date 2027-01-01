@@ -44,7 +44,7 @@ func (s *server) handleUINodes(w http.ResponseWriter, r *http.Request, u store.U
 				live[i.Ref] = i
 			}
 		}
-		if q := r.URL.Query(); q.Get("gpu") != "" || q.Get("count") != "" {
+		if q := r.URL.Query(); !uiLiveRequest(r) && (q.Get("gpu") != "" || q.Get("count") != "") {
 			n, _ := strconv.Atoi(q.Get("count"))
 			offers, err = v.SearchOffers(r.Context(), q.Get("gpu"), n, 10)
 			if err != nil {

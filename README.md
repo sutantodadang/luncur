@@ -2,10 +2,11 @@
 
 # 🚀 luncur
 
-**Empty VPS → running PaaS in under 2 minutes.**
+**A lightweight, Kubernetes-native application platform.**
 
-*Deploys as simple as Heroku, on hardware you own — one Go binary, SQLite,
-and real Kubernetes underneath, with an escape hatch when you outgrow it.*
+*Start on a single VPS, or use the opt-in, replica-ready native runtime
+for teams on Kubernetes. One Go binary; no mandatory external control-plane
+database in native mode.*
 
 [![CI](https://github.com/sutantodadang/luncur/actions/workflows/ci.yml/badge.svg)](https://github.com/sutantodadang/luncur/actions/workflows/ci.yml)
 [![Release](https://github.com/sutantodadang/luncur/actions/workflows/release.yml/badge.svg)](https://github.com/sutantodadang/luncur/actions/workflows/release.yml)
@@ -25,9 +26,13 @@ Linux VPS and you get `git push` deploys, automatic HTTPS, managed
 Postgres/Redis, backups, and a web panel — all from one Go binary running K3s
 (lightweight Kubernetes) under the hood.
 
-**Who it's for:** solo developers and small teams comfortable in a terminal who
-want Heroku-grade convenience on hardware they own — without babysitting raw
-Kubernetes. New here? Start with **[Getting started](docs/getting-started.md)**.
+**Who it's for:** solo developers and teams who want straightforward deployment
+on infrastructure they own. Start with the existing single-VPS
+**[Getting started](docs/getting-started.md)** experience, or choose the
+[experimental native runtime](docs/architecture/native-operator.md) on an
+existing Kubernetes cluster. Native controller/dashboard process failover is
+tested; production multi-node availability and enterprise capacity must be
+validated on your own topology.
 
 ## Why luncur?
 
@@ -48,7 +53,23 @@ through a YAML editor that survives redeploys, or — when you outgrow the
 training wheels — **eject** and keep running without luncur in the loop.
 Changed your mind? **Adopt** it back. No lock-in in either direction.
 
+## Experimental Kubernetes-native operator
+
+A new opt-in runtime reconciles namespaced Application CRDs into standard Kubernetes workloads without a Luncur database. Immutable digest-pinned Release CRDs support explicit image promotion/rollback and exportable metadata for external archival. The optional [native Build pipeline](docs/architecture/native-build.md) uses restricted Kubernetes Jobs and a separately provisioned mTLS BuildKit backend to publish digest-pinned images for explicit promotion. The optional [native live dashboard](docs/architecture/native-dashboard.md) streams Kubernetes Watch updates to the browser over SSE without a database, with optional [OIDC gateway and Kubernetes RBAC team access](docs/architecture/native-dashboard-team.md) and [user-authorized Application mutations](docs/architecture/native-dashboard-mutations.md). Optional [tenant provisioning](docs/architecture/native-tenancy.md) generates namespace isolation, quotas, team RBAC and dedicated HA controller manifests. The optional [protected release gate](docs/architecture/native-release-policy.md) uses Kubernetes admission and distinct publisher/approver groups. [External retention](docs/architecture/native-retention.md) supports metadata-only audit policy, optional OTLP log collection and paginated immutable Release archives. See [native operator quickstart and scope](docs/architecture/native-operator.md). Existing `luncur up` and `serve` are unchanged.
+
+| Runtime | Good fit | Control-plane state | Availability |
+|---|---|---|---|
+| Existing VPS panel | Small installations, full existing PaaS workflow | Local SQLite | Single control-plane process; not HA |
+| Experimental native operator | Kubernetes teams and GitOps | Kubernetes API, bounded namespaced resources | Two replicas with a Lease and independent dashboard caches; real process-level failover in CI |
+
+External identity, builds, database workloads, logs, and long-term artifacts
+are independently provisioned when needed. Native mode is not feature
+parity with the existing panel; see the production readiness checklist in the
+native operator guide before migrating any existing installation.
+
 ## ✨ Features
+
+The following feature table describes the existing VPS panel and CLI, not complete native-runtime parity.
 
 | | |
 |---|---|
@@ -61,7 +82,7 @@ Changed your mind? **Adopt** it back. No lock-in in either direction.
 | 🖥️ **Web panel** | Server-rendered UI: deploys, live log streaming (SSE), scaling (with per-app CPU/memory limits), env vars, domains, rollbacks, YAML overrides, user & token management — zero JS frameworks |
 | ⏪ **Instant rollback** | Redeploy any previous image in seconds, lineage tracked, from CLI or UI |
 | 🛡️ **Safe rollouts** | A deploy is `live` only when its new pods serve — crash loops, OOM kills, bad config and image-pull failures fail it fast and **auto-roll back** to the last good deploy, with the 3-line error in your terminal — [docs](docs/guides/deploying.md#rollouts-when-a-deploy-is-live) |
-| 🐤 **Canary & blue-green** | Shift traffic 10% → 50% → 100% (Traefik weighted routing on K3s) while luncur probes the canary; abort on errors or restarts, promote or abort by hand — [docs](docs/guides/deploying.md#canary-and-blue-green-deploys) |
+| 🐤 **Canary & blue-green** | Shift traffic 10% → 50% → 100% (Gateway API on fresh installs, Traefik compatibility on existing installs) while luncur probes the canary; abort on errors or restarts, promote or abort by hand — [docs](docs/guides/deploying.md#canary-and-blue-green-deploys) |
 | 📈 **Uptime & status pages** | Minute-by-minute checks, automatic incidents (`app_down`/`app_recovered`), and a public `/status/<slug>` page with 90-day bars, JSON and a README badge — [docs](docs/guides/status-pages.md) |
 | 🧩 **Template gallery** | One-click n8n, Umami, Gitea, Metabase, Uptime Kuma, Vaultwarden — app, database, volumes and env wired for you — [docs](docs/guides/templates.md) |
 | 💸 **Cost & right-sizing** | Requests vs real usage per app, recommended sizes with the exact `luncur scale` command, monthly cost and savings from your prices — [docs](docs/guides/insights.md) |
@@ -76,7 +97,7 @@ Changed your mind? **Adopt** it back. No lock-in in either direction.
 **Zero-bloat scorecard:** 1 Go module · SQLite (no DB server) · stdlib
 `html/template` UI (no Node, no bundler) · stdlib S3/SigV4/SMTP/DNS-01
 clients (no SDKs) · scoped ClusterRole (not cluster-admin) · every feature
-tested without a cluster or network.
+covered by local tests and real Kind/K3s/browser integration tests.
 
 ## ⚡ Quickstart
 

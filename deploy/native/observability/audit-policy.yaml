@@ -1,0 +1,20 @@
+# Optional cluster administrator configuration, NOT a resource to kubectl apply.
+# Feed this to kube-apiserver --audit-policy-file and configure an independent
+# audit-log or audit-webhook backend. Merge with existing policy, preserving
+# broader security requirements. Metadata only avoids recording secret bodies.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+  - level: Metadata
+    resources:
+      - group: luncur.dev
+        resources: [applications, releases, builds]
+    # Include reads and denied requests for auditing; status churn is excluded.
+  - level: None
+    resources:
+      - group: luncur.dev
+        resources: [applications/status, builds/status]
+  - level: Metadata
+    namespaces: [luncur-apps, luncur-native-system, luncur-builds]
+  - level: None

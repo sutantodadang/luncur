@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luncur — Native dashboard</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script src="/assets/mutations.js" defer></script>
+<script src="/assets/dashboard.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/" aria-label="Luncur native dashboard">luncur<span>_</span></a>
+  <div class="top-title">Native control plane</div>
+  <div class="top-actions">
+    <span id="connection" class="chip neutral" role="status">Connecting</span>
+    <button id="theme" type="button" aria-label="Switch theme">Light theme</button>
+  </div>
+</header>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="section-label">Workspace</div>
+    <nav id="navigation" aria-label="Resource types">
+      <button class="nav-item active" data-kind="applications" type="button" aria-current="page"><span>Applications</span><span class="nav-count" id="count-applications">—</span></button>
+      <button class="nav-item" data-kind="deployments" type="button"><span>Deployments</span><span class="nav-count" id="count-deployments">—</span></button>
+      <button class="nav-item" data-kind="builds" type="button"><span>Builds</span><span class="nav-count" id="count-builds">—</span></button>
+      <button class="nav-item" data-kind="releases" type="button"><span>Releases</span><span class="nav-count" id="count-releases">—</span></button>
+    </nav>
+    <div class="sidebar-note" id="dashboard-mode">Read-only · Kubernetes API</div>
+  </aside>
+  <main>
+    <div class="breadcrumb" id="breadcrumb">Kubernetes / Applications</div>
+    <div class="title-row">
+      <div><h1 id="page-title">Applications</h1><p id="namespace" class="muted">Waiting for namespace…</p></div>
+      <span class="chip neutral" id="source-status">Syncing</span>
+    </div>
+    <div class="notice" id="connection-notice" role="status">Waiting for the first Kubernetes snapshot.</div>
+    <section class="source-grid" aria-label="Resource totals">
+      <div class="metric"><span class="section-label">Applications</span><strong id="metric-applications">—</strong><span class="metric-note" id="watch-applications">Syncing</span></div>
+      <div class="metric"><span class="section-label">Deployments</span><strong id="metric-deployments">—</strong><span class="metric-note" id="watch-deployments">Syncing</span></div>
+      <div class="metric"><span class="section-label">Builds</span><strong id="metric-builds">—</strong><span class="metric-note" id="watch-builds">Syncing</span></div>
+      <div class="metric"><span class="section-label">Releases</span><strong id="metric-releases">—</strong><span class="metric-note" id="watch-releases">Syncing</span></div>
+    </section>
+    <section class="panel" aria-labelledby="resources-heading">
+      <div class="panel-heading"><h2 id="resources-heading" class="section-label">Resources</h2><span id="result-count" class="mono muted">0 items</span></div>
+      <div class="filters">
+        <label for="search">Search<input id="search" type="search" placeholder="Name, image, commit, release…" autocomplete="off"></label>
+        <label for="phase">Status<select id="phase"><option value="">All statuses</option><option>Ready</option><option>Progressing</option><option>Suspended</option><option>Starting</option><option>Running</option><option>Succeeded</option><option>Failed</option><option>Recorded</option><option>Pending</option><option>Terminating</option></select></label>
+      </div>
+      <div class="table-head" aria-hidden="true"><span>Name</span><span>Status</span><span>Replicas / source</span><span>Image / revision</span></div>
+      <div id="rows" class="rows" aria-label="Resource list"></div>
+      <p id="empty" class="empty">Waiting for resources.</p>
+      <div class="pagination" id="pagination" hidden><button id="previous" type="button">Previous</button><span class="mono" id="page-info"></span><button id="next" type="button">Next</button></div>
+    </section>
+  </main>
+</div>
+<footer class="ticker"><span class="ticker-label">WATCH</span><span id="latest" role="status" aria-live="polite">Waiting for Kubernetes events.</span></footer>
+<template id="resource-template">
+  <article class="resource-row">
+    <div class="resource-name"><span class="mobile-label">Name</span><strong class="name mono"></strong><span class="resource-namespace mono muted"></span></div>
+    <div class="resource-phase"><span class="mobile-label">Status</span><span class="chip neutral phase"></span></div>
+    <div class="resource-summary"><span class="mobile-label">Replicas / source</span><span class="summary mono"></span><span class="created muted mono"></span></div>
+    <div class="resource-image"><span class="mobile-label">Image / revision</span><span class="image mono"></span><span class="revision muted mono"></span></div>
+    <div class="resource-actions">
+      <details class="resource-cli"><summary>CLI command</summary><div class="command-line"><code class="command"></code><button class="copy" type="button">Copy</button></div></details>
+      <button class="edit-app" type="button" hidden>Manage</button>
+    </div>
+  </article>
+</template>
+<dialog id="mutation-dialog" aria-labelledby="mutation-title">
+  <div class="editor-header"><div><h2 id="mutation-title">Manage Application</h2><p id="mutation-context" class="mono muted"></p></div><button id="mutation-close" type="button">Close</button></div>
+  <p class="notice" id="mutation-status" role="status">Loading desired state…</p>
+  <form id="mutation-form" hidden>
+    <label for="mutation-action">Operation<select id="mutation-action"><option value="scale">Scale replicas</option><option value="environment">Environment references</option><option value="image">Deploy image</option><option value="release">Promote / roll back Release</option></select></label>
+    <div class="mutation-fields" data-operation="scale">
+      <label for="mutation-replicas">Desired replicas<input type="number" min="0" max="1000" step="1" id="mutation-replicas"></label>
+    </div>
+    <div class="mutation-fields" data-operation="environment" hidden>
+      <label for="mutation-configmaps">ConfigMap names (one per line)<textarea id="mutation-configmaps" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
+      <label for="mutation-secrets">Secret names (one per line)<textarea id="mutation-secrets" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
+      <p class="muted">References only. Values remain in Kubernetes or your external secret manager. Empty lists remove the references.</p>
+    </div>
+    <div class="mutation-fields" data-operation="image" hidden>
+      <label for="mutation-image">Container image<input id="mutation-image" spellcheck="false" autocomplete="off" maxlength="512" placeholder="registry.example.com/app@sha256:…"></label>
+      <p class="muted">A digest-pinned Release is recommended. Direct images replace the selected Release.</p>
+    </div>
+    <div class="mutation-fields" data-operation="release" hidden>
+      <label for="mutation-release">Release (same namespace)<input id="mutation-release" list="mutation-release-options" spellcheck="false" autocomplete="off" maxlength="253"><datalist id="mutation-release-options"></datalist></label>
+      <p class="muted">Select an existing immutable Release. Rollback changes the image only, not configuration or data.</p>
+    </div>
+    <p id="mutation-preview" class="editor-preview mono"></p>
+    <div class="command-line"><code id="mutation-cli"></code><button id="mutation-copy" type="button">Copy</button></div>
+    <div class="editor-footer"><button id="mutation-reload" type="button">Reload latest</button><button id="mutation-apply" type="submit" class="primary">Apply change</button></div>
+  </form>
+  <button id="mutation-retry" type="button" hidden>Reload latest</button>
+</dialog>
+</body>
+</html>

@@ -3,14 +3,14 @@
 <h1 class="mb-4 text-xl font-semibold text-inkhi">Backups</h1>
 <div class="card">
 {{if not .Backups}}<p class="mb-1 text-sm text-mut">no backups yet.</p><div class="cli-echo mb-2">$ <b>luncur backup create</b></div>{{end}}
-<table class="tbl"><tr><th>When</th><th>File</th><th>Size</th><th>Uploaded</th></tr>
+<div class="table-scroll" tabindex="0" role="region" aria-label="Scrollable table"><table class="tbl"><tr><th>When</th><th>File</th><th>Size</th><th>Uploaded</th></tr>
 {{range .Backups}}<tr>
   <td>{{.CreatedAt}}</td>
   <td>{{.File}}</td>
   <td>{{.Size}}</td>
   <td>{{if .Uploaded}}<span class="chip chip-ok">yes</span>{{else}}<span class="chip chip-muted">no</span>{{end}}</td>
 </tr>{{end}}
-</table>
+</table></div>
 <div class="mt-4 flex flex-wrap gap-2">
 <form method="post" action="/ui/backups">
   <input type="hidden" name="_csrf" value="{{.CSRF}}">

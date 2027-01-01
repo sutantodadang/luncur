@@ -16,6 +16,7 @@ import (
 
 	"github.com/sutantodadang/luncur/internal/ai"
 	"github.com/sutantodadang/luncur/internal/aitools"
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -214,7 +215,7 @@ func (s *server) aiCallTool(ctx context.Context, u store.User, tool aitools.Tool
 	// Detach the outer request's audit record: the in-process call gets its
 	// own (auditMiddleware plants one for mutating methods), and a nested
 	// call must never overwrite the outer request's audit row.
-	ctx = context.WithValue(ctx, auditCtxKey{}, (*auditInfo)(nil))
+	ctx = auditrouters.WithoutAudit(ctx)
 	hreq, err := http.NewRequestWithContext(context.WithValue(ctx, aiActorKey{}, &aiActor{user: u}),
 		req.Method, "http://luncur.internal"+req.Path, bytes.NewReader(req.Body))
 	if err != nil {

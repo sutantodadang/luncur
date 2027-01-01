@@ -36,11 +36,12 @@ const SSHNodePort = 30022
 
 // Params configures luncur's own self-deploy manifests.
 type Params struct {
-	Image        string // luncur server image
-	ExternalIP   string
-	BuilderImage string
-	CertProvider string // builtin|traefik|cert-manager
-	ACMEEmail    string
+	Image           string // luncur server image
+	ExternalIP      string
+	BuilderImage    string
+	CertProvider    string // builtin|traefik|cert-manager
+	GatewayProvider string // empty preserves existing setting; seimbang opts in on fresh installs
+	ACMEEmail       string
 
 	// ReplicaURL enables the Litestream sidecar when non-empty: the
 	// replica destination, e.g. "s3://bucket/luncur". ReplicaEndpoint
@@ -100,6 +101,10 @@ func LuncurClusterRole() *rbacv1.ClusterRole {
 			// removes an app's per-run Jobs by label via DeleteCollection.
 			rule([]string{"batch"}, []string{"jobs", "cronjobs"}, append(full, "deletecollection")...),
 			rule([]string{"networking.k8s.io"}, []string{"ingresses", "networkpolicies"}, full...),
+			rule([]string{"gateway.networking.k8s.io"}, []string{"gateways", "httproutes"}, full...),
+			// Seimbang receives only get/list/watch on Secrets through a
+			// namespaced RoleBinding created at environment provisioning.
+			rule([]string{"rbac.authorization.k8s.io"}, []string{"roles", "rolebindings"}, full...),
 			rule([]string{"helm.cattle.io"}, []string{"helmchartconfigs"}, manage...),
 			rule([]string{"node.k8s.io"}, []string{"runtimeclasses"}, manage...),
 			rule([]string{"cert-manager.io"}, []string{"clusterissuers"}, manage...),
@@ -175,6 +180,9 @@ func LuncurObjects(p Params) ([]render.Object, error) {
 		"--bootstrap-admin", "$(BOOTSTRAP_ADMIN)",
 		"--ssh-listen", ":2222",
 		"--cert-provider", p.CertProvider,
+	}
+	if p.GatewayProvider != "" {
+		args = append(args, "--gateway-provider", p.GatewayProvider)
 	}
 	if p.ACMEEmail != "" {
 		args = append(args, "--acme-email", p.ACMEEmail)
@@ -275,10 +283,9 @@ func LuncurObjects(p Params) ([]render.Object, error) {
 		Spec: appsv1.DeploymentSpec{
 			Replicas: ptr(int32(1)),
 			Selector: &metav1.LabelSelector{MatchLabels: labels},
-			// Recreate, not the default RollingUpdate: this is a
-			// single-replica control plane backed by one RWO PVC holding a
-			// SQLite file. RollingUpdate would briefly run old and new pods
-			// together, both writing the same database file.
+			// Recreate is required for this single-replica control plane backed
+			// by one RWO PVC holding SQLite. RollingUpdate can overlap an old
+			// terminating pod with its replacement, even when maxSurge is zero.
 			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
@@ -346,6 +353,25 @@ func LuncurObjects(p Params) ([]render.Object, error) {
 	}
 	objs = append(objs, ingObj)
 
+	if p.GatewayProvider == "seimbang" {
+		converted := make([]render.Object, 0, len(objs)+1)
+		for _, object := range objs {
+			if object.Kind != "Ingress" {
+				converted = append(converted, object)
+				continue
+			}
+			var ingress netv1.Ingress
+			if err := json.Unmarshal(object.JSON, &ingress); err != nil {
+				return nil, err
+			}
+			gatewayObjects, err := IngressToGateway(ingress)
+			if err != nil {
+				return nil, err
+			}
+			converted = append(converted, gatewayObjects...)
+		}
+		objs = converted
+	}
 	return objs, nil
 }
 

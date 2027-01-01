@@ -45,6 +45,18 @@ nav:
       - Uptime & status pages: guides/status-pages.md
       - Template gallery: guides/templates.md
       - Cost & right-sizing: guides/insights.md
+  - Native runtime (experimental):
+      - Operator: architecture/native-operator.md
+      - Legacy migration: architecture/native-migration.md
+      - Build pipeline: architecture/native-build.md
+      - Protected release gate: architecture/native-release-policy.md
+      - PostgreSQL add-on: architecture/native-postgres.md
+      - Live dashboard: architecture/native-dashboard.md
+      - Dashboard team access: architecture/native-dashboard-team.md
+      - Dashboard mutations: architecture/native-dashboard-mutations.md
+      - Observability: architecture/native-observability.md
+      - External retention: architecture/native-retention.md
+      - Tenant isolation: architecture/native-tenancy.md
   - AI assistant: ai/assistant.md
   - Machine learning:
       - GPU cloud: ml/gpu-cloud.md

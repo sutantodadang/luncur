@@ -1,221 +1,81 @@
 package store
 
 import (
-	"database/sql"
+	"context"
 	"errors"
-	"fmt"
-	"strings"
+
+	"github.com/sutantodadang/luncur/internal/deployments/repositories"
+	"github.com/sutantodadang/luncur/internal/deployments/services"
 )
 
-// Deployment records one deploy. ID and RolledBackFrom are opaque nanoids
-// (see NewID), not sequential integers — never parse, sort, or compare them
-// for ordering. Seq is the per-app human-facing deploy number (#1, #2, ...);
-// it's the only deployment number a user ever sees.
-type Deployment struct {
-	ID             string
-	AppID          int64
-	Seq            int64
-	Status         string
-	ImageRef       string
-	LogPath        string
-	CreatedBy      sql.NullInt64
-	CreatedAt      string
-	RolledBackFrom string
-	// FailReason and ReadyAt come from deployment_outcomes (the rollout
-	// gate): why a failed deploy failed, and when a live one became ready.
-	FailReason string
-	ReadyAt    string
+// Deployment is one deploy record. See internal/deployments/repositories.Deployment.
+type Deployment = repositories.Deployment
+
+func (s *Store) deploymentService() *services.Service {
+	return services.NewService(repositories.NewSQLiteRepository(s.db), NewID)
 }
 
-// deploySelect selects every Deployment field, outcome included; scan
-// rows with scanDeployment. Table alias d — order by d.rowid.
-const deploySelect = `SELECT d.id, d.app_id, d.seq, d.status, d.image_ref, d.log_path, d.created_by, d.created_at, d.rolled_back_from,
-  COALESCE(o.fail_reason, ''), COALESCE(o.ready_at, '')
-  FROM deployments d LEFT JOIN deployment_outcomes o ON o.deploy_id = d.id`
-
-func scanDeployment(sc rowScanner) (Deployment, error) {
-	var d Deployment
-	var img, logp, rolledBackFrom sql.NullString
-	err := sc.Scan(&d.ID, &d.AppID, &d.Seq, &d.Status, &img, &logp, &d.CreatedBy, &d.CreatedAt, &rolledBackFrom, &d.FailReason, &d.ReadyAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Deployment{}, ErrNotFound
+// mapDeploymentError preserves store's public error contract: missing rows
+// stay ErrNotFound.
+func mapDeploymentError(err error) error {
+	if errors.Is(err, repositories.ErrNotFound) {
+		return ErrNotFound
 	}
-	if err != nil {
-		return Deployment{}, err
-	}
-	d.ImageRef, d.LogPath = img.String, logp.String
-	d.RolledBackFrom = rolledBackFrom.String
-	return d, nil
+	return err
 }
 
-func scanDeployments(rows *sql.Rows, err error) ([]Deployment, error) {
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Deployment
-	for rows.Next() {
-		d, err := scanDeployment(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
-}
-
-// maxIDInsertAttempts bounds CreateDeployment/CreateRollbackDeployment's
-// retry-on-collision loop: a single retry is already astronomically more
-// than the id space's collision odds warrant, but a loop (rather than one
-// hardcoded retry) keeps the intent explicit and easy to widen later.
-const maxIDInsertAttempts = 2
-
-// isUniqueConstraintErr reports whether err looks like a SQLite UNIQUE
-// constraint violation — the only failure mode CreateDeployment/
-// CreateRollbackDeployment should retry a fresh id for; any other error
-// (e.g. a bad app_id FK) should surface immediately.
-func isUniqueConstraintErr(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
-}
-
-// CreateDeployment inserts a deployment row with a freshly generated
-// opaque id, retrying once with a new id on the practically-impossible
-// event of a collision. createdBy of 0 is stored as NULL (unattributed).
-// seq is assigned atomically as this app's next number (1, 2, 3, ...) via
-// a subquery in the same INSERT — safe under modernc sqlite's
-// single-writer connection (db.SetMaxOpenConns(1)), no separate
-// transaction needed.
+// CreateDeployment inserts a deployment row with a freshly generated opaque
+// id. createdBy of 0 is stored as NULL (unattributed).
 func (s *Store) CreateDeployment(appID int64, status, imageRef string, createdBy int64) (Deployment, error) {
-	var by any
-	if createdBy != 0 {
-		by = createdBy
-	}
-	var lastErr error
-	for attempt := 0; attempt < maxIDInsertAttempts; attempt++ {
-		id := NewID()
-		_, err := s.db.Exec(
-			`INSERT INTO deployments (id, app_id, seq, status, image_ref, created_by)
-			 VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM deployments WHERE app_id = ?), ?, ?, ?)`,
-			id, appID, appID, status, imageRef, by,
-		)
-		if err == nil {
-			return s.GetDeployment(id)
-		}
-		lastErr = err
-		if !isUniqueConstraintErr(err) {
-			break
-		}
-	}
-	return Deployment{}, fmt.Errorf("insert deployment: %w", lastErr)
+	d, err := s.deploymentService().CreateDeployment(context.Background(), appID, status, imageRef, createdBy)
+	return d, mapDeploymentError(err)
 }
 
 // CreateRollbackDeployment records a redeploy of an earlier deployment's
-// image: status starts at "deploying" (no build phase) and rolled_back_from
-// preserves the lineage for history displays.
+// image, preserving rolled_back_from lineage.
 func (s *Store) CreateRollbackDeployment(appID int64, imageRef string, createdBy int64, rolledBackFrom string) (Deployment, error) {
-	var by any
-	if createdBy != 0 {
-		by = createdBy
-	}
-	var lastErr error
-	for attempt := 0; attempt < maxIDInsertAttempts; attempt++ {
-		id := NewID()
-		_, err := s.db.Exec(
-			`INSERT INTO deployments (id, app_id, seq, status, image_ref, created_by, rolled_back_from)
-			 VALUES (?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM deployments WHERE app_id = ?), 'deploying', ?, ?, ?)`,
-			id, appID, appID, imageRef, by, rolledBackFrom,
-		)
-		if err == nil {
-			return s.GetDeployment(id)
-		}
-		lastErr = err
-		if !isUniqueConstraintErr(err) {
-			break
-		}
-	}
-	return Deployment{}, fmt.Errorf("insert rollback deployment: %w", lastErr)
+	d, err := s.deploymentService().CreateRollbackDeployment(context.Background(), appID, imageRef, createdBy, rolledBackFrom)
+	return d, mapDeploymentError(err)
 }
 
 func (s *Store) SetDeploymentStatus(id string, status string) error {
-	res, err := s.db.Exec(`UPDATE deployments SET status = ? WHERE id = ?`, status, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return mapDeploymentError(s.deploymentService().SetStatus(context.Background(), id, status))
 }
 
 func (s *Store) SetDeploymentImage(id string, imageRef string) error {
-	res, err := s.db.Exec(`UPDATE deployments SET image_ref = ? WHERE id = ?`, imageRef, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return mapDeploymentError(s.deploymentService().SetImage(context.Background(), id, imageRef))
 }
 
 func (s *Store) SetDeploymentLog(id string, logPath string) error {
-	res, err := s.db.Exec(`UPDATE deployments SET log_path = ? WHERE id = ?`, logPath, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return mapDeploymentError(s.deploymentService().SetLog(context.Background(), id, logPath))
 }
 
 func (s *Store) GetDeployment(id string) (Deployment, error) {
-	return scanDeployment(s.db.QueryRow(deploySelect+` WHERE d.id = ?`, id))
+	d, err := s.deploymentService().Get(context.Background(), id)
+	return d, mapDeploymentError(err)
 }
 
 // LatestDeployment returns an app's most recently created deployment.
-// Ordered by rowid (SQLite's implicit, monotonically-assigned-on-insert
-// column), not id — id is an opaque nanoid with no inherent order now.
 func (s *Store) LatestDeployment(appID int64) (Deployment, error) {
-	return scanDeployment(s.db.QueryRow(deploySelect+` WHERE d.app_id = ? ORDER BY d.rowid DESC LIMIT 1`, appID))
+	d, err := s.deploymentService().Latest(context.Background(), appID)
+	return d, mapDeploymentError(err)
 }
 
-// CountDeployments returns an app's total deploy count (history table cap
-// notwithstanding — COUNT is exact).
+// LatestLiveDeployment returns an app's most recent live deployment.
+func (s *Store) LatestLiveDeployment(appID int64) (Deployment, error) {
+	d, err := s.deploymentService().LatestLive(context.Background(), appID)
+	return d, mapDeploymentError(err)
+}
+
+// CountDeployments returns an app's total deploy count.
 func (s *Store) CountDeployments(appID int64) (int64, error) {
-	var n int64
-	err := s.db.QueryRow(`SELECT count(*) FROM deployments WHERE app_id = ?`, appID).Scan(&n)
-	return n, err
+	return s.deploymentService().Count(context.Background(), appID)
 }
 
 // LatestStatusesForProject returns every app in projectID mapped to its
-// latest deployment's status ("" for an app with no deployments yet) — the
-// workspace tree's batch twin of calling LatestDeployment per app. One
-// query for the whole project instead of N+1, via a correlated subquery
-// picking each app's newest deployment row by rowid (see LatestDeployment's
-// own doc comment on why rowid, not id, orders "latest").
+// latest deployment's status ("" when the app has no deployments).
 func (s *Store) LatestStatusesForProject(projectID int64) (map[int64]string, error) {
-	rows, err := s.db.Query(
-		`SELECT a.id, d.status FROM apps a
-		 LEFT JOIN deployments d ON d.rowid = (
-		   SELECT rowid FROM deployments WHERE app_id = a.id ORDER BY rowid DESC LIMIT 1
-		 )
-		 WHERE a.project_id = ?`, projectID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int64]string{}
-	for rows.Next() {
-		var appID int64
-		var status sql.NullString
-		if err := rows.Scan(&appID, &status); err != nil {
-			return nil, err
-		}
-		out[appID] = status.String
-	}
-	return out, rows.Err()
+	return s.deploymentService().LatestStatusesForProject(context.Background(), projectID)
 }
 
 // Ping verifies the database connection is reachable.
@@ -224,27 +84,22 @@ func (s *Store) Ping() error {
 	return s.db.QueryRow(`SELECT 1`).Scan(&one)
 }
 
-// StuckDeployments returns deployments still 'building' whose created_at is
-// older than olderThanMin minutes, newest first (by rowid — see
-// LatestDeployment) — the doctor check's signal that a builder job is stuck
-// or the builder image is missing.
+// StuckDeployments returns deployments still 'building' older than
+// olderThanMin minutes, newest first.
 func (s *Store) StuckDeployments(olderThanMin int) ([]Deployment, error) {
-	return scanDeployments(s.db.Query(deploySelect+` WHERE d.status = 'building' AND d.created_at < datetime('now', ?) ORDER BY d.rowid DESC`,
-		fmt.Sprintf("-%d minutes", olderThanMin)))
+	out, err := s.deploymentService().Stuck(context.Background(), olderThanMin)
+	return out, mapDeploymentError(err)
 }
 
-// UnfinishedDeployments returns every deployment still in 'building' or
-// 'deploying', oldest first (by rowid — see LatestDeployment) — the startup
-// reconciliation loop's input for resuming or failing deploys orphaned by a
-// server restart (the goroutine that was driving them died with the
-// process).
+// UnfinishedDeployments returns deployments still in 'building' or
+// 'deploying', oldest first.
 func (s *Store) UnfinishedDeployments() ([]Deployment, error) {
-	return scanDeployments(s.db.Query(deploySelect + ` WHERE d.status IN ('building', 'deploying') ORDER BY d.rowid`))
+	out, err := s.deploymentService().Unfinished(context.Background())
+	return out, mapDeploymentError(err)
 }
 
-// ListDeployments returns an app's deploy history, newest first (by rowid —
-// see LatestDeployment).
-// ponytail: hard cap 50 — paging when someone actually has 51 deploys to read.
+// ListDeployments returns an app's deploy history, newest first.
 func (s *Store) ListDeployments(appID int64) ([]Deployment, error) {
-	return scanDeployments(s.db.Query(deploySelect+` WHERE d.app_id = ? ORDER BY d.rowid DESC LIMIT 50`, appID))
+	out, err := s.deploymentService().List(context.Background(), appID)
+	return out, mapDeploymentError(err)
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/cronexpr"
 	"github.com/sutantodadang/luncur/internal/pipeline"
 	"github.com/sutantodadang/luncur/internal/render"
@@ -1750,7 +1751,7 @@ func (s *server) handlePipelineWebhookTrigger(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if info := auditFrom(r.Context()); info != nil {
+	if info := auditrouters.FromContext(r.Context()); info != nil {
 		info.Email = "webhook"
 		info.Pattern = r.Pattern
 	}

@@ -1,91 +1,30 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
-	"log"
+	"context"
 	"net/http"
 
+	authrouters "github.com/sutantodadang/luncur/internal/auth/routers"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
-		return
-	}
-	u, err := s.st.Authenticate(req.Email, req.Password)
-	if errors.Is(err, store.ErrAuthFailed) {
-		writeError(w, http.StatusUnauthorized, "auth_failed", "wrong email or password")
-		return
-	}
-	if err != nil {
-		log.Printf("login authenticate: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal", "internal error")
-		return
-	}
-	tok, err := s.st.CreateToken(u.ID, "login")
-	if err != nil {
-		log.Printf("login create token: %v", err)
-		writeError(w, http.StatusInternalServerError, "internal", "internal error")
-		return
-	}
-	if info := auditFrom(r.Context()); info != nil {
-		info.Email = u.Email
-		info.Pattern = "POST /v1/login"
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"token": tok})
+	authrouters.LoginHandler(s.auth)(w, r)
 }
 
 // authed wraps a handler with bearer-token authentication.
 func (s *server) authed(next func(http.ResponseWriter, *http.Request, store.User)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// An in-process call the AI assistant makes on a user's behalf
-		// (aiCallTool): the identity was verified when the user reached the
-		// assistant, and only server code can plant this context value. The
-		// audit row carries the user plus a "via ai" marker.
-		if a, ok := r.Context().Value(aiActorKey{}).(*aiActor); ok {
-			if info := auditFrom(r.Context()); info != nil {
-				info.Email = a.user.Email
-				info.Pattern = r.Pattern + " (via ai)"
-			}
-			next(w, r, a.user)
-			return
-		}
-		const prefix = "Bearer "
-		var tok string
-		if h := r.Header.Get("Authorization"); len(h) > len(prefix) && h[:len(prefix)] == prefix {
-			tok = h[len(prefix):]
-		} else if ck, err := r.Cookie("luncur_session"); err == nil {
-			tok = ck.Value
-		}
-		if tok == "" {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "missing bearer token or session")
-			return
-		}
-		u, err := s.st.UserForToken(tok)
-		if err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "invalid token")
-			return
-		}
-		if info := auditFrom(r.Context()); info != nil {
-			info.Email = u.Email
-			info.Pattern = r.Pattern
-		}
-		next(w, r, u)
-	}
+	return authrouters.Authed(s.auth, s.aiActorFromContext, next)
 }
 
 func (s *server) adminOnly(next func(http.ResponseWriter, *http.Request, store.User)) http.HandlerFunc {
-	return s.authed(func(w http.ResponseWriter, r *http.Request, u store.User) {
-		if u.Role != "admin" {
-			writeError(w, http.StatusForbidden, "forbidden", "admin role required")
-			return
-		}
-		next(w, r, u)
-	})
+	return authrouters.AdminOnly(s.auth, s.aiActorFromContext, next)
+}
+
+func (s *server) aiActorFromContext(ctx context.Context) (store.User, bool) {
+	a, ok := ctx.Value(aiActorKey{}).(*aiActor)
+	if !ok {
+		return store.User{}, false
+	}
+	return a.user, true
 }

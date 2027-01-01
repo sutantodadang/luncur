@@ -411,9 +411,8 @@ func (s *server) handleUIApp(w http.ResponseWriter, r *http.Request, u store.Use
 	s.renderAppDetail(w, r, u, p, a, uiResolveTab(r, a.Kind), nil)
 }
 
-// uiChipData is the "statuschip" fragment's view model: enough to render
-// the chip itself plus, while the deploy is still in flight, the route the
-// fragment polls to re-fetch its own next state.
+// uiChipData is the status chip view model. The dashboard now refreshes
+// the chip together with its related app regions.
 type uiChipData struct {
 	ProjectName string
 	AppName     string
@@ -431,9 +430,7 @@ func chipData(projectName, appName, status string) uiChipData {
 	}
 }
 
-// handleUIChip is the polling fragment app.html's "statuschip" block
-// re-fetches every 3s while a deploy is building/deploying. It renders only
-// that one template block, not the full page.
+// handleUIChip keeps the single-chip fragment available to older clients.
 func (s *server) handleUIChip(w http.ResponseWriter, r *http.Request, u store.User) {
 	p, ok := s.uiProject(w, r, u)
 	if !ok {
@@ -912,7 +909,7 @@ func (s *server) renderAppDetail(w http.ResponseWriter, r *http.Request, u store
 	}
 	sort.Strings(envKeys)
 	var envVars []uiEnvVar
-	if tab == tabWire {
+	if tab == tabWire && !uiLiveRequest(r) {
 		if len(sealed) > 0 && s.sealer == nil {
 			http.Error(w, "sealer is not configured", http.StatusServiceUnavailable)
 			return
@@ -1109,7 +1106,7 @@ func (s *server) renderAppDetail(w http.ResponseWriter, r *http.Request, u store
 	// hx-target, which htmx honors over the body's hx-boost). A boosted nav
 	// (e.g. clicking a sidebar link) also sets HX-Request, but needs the
 	// full page, so it's excluded here.
-	if r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Boosted") != "true" {
+	if !uiLiveRequest(r) && r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-Boosted") != "true" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := s.tmpl.ExecuteTemplate(w, "app_"+string(tab), data); err != nil {
 			log.Printf("render app_%s: %v", tab, err)

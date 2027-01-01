@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"strings"
 
+	auditrouters "github.com/sutantodadang/luncur/internal/audit/routers"
 	"github.com/sutantodadang/luncur/internal/kube"
+	settingsrouters "github.com/sutantodadang/luncur/internal/settings/routers"
 	"github.com/sutantodadang/luncur/internal/store"
 )
 
@@ -19,40 +21,23 @@ const sessionCookie = "luncur_session"
 const csrfCookie = "luncur_csrf"
 
 func (s *server) uiRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /ui/static/{file}", s.handleUIStatic)
+	s.uiStaticRouter().RegisterRoutes(mux)
 	mux.HandleFunc("GET /ui/login", s.handleUILoginPage)
 	mux.HandleFunc("POST /ui/login", s.rateLimited(s.handleUILogin))
 	mux.HandleFunc("POST /ui/logout", s.handleUILogout)
 	mux.HandleFunc("GET /ui/register", s.handleUIRegisterPage)
 	mux.HandleFunc("POST /ui/register", s.handleUIRegister)
-	mux.HandleFunc("GET /ui/users", s.uiPage(s.handleUIUsers))
-	mux.HandleFunc("GET /ui/audit", s.uiPage(s.handleUIAudit))
 	// Event ticker poll target and Session Transcript fragment (DESIGN.md
 	// "Event ticker" / "Session Transcript") — both read-only, both scoped
 	// per-user inside their handlers (see transcript.go), so no admin gate
 	// belongs here.
 	mux.HandleFunc("GET /ui/ticker", s.uiPage(s.handleUITicker))
 	mux.HandleFunc("GET /ui/transcript", s.uiPage(s.handleUITranscript))
-	mux.HandleFunc("POST /ui/users/invite", s.uiPage(s.handleUIInviteCreate))
-	mux.HandleFunc("POST /ui/users/invite/revoke", s.uiPage(s.handleUIInviteRevoke))
-	mux.HandleFunc("POST /ui/users/delete", s.uiPage(s.handleUIUserDelete))
-	mux.HandleFunc("POST /ui/users/password", s.uiPage(s.handleUIUserPassword))
-	mux.HandleFunc("GET /ui/account", s.uiPage(s.handleUIAccount))
-	mux.HandleFunc("POST /ui/account/password", s.uiPage(s.handleUIAccountPassword))
-	mux.HandleFunc("POST /ui/account/email", s.uiPage(s.handleUIAccountEmail))
-	mux.HandleFunc("GET /ui/tokens", s.uiPage(s.handleUITokens))
-	mux.HandleFunc("POST /ui/tokens/revoke", s.uiPage(s.handleUITokenRevoke))
-	mux.HandleFunc("GET /ui/sshkeys", s.uiPage(s.handleUISSHKeys))
-	mux.HandleFunc("POST /ui/sshkeys", s.uiPage(s.handleUISSHKeyAdd))
-	mux.HandleFunc("POST /ui/sshkeys/delete", s.uiPage(s.handleUISSHKeyDelete))
-	mux.HandleFunc("GET /ui/backups", s.uiPage(s.handleUIBackups))
-	mux.HandleFunc("POST /ui/backups", s.uiPage(s.handleUIBackupCreate))
-	mux.HandleFunc("POST /ui/backups/prune", s.uiPage(s.handleUIBackupPrune))
 	mux.HandleFunc("GET /ui/settings", s.uiPage(s.handleUISettings))
 	mux.HandleFunc("POST /ui/settings", s.uiPage(s.handleUISettingsSet))
+	settingsrouters.RegisterSettingSecretRoute(mux, s.settingSecrets, isUISealedSetting, s.uiAdminPage)
 	mux.HandleFunc("POST /ui/settings/update", s.uiPage(s.handleUISettingsUpdate))
 	mux.HandleFunc("POST /ui/registry-gc", s.uiPage(s.handleUIRegistryGC))
-	mux.HandleFunc("GET /ui/doctor", s.uiPage(s.handleUIDoctor))
 	mux.HandleFunc("GET /ui/assistant", s.uiPage(s.handleUIAssistant))
 	mux.HandleFunc("POST /ui/assistant", s.uiPage(s.handleUIAssistantAsk))
 	mux.HandleFunc("POST /ui/ai/generate", s.uiPage(s.handleUIAIGenerate))
@@ -76,8 +61,6 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	// the path instead of defaulting (Task 11's environment selector).
 	mux.HandleFunc("GET /ui/projects/{project}/envs/{env}", s.uiPage(s.handleUIApps))
 	mux.HandleFunc("POST /ui/projects/{project}/apps", s.uiPage(s.handleUICreateApp))
-	mux.HandleFunc("POST /ui/projects/{project}/gpu-quota", s.uiPage(s.handleUIGPUQuota))
-	mux.HandleFunc("POST /ui/projects/{project}/quota", s.uiPage(s.handleUIQuota))
 	mux.HandleFunc("POST /ui/projects/{project}/addons/upgrade", s.uiPage(s.handleUIAddonUpgrade))
 	mux.HandleFunc("GET /ui/projects/{project}/addons/url", s.uiPage(s.handleUIAddonURL))
 	mux.HandleFunc("GET /ui/projects/{project}/pipelines/{name}", s.uiPage(s.handleUIPipeline))
@@ -92,13 +75,11 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	// one of the project's environments (uiApp resolves via this path
 	// value, defaulting to the project's default env when absent).
 	mux.HandleFunc("GET /ui/projects/{project}/envs/{env}/apps/{app}", s.uiPage(s.handleUIApp))
-	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/open", s.uiPage(s.handleUIAppOpen))
 	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/chip", s.uiPage(s.handleUIChip))
 	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/chart", s.uiPage(s.handleUIAppChart))
 	mux.HandleFunc("GET /ui/nodes/charts", s.uiPage(s.handleUINodeCharts))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/destroy", s.uiPage(s.handleUIAppDestroy))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/eject", s.uiPage(s.handleUIEject))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/domains/retry", s.uiPage(s.handleUIDomainRetry))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/scale", s.uiPage(s.handleUIScale))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/autoscale", s.uiPage(s.handleUIAutoscale))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/runs", s.uiPage(s.handleUIRunCreate))
@@ -106,58 +87,28 @@ func (s *server) uiRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/sweeps", s.uiPage(s.handleUISweepCreate))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/sweeps/{id}/stop", s.uiPage(s.handleUISweepStop))
 	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/sweeps/{id}/trials", s.uiPage(s.handleUISweepTrials))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/health", s.uiPage(s.handleUIHealth))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/policy", s.uiPage(s.handleUIPolicy))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/uptime", s.uiPage(s.handleUIUptime))
 	mux.HandleFunc("POST /ui/projects/{project}/status-page", s.uiPage(s.handleUIStatusPage))
-	mux.HandleFunc("POST /ui/projects/{project}/incidents", s.uiPage(s.handleUIIncident))
-	mux.HandleFunc("POST /ui/projects/{project}/templates/{name}", s.uiPage(s.handleUIInstallTemplate))
-	mux.HandleFunc("POST /ui/projects/{project}/envs/{env}/templates/{name}", s.uiPage(s.handleUIInstallTemplate))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/rollout/{action}", s.uiPage(s.handleUIRolloutAction))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/webhook", s.uiPage(s.handleUIWebhookEnable))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/webhook/disable", s.uiPage(s.handleUIWebhookDisable))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/env", s.uiPage(s.handleUIEnvSet))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/env/bulk", s.uiPage(s.handleUIEnvBulk))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/env/delete", s.uiPage(s.handleUIEnvUnset))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/redeploy", s.uiPage(s.handleUIRedeploy))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/pause", s.uiPage(s.handleUIPauseCron))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/resume", s.uiPage(s.handleUIResumeCron))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/run-now", s.uiPage(s.handleUITriggerCron))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/git-token", s.uiPage(s.handleUIGitTokenSet))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/git-token/clear", s.uiPage(s.handleUIGitTokenClear))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/domains", s.uiPage(s.handleUIDomainAdd))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/domains/delete", s.uiPage(s.handleUIDomainDelete))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/volumes", s.uiPage(s.handleUIVolumeAdd))
+	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/volumes/update", s.uiPage(s.handleUIVolumeUpdate))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/volumes/remove", s.uiPage(s.handleUIVolumeRemove))
 	mux.HandleFunc("POST /ui/projects/{project}/addons", s.uiPage(s.handleUIAddonCreate))
 	mux.HandleFunc("POST /ui/projects/{project}/addons/delete", s.uiPage(s.handleUIAddonDelete))
-	mux.HandleFunc("POST /ui/projects/{project}/previews/delete", s.uiPage(s.handleUIPreviewDelete))
-	mux.HandleFunc("POST /ui/projects/{project}/envs/copy", s.uiPage(s.handleUIEnvCopy))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/addons/attach", s.uiPage(s.handleUIAddonAttach))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/addons/detach", s.uiPage(s.handleUIAddonDetach))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/deploy", s.uiPage(s.handleUIDeploy))
-	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/rollback", s.uiPage(s.handleUIRollback))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/adopt", s.uiPage(s.handleUIAdopt))
 	mux.HandleFunc("GET /ui/projects/{project}/apps/{app}/edit/{kind}", s.uiPage(s.handleUIEditGet))
 	mux.HandleFunc("POST /ui/projects/{project}/apps/{app}/edit/{kind}", s.uiPage(s.handleUIEditPost))
 
-	// mlflow UI proxy: GET serves its static UI assets, POST carries its
-	// REST API calls (mlflow's own API is POST-only for mutations), session
-	// auth only — mlflow requests carry no CSRF token; the SameSite=Strict
-	// cookie covers cross-site POSTs. Registered per-method (rather than a
-	// bare method-less pattern) because net/http's ServeMux rejects a
-	// method-less specific-path pattern that overlaps "GET /ui/"'s
-	// catch-all subtree as a static conflict.
-	mlflowProxy := func(w http.ResponseWriter, r *http.Request) {
-		u, ok := s.uiUser(r)
-		if !ok {
-			http.Redirect(w, r, "/ui/login", http.StatusSeeOther)
-			return
-		}
-		s.handleUIMlflow(w, r, u)
-	}
-	mux.HandleFunc("GET /ui/mlflow/{ns}/{name}/{rest...}", mlflowProxy)
-	mux.HandleFunc("POST /ui/mlflow/{ns}/{name}/{rest...}", mlflowProxy)
+	s.mlflowProxyRouter().RegisterRoutes(mux)
 }
 
 // uiUser resolves the session cookie to a user.
@@ -166,11 +117,11 @@ func (s *server) uiUser(r *http.Request) (store.User, bool) {
 	if err != nil {
 		return store.User{}, false
 	}
-	u, err := s.st.UserForToken(ck.Value)
+	tu, err := s.tokens.Authenticate(r.Context(), ck.Value)
 	if err != nil {
 		return store.User{}, false
 	}
-	return u, true
+	return store.User{ID: tu.ID, Email: tu.Email, Role: tu.Role}, true
 }
 
 // uiPage is authed's HTML twin: unauthenticated browsers get redirected to
@@ -185,7 +136,7 @@ func (s *server) uiPage(next func(http.ResponseWriter, *http.Request, store.User
 		if r.Method == http.MethodPost && !s.checkCSRF(w, r) {
 			return
 		}
-		if info := auditFrom(r.Context()); info != nil {
+		if info := auditrouters.FromContext(r.Context()); info != nil {
 			info.Email = u.Email
 			info.Pattern = r.Pattern
 		}
@@ -246,10 +197,15 @@ func (s *server) checkCSRF(w http.ResponseWriter, r *http.Request) bool {
 func (s *server) renderPage(w http.ResponseWriter, r *http.Request, page string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if m, ok := data.(map[string]any); ok {
+		m["PagePath"] = r.URL.Path
 		if u, ok := m["User"].(store.User); ok {
 			tree, err := s.uiTreeData(u, r.URL.Path)
 			if err != nil {
 				log.Printf("ui tree: %v", err)
+				if uiLiveRequest(r) {
+					http.Error(w, "internal error", http.StatusInternalServerError)
+					return
+				}
 			} else {
 				m["Tree"] = tree
 			}
@@ -259,6 +215,10 @@ func (s *server) renderPage(w http.ResponseWriter, r *http.Request, page string,
 		if _, set := m["AIEnabled"]; !set {
 			m["AIEnabled"] = s.aiConfigured()
 		}
+	}
+	if uiLiveRequest(r) {
+		s.renderUILive(w, page, data)
+		return
 	}
 	if err := s.tmpl.ExecuteTemplate(w, page, data); err != nil {
 		log.Printf("render %s: %v", page, err)
@@ -321,6 +281,14 @@ func (s *server) uiAdmin(w http.ResponseWriter, u store.User) bool {
 		return false
 	}
 	return true
+}
+
+func (s *server) uiAdminPage(next http.HandlerFunc) http.HandlerFunc {
+	return s.uiPage(func(w http.ResponseWriter, r *http.Request, u store.User) {
+		if s.uiAdmin(w, u) {
+			next(w, r)
+		}
+	})
 }
 
 // uiApp is requireApp's UI twin: 404s with plain text instead of a JSON

@@ -149,6 +149,7 @@ func TestPanelCertIssue(t *testing.T) {
 	t.Cleanup(mux.Close)
 	fakeDir := acmetest.New(t, strings.TrimPrefix(mux.URL, "http://"))
 	srv.certs.directoryURL = fakeDir.DirectoryURL()
+	srv.certs.httpTransport = acmetest.ChallengeTransport(mux)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

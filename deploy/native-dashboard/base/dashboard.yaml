@@ -1,0 +1,124 @@
+# Install after deploy/native. No Service, Ingress, or public listener.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-native-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-apps
+rules:
+  - apiGroups: [luncur.dev]
+    resources: [applications, releases]
+    verbs: [list, watch]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-apps
+subjects:
+  - kind: ServiceAccount
+    name: luncur-native-dashboard
+    namespace: luncur-native-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: luncur-native-dashboard
+---
+# Defense in depth; kubectl port-forward reaches the pod's loopback listener.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: luncur-native-dashboard-deny-ingress
+  namespace: luncur-native-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: luncur-native-dashboard
+  policyTypes: [Ingress]
+  ingress: []
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-native-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: luncur-native-dashboard
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: luncur-native-dashboard
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: luncur-native-dashboard
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: luncur-native-dashboard
+      containers:
+        - name: dashboard
+          image: luncur-native:dev
+          imagePullPolicy: IfNotPresent
+          args: [native-dashboard, --in-cluster, --namespace=luncur-apps, --metrics-address=:9090]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: metrics
+              containerPort: 9090
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          # HTTP probes through the pod IP would fail on a loopback-only
+          # server. Use the image's BusyBox wget locally.
+          readinessProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8080/readyz"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [wget, -q, -O, /dev/null, "http://127.0.0.1:8080/healthz"]
+            periodSeconds: 20
+            timeoutSeconds: 3
+            initialDelaySeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-native-system
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: luncur-native-dashboard

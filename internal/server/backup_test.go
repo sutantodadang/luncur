@@ -15,9 +15,14 @@ import (
 	"testing"
 	"time"
 
+	backuprepositories "github.com/sutantodadang/luncur/internal/backup/repositories"
 	"github.com/sutantodadang/luncur/internal/secret"
 	"github.com/sutantodadang/luncur/internal/store"
 )
+
+func testBackups(st *store.Store) *backuprepositories.SQLiteBackupRepository {
+	return backuprepositories.NewSQLiteBackupRepository(st.DB())
+}
 
 // fakeExecer serves canned bytes for addon dump commands and, for restore
 // commands, captures whatever was piped in on stdin so tests can assert the
@@ -148,7 +153,7 @@ func TestCreateBackupArchive(t *testing.T) {
 	if len(members["manifest.json"]) == 0 {
 		t.Fatal("manifest.json missing")
 	}
-	rows, err := st.ListBackups()
+	rows, err := testBackups(st).List(context.Background())
 	if err != nil || len(rows) != 1 || rows[0].SizeBytes == 0 {
 		t.Fatalf("backup rows = %+v err=%v", rows, err)
 	}
@@ -227,7 +232,7 @@ func TestBackupUploadAndPrune(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("removed = %d err=%v", removed, err)
 	}
-	rows, _ := st.ListBackups()
+	rows, _ := testBackups(st).List(context.Background())
 	if len(rows) != 2 {
 		t.Fatalf("rows after prune = %+v", rows)
 	}

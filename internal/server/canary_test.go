@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -194,6 +195,44 @@ func TestCanaryWeightedRoutesThroughTraefik(t *testing.T) {
 	}
 	if !f.wasDeleted("ingressroutes/web-split-web") || !f.wasDeleted("traefikservices/web-split") {
 		t.Fatalf("routing not cleaned up: %v", f.deleted)
+	}
+}
+
+func TestCanaryWeightedRoutesThroughSeimbang(t *testing.T) {
+	f := newCanaryFixture(t, "canary", false)
+	if err := f.s.st.SetSetting("gateway_provider", "seimbang"); err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.s.st.CreateDeployment(f.app.ID, "deploying", "nginx:2", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objects, err := f.s.trafficObjects(f.p, f.env, f.app, d, 50)
+	if err != nil {
+		t.Fatalf("render Seimbang canary traffic: %v", err)
+	}
+	if len(objects) != 2 || objects[0].Kind != "Gateway" || objects[1].Kind != "HTTPRoute" {
+		t.Fatalf("weighted objects = %#v, want Gateway and HTTPRoute", objects)
+	}
+	var route struct {
+		Spec struct {
+			Rules []struct {
+				BackendRefs []struct {
+					Name   string `json:"name"`
+					Weight int    `json:"weight"`
+				} `json:"backendRefs"`
+			} `json:"rules"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(objects[1].JSON, &route); err != nil {
+		t.Fatalf("decode weighted HTTPRoute: %v", err)
+	}
+	if len(route.Spec.Rules) != 1 || len(route.Spec.Rules[0].BackendRefs) != 2 {
+		t.Fatalf("backend refs = %+v, want stable and canary", route.Spec.Rules)
+	}
+	refs := route.Spec.Rules[0].BackendRefs
+	if refs[0].Name != "web" || refs[0].Weight != 50 || refs[1].Name != "web-canary" || refs[1].Weight != 50 {
+		t.Fatalf("backend refs = %+v, want web=50 and web-canary=50", refs)
 	}
 }
 
