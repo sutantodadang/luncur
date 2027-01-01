@@ -24,6 +24,7 @@ import (
 type Config struct {
 	Namespace      string
 	BuildNamespace string
+	IncludeJobs    bool
 	MaxClients     int
 }
 
@@ -49,6 +50,12 @@ func resources(c Config) []resource {
 		{source: source{Kind: applications, Namespace: c.Namespace}, gvr: native.ApplicationGVR},
 		{source: source{Kind: releases, Namespace: c.Namespace}, gvr: native.ReleaseGVR},
 		{source: source{Kind: deployments, Namespace: c.Namespace}, gvr: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, selector: "app.kubernetes.io/managed-by=luncur-native"},
+	}
+	if c.IncludeJobs {
+		r = append(r,
+			resource{source: source{Kind: cronjobs, Namespace: c.Namespace}, gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}, selector: "app.kubernetes.io/managed-by=luncur-native"},
+			resource{source: source{Kind: jobs, Namespace: c.Namespace}, gvr: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, selector: "app.kubernetes.io/managed-by in (luncur-native,luncur-native-job-cli)"},
+		)
 	}
 	if c.BuildNamespace != "" {
 		r = append(r, resource{source: source{Kind: builds, Namespace: c.BuildNamespace}, gvr: nativebuild.BuildGVR})

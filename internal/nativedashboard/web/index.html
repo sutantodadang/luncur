@@ -25,6 +25,8 @@
       <button class="nav-item" data-kind="deployments" type="button"><span>Deployments</span><span class="nav-count" id="count-deployments">—</span></button>
       <button class="nav-item" data-kind="builds" type="button"><span>Builds</span><span class="nav-count" id="count-builds">—</span></button>
       <button class="nav-item" data-kind="releases" type="button"><span>Releases</span><span class="nav-count" id="count-releases">—</span></button>
+      <button class="nav-item" data-kind="cronjobs" id="nav-cronjobs" type="button" hidden><span>CronJobs</span><span class="nav-count" id="count-cronjobs">—</span></button>
+      <button class="nav-item" data-kind="jobs" id="nav-jobs" type="button" hidden><span>Jobs</span><span class="nav-count" id="count-jobs">—</span></button>
     </nav>
     <div class="sidebar-note" id="dashboard-mode">Read-only · Kubernetes API</div>
   </aside>
@@ -40,6 +42,8 @@
       <div class="metric"><span class="section-label">Deployments</span><strong id="metric-deployments">—</strong><span class="metric-note" id="watch-deployments">Syncing</span></div>
       <div class="metric"><span class="section-label">Builds</span><strong id="metric-builds">—</strong><span class="metric-note" id="watch-builds">Syncing</span></div>
       <div class="metric"><span class="section-label">Releases</span><strong id="metric-releases">—</strong><span class="metric-note" id="watch-releases">Syncing</span></div>
+      <div class="metric" id="total-cronjobs" hidden><span class="section-label">CronJobs</span><strong id="metric-cronjobs">—</strong><span class="metric-note" id="watch-cronjobs">Syncing</span></div>
+      <div class="metric" id="total-jobs" hidden><span class="section-label">Jobs</span><strong id="metric-jobs">—</strong><span class="metric-note" id="watch-jobs">Syncing</span></div>
     </section>
     <section class="panel" aria-labelledby="resources-heading">
       <div class="panel-heading"><h2 id="resources-heading" class="section-label">Resources</h2><span id="result-count" class="mono muted">0 items</span></div>

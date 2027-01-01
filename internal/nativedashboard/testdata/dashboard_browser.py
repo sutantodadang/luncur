@@ -85,6 +85,18 @@ with sync_playwright() as p:
     page.locator("#theme").click()
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
     assert not errors, errors
+    # Optional CronJob and Job tabs update on the same SSE connection.
+    page.locator("#nav-cronjobs").click()
+    expect(page.locator("#rows .name")).to_have_text("native-daily")
+    page.locator("#nav-jobs").click()
+    expect(page.locator("#rows .name")).to_have_text("manual-import")
+    expect(page.locator("#rows .summary")).to_have_text("0 / 1 completed")
+    assert page.request.post(url + "/__test/job-done").ok
+    expect(page.locator("#rows .phase")).to_have_text("Succeeded")
+    expect(page.locator("#rows .summary")).to_have_text("1 / 1 completed")
+    assert page.evaluate("window.__dashboardDocument === 'preserved'"), "Job update reloaded dashboard"
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "Job UI overflows mobile viewport"
+    assert not errors, errors
     # The test gateway injects Authorization (not JavaScript). A permission
     # revocation on the real team handler must clear even previously open rows.
     team_url = sys.argv[2]
@@ -95,6 +107,8 @@ with sync_playwright() as p:
     expect(team.locator("html")).to_have_attribute("data-mutations", "true")
     expect(team.locator("#connection")).to_have_text("Connected")
     expect(team.locator("#rows .name")).to_have_text("private")
+    expect(team.locator("#nav-jobs")).to_be_hidden()
+    expect(team.locator("#nav-cronjobs")).to_be_hidden()
     team.locator("#rows summary").click()
     manage = team.locator("#rows .edit-app")
     manage.scroll_into_view_if_needed()

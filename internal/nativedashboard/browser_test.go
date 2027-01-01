@@ -16,8 +16,8 @@ func TestNativeDashboardBrowser(t *testing.T) {
 	if os.Getenv("LUNCUR_BROWSER_TEST") != "1" {
 		t.Skip("set LUNCUR_BROWSER_TEST=1 with Python Playwright and Chromium")
 	}
-	h := newHub([]source{{Kind: applications, Namespace: "apps"}, {Kind: builds, Namespace: "builds"}, {Kind: deployments, Namespace: "apps"}, {Kind: releases, Namespace: "apps"}}, 8)
-	for _, kind := range []string{applications, builds, deployments, releases} {
+	h := newHub([]source{{Kind: applications, Namespace: "apps"}, {Kind: builds, Namespace: "builds"}, {Kind: deployments, Namespace: "apps"}, {Kind: releases, Namespace: "apps"}, {Kind: cronjobs, Namespace: "apps"}, {Kind: jobs, Namespace: "apps"}}, 8)
+	for _, kind := range []string{applications, builds, deployments, releases, cronjobs, jobs} {
 		h.updateSource(kind, boolPtr(true), boolPtr(true), boolPtr(false))
 	}
 	for n := 0; n < 67; n++ {
@@ -25,6 +25,8 @@ func TestNativeDashboardBrowser(t *testing.T) {
 		h.upsert(row{Key: "applications/apps/" + name, Kind: applications, Namespace: "apps", Name: name, UID: name, Phase: "Progressing", Image: "registry.example.com/long-repository-name/very-long-application@sha256:" + strings.Repeat("a", 64), ReplicasKnown: true, Desired: 2, Available: 1})
 	}
 	h.upsert(row{Key: "builds/builds/demo", Kind: builds, Namespace: "builds", Name: "demo", UID: "build-uid", Phase: "Running", Revision: strings.Repeat("b", 40)})
+	h.upsert(row{Key: "cronjobs/apps/native-daily", Kind: cronjobs, Namespace: "apps", Name: "native-daily", UID: "cron-uid", Phase: "Ready", Owner: "daily", Revision: "0 1 * * *"})
+	h.upsert(row{Key: "jobs/apps/manual-import", Kind: jobs, Namespace: "apps", Name: "manual-import", UID: "job-uid", Phase: "Running", Release: "v1", ReplicasKnown: true, Desired: 1})
 	d := &Dashboard{hub: h}
 	handler := d.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +45,8 @@ func TestNativeDashboardBrowser(t *testing.T) {
 				}
 				h.mu.Unlock()
 				h.upsert(row{Key: "applications/apps/fixture-030", Kind: applications, Namespace: "apps", Name: "fixture-030", UID: "fixture-030", Phase: "Suspended", Image: "registry.example.com/long-repository-name/very-long-application@sha256:" + strings.Repeat("a", 64), ReplicasKnown: true})
+			case "/__test/job-done":
+				h.upsert(row{Key: "jobs/apps/manual-import", Kind: jobs, Namespace: "apps", Name: "manual-import", UID: "job-uid", Phase: "Succeeded", Release: "v1", ReplicasKnown: true, Desired: 1, Available: 1})
 			case "/__test/source-down":
 				h.updateSource(applications, nil, boolPtr(false), boolPtr(true))
 			default:
