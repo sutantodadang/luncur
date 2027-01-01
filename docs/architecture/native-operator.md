@@ -221,6 +221,90 @@ PostgreSQL point-in-time recovery where applicable, registry/object storage
 and external audit/log restoration using their supported tools. The native
 runtime does not depend on these archive tools.
 
+## Recover CSI filesystem volumes
+
+Use independently installed Kubernetes VolumeSnapshot v1 CRDs, snapshot
+controller and a CSI driver that supports snapshots. Luncur does not install
+or operate storage controllers. Use an explicit compatible
+`VolumeSnapshotClass` with `deletionPolicy: Retain`. First take a
+database/application-consistent backup where required, stop writers and
+freeze changes to the source PVC/PV and snapshot/storage classes. A driver
+snapshot alone is not an application-consistent or off-site backup.
+
+```sh
+# Review the exact source PVC UID and driver/PV binding.
+kubectl --context=staging -n team-a get pvc data -o jsonpath='{.metadata.uid}'
+luncur native-volume snapshot data --context=staging -n team-a \
+  --claim-uid="$SOURCE_CLAIM_UID" --name=backup-001 \
+  --snapshot-class=retained-csi --confirm-quiesced
+# Repeat with --apply after reviewing the dry-run. Keep writers stopped
+# through snapshot completion and check the snapshot controller status.
+kubectl --context=staging -n team-a wait --for=jsonpath='{.status.readyToUse}'=true \
+  volumesnapshot/backup-001 --timeout=10m
+kubectl --context=staging -n team-a get volumesnapshot backup-001 -o jsonpath='{.metadata.uid}'
+# Create a NEW namespace-local filesystem PVC, never overwrite the original.
+luncur native-volume restore backup-001 --context=staging -n team-a \
+  --snapshot-uid="$SNAPSHOT_UID" --name=data-restored \
+  --storage-class=csi-storage --size=10Gi --access-mode=ReadWriteOnce
+# Repeat with --apply after reviewing the dry-run.
+```
+
+The snapshot command verifies the live source claim UID, bound CSI PV and
+reverse claim reference, filesystem mode, and Retain snapshot class/driver.
+The restore command checks both sides of the ready snapshot/content binding,
+UID, known restore size, retained policy, explicit filesystem
+`sourceVolumeMode`, and matching target StorageClass provisioner. A
+snapshot content with unspecified mode is intentionally rejected. No storage
+handles, Secret contents, or file contents are emitted. Both commands are
+create-only; server dry-run is default. They do not wait for provisioning,
+delete volumes/snapshots, adopt ownership, or start workloads. The caller
+must already have the required namespace-scoped PVC/VolumeSnapshot
+get/create permissions and read access to the relevant cluster-scoped
+PV, VolumeSnapshotClass, VolumeSnapshotContent and StorageClass. In
+particular, access to snapshot content is a trusted storage-administrator
+permission, not a normal team role. No default runtime RBAC changes.
+
+The snapshot/PVC reference is name-based in Kubernetes; UID and
+resourceVersion checks are point-in-time guards, not a transaction across
+objects. Keep sources/classes frozen and do not delete/recreate snapshots
+through provisioning. Confirm the new PVC is Bound (a
+WaitForFirstConsumer class may require an isolated test Pod), backed by a
+different PV, and verify application-level content and consistency before
+activation. Choose capacity and access mode supported by the CSI driver.
+This flow intentionally does not enable cross-namespace data sources:
+for migration to another namespace or cluster, use an independently
+authorized provider-level backup/import or provision a retained snapshot in
+the destination namespace through the storage administrator, then restore
+it there. Do not bind the same snapshot content to two snapshots.
+
+### Real CSI recovery drill
+
+Run only in an isolated staging cluster, against a snapshot-capable CSI
+driver and retained class. The opt-in test allocates a new restricted
+namespace, two filesystem volumes and a retained snapshot, writes a
+synthetic marker, snapshots the quiesced source, and checks the exact
+marker on a distinct restored PV. It does not touch pre-existing data.
+It leaves the drill namespace/volumes and retained snapshot for manual
+inspection and cleanup, even on failure; retained backend storage may
+incur cost. Supply a reviewed digest-pinned non-root shell image with
+`sh`, `cat` and `sync` (and CSI support for fsGroup), and an appropriate
+capacity. Never point this drill at production.
+
+```sh
+KUBECONFIG=/path/to/staging.kubeconfig \
+LUNCUR_CSI_E2E=1 LUNCUR_CSI_CONTEXT=staging \
+LUNCUR_CSI_STORAGE_CLASS=csi-storage LUNCUR_CSI_SNAPSHOT_CLASS=retained-csi \
+LUNCUR_CSI_TEST_IMAGE="$REVIEWED_TEST_IMAGE_DIGEST" LUNCUR_CSI_SIZE=1Gi \
+go test -tags e2e ./e2e -run '^TestNativeCSIRecovery$' -count=1 -v -timeout 15m
+```
+
+Collect the result together with driver/topology details, restore time and
+application-level checks. Clean up only the logged drill namespace and
+its retained storage after review, following the storage provider's
+retention/deletion procedures. Routine CI compiles this opt-in test but
+does not claim a successful CSI restore without an actual driver. This
+does not validate database PITR or regional/disaster recovery.
+
 ## Native runtime scope and production readiness
 
 The native runtime is opt-in and does not have full parity with the existing
