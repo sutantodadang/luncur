@@ -18,7 +18,7 @@ The Build controller uses namespace-scoped watches, a shared rate-limited queue 
 * Provision a reachable [remote BuildKit daemon with mutual TLS](https://github.com/moby/buildkit#expose-buildkit-as-a-tcp-service). BuildKit is **not** provisioned by this overlay. Use a dedicated builder, credentials and namespace per mutually trusted team; do not expose its API to arbitrary tenants. Apply network/admission policies, worker limits, cache GC, and node/VM isolation appropriate to the Dockerfiles being built. mTLS authenticates a client; it is not a sandbox or per-tenant authorization mechanism.
 * Use a reachable TLS-enabled OCI registry. Scope push credentials to the team's output prefix; the destination and Git host are administrator configuration, not user-supplied flags. Dockerfile execution and pulling external images happen on the trusted BuildKit worker. Restrict builder egress, entitlements, and registry permissions separately.
 * The Build controller's authority to create Jobs in the build namespace is sensitive: those Jobs can mount namespace Secrets. Do not place unrelated credentials there or grant untrusted users Job/Pod creation, Pod status updates, Build status updates, or operator RBAC. The Build author should only have narrowly scoped Build CRUD/read access, plus read-only logs if appropriate. Jobs have no Kubernetes API token and the controller has no direct Secret read permission.
-* This initial pipeline supports public HTTPS Git, exact 40-character commit SHA, Dockerfile builds, a repo-relative context, and single-image output. Git redirects, private source credentials, arbitrary build arguments, submodule/LFS downloads, and automatic deployment are intentionally not supported. The source is exported via `git archive` (honors Git export attributes).
+* This initial pipeline supports public HTTPS Git, exact 40-character commit SHA, Dockerfile builds, a repo-relative context, and single-image output. Git redirects, arbitrary build arguments, submodule/LFS downloads, and automatic deployment are intentionally not supported. Optional private HTTPS Git requires the dedicated exact-repository configuration below. The source is exported via `git archive` (honors Git export attributes).
 
 ## Configure and install
 
@@ -111,3 +111,37 @@ The Build operator still independently validates the Git host and all
 workload limits. Do not let untrusted PR jobs access this runner identity.
 Publish a Release and promote it in separate reviewed steps, using the
 publisher and approver identities. Submission is not automatic deployment.
+
+## Private HTTPS repository (optional)
+
+For a private repository, use a dedicated build namespace/controller and an
+administrator-issued **read-only, repository-scoped** credential. Store
+`username` and `token` in a separate Kubernetes Secret using protected files
+or your approved secret manager. Do not embed the credential in a Git URL,
+Build spec, CLI argument, CI log, Dockerfile or source archive.
+
+Configure the operator with these additional flags (replace placeholders):
+
+```text
+--private-git-url=https://github.com/team/approved-repo.git
+--git-credential-secret=team-approved-repo
+```
+
+Both flags must be set together, with a distinct Secret from BuildKit and
+registry credentials. The operator rejects all other source repositories
+in this namespace. The trusted native builder image must support the
+private fetch contract: a restricted init container mounts only the work
+directory and read-only Git credential, fetches the exact commit over HTTPS,
+checks its identity, exports the source and removes the local Git repository.
+Its credential helper responds only to the exact configured protocol, host
+and path; redirects and credential persistence are disabled. The main
+BuildKit client mounts only the source/work, mTLS and optional registry
+configuration, never the Git credential. No operator Secret read permission
+is added.
+
+Use the exact configured URL in Build or CI submission. This is intentionally
+one approved private repository per build trust domain, rather than a
+general credential broker. Restrict which identities can submit Build
+specs and read logs, rotate/revoke tokens and require TLS plus appropriate
+network isolation. Test the actual Git provider and remote BuildKit with
+your restricted credential before enabling private builds in production.

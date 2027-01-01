@@ -251,6 +251,9 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 		if err != nil {
 			return finish(s.fail("InvalidSpec", err.Error()))
 		}
+		if c.cfg.PrivateGitURL != "" && spec.GitURL != c.cfg.PrivateGitURL {
+			return finish(s.fail("InvalidSpec", "Git repository is not approved for this private build namespace"))
+		}
 		if !missing {
 			return finish(s.fail("JobCollision", "unexpected existing Job; create a new Build"))
 		}
