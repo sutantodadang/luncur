@@ -1,6 +1,8 @@
 name: Native trial
 
 on:
+  push:
+    tags: ["v*"]
   pull_request:
     paths:
       - 'deploy/native-trial/**'
