@@ -5,6 +5,7 @@ package nativetenant
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -25,10 +26,14 @@ import (
 // Config describes a new application tenant. The trusted operator namespace
 // and cluster-wide CRDs must already exist; group bindings are opt-in.
 type Config struct {
-	Namespace, OperatorNamespace, Image      string
-	ViewerGroup, WriterGroup                 string
-	DNSNamespace, DNSLabelKey, DNSLabelValue string
-	GPUQuota                                 int32
+	Namespace, OperatorNamespace, Image                  string
+	ViewerGroup, WriterGroup                             string
+	DNSNamespace, DNSLabelKey, DNSLabelValue             string
+	GPUQuota                                             int32
+	Gateway                                              bool
+	GatewayNamespace, GatewayLabelKey, GatewayLabelValue string
+	GatewayPorts                                         []int32
+	LocalImage                                           bool // Explicitly use only an image imported into each target node.
 }
 
 // DefaultConfig uses ordinary CoreDNS pod labels, which administrators must
@@ -66,6 +71,20 @@ func (c Config) validate() error {
 		len(validation.IsQualifiedName(c.DNSLabelKey)) != 0 || c.DNSLabelValue == "" ||
 		len(validation.IsValidLabelValue(c.DNSLabelValue)) != 0 {
 		return fmt.Errorf("DNS egress requires an explicit non-tenant namespace and non-empty pod label selector")
+	}
+	if c.Gateway {
+		if len(validation.IsDNS1123Label(c.GatewayNamespace)) != 0 || c.GatewayNamespace == c.Namespace ||
+			len(validation.IsQualifiedName(c.GatewayLabelKey)) != 0 || c.GatewayLabelValue == "" ||
+			len(validation.IsValidLabelValue(c.GatewayLabelValue)) != 0 || len(c.GatewayPorts) == 0 || len(c.GatewayPorts) > 16 {
+			return fmt.Errorf("gateway requires a separate infrastructure namespace, explicit pod label and 1–16 TCP backend ports")
+		}
+		for _, port := range c.GatewayPorts {
+			if port < 1 || port > 65535 {
+				return fmt.Errorf("gateway backend ports must be between 1 and 65535")
+			}
+		}
+	} else if c.GatewayNamespace != "" || c.GatewayLabelKey != "" || c.GatewayLabelValue != "" || len(c.GatewayPorts) != 0 {
+		return fmt.Errorf("gateway ingress parameters require --gateway")
 	}
 	return nil
 }
@@ -180,7 +199,31 @@ func securityObjects(c Config) []runtime.Object {
 				}},
 				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &port}, {Protocol: &tcp, Port: &port}},
 			}}}}
-	return []runtime.Object{namespace, deny, within, dns, quota, limits}
+	out := []runtime.Object{namespace, deny, within, dns, quota, limits}
+	if c.Gateway {
+		quota.Spec.Hard["count/httproutes.gateway.networking.k8s.io"] = resource.MustParse("25")
+		ports := slices.Clone(c.GatewayPorts)
+		slices.Sort(ports)
+		tcpPorts := []networkingv1.NetworkPolicyPort{}
+		for _, p := range slices.Compact(ports) {
+			target := intstr.FromInt32(p)
+			tcpPorts = append(tcpPorts, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &target})
+		}
+		gateway := &networkingv1.NetworkPolicy{TypeMeta: deny.TypeMeta, ObjectMeta: meta(ns, "luncur-tenant-gateway"),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/managed-by": "luncur-native"}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					From: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": c.GatewayNamespace}},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{c.GatewayLabelKey: c.GatewayLabelValue}},
+					}},
+					Ports: tcpPorts,
+				}},
+			}}
+		out = append(out, gateway)
+	}
+	return out
 }
 
 func accessObjects(c Config) []runtime.Object {
@@ -227,6 +270,9 @@ func operatorObjects(c Config) []runtime.Object {
 					}},
 				}},
 		}}
+	if c.LocalImage {
+		dep.Spec.Template.Spec.Containers[0].ImagePullPolicy = corev1.PullNever
+	}
 	dep.Spec.Template.Annotations = map[string]string{"prometheus.io/scrape": "true", "prometheus.io/port": "9090", "prometheus.io/path": "/metrics"}
 	pdb := &policyv1.PodDisruptionBudget{TypeMeta: typeMeta("policy/v1", "PodDisruptionBudget"), ObjectMeta: meta(sys, name),
 		Spec: policyv1.PodDisruptionBudgetSpec{MinAvailable: &minAvailable, Selector: selector}}
@@ -234,8 +280,13 @@ func operatorObjects(c Config) []runtime.Object {
 	// narrowly scoped ingress from their monitoring pods.
 	denyIngress := &networkingv1.NetworkPolicy{TypeMeta: typeMeta("networking.k8s.io/v1", "NetworkPolicy"), ObjectMeta: meta(sys, name),
 		Spec: networkingv1.NetworkPolicySpec{PodSelector: *selector, PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}}}
+	rules := operatorRules()
+	if c.Gateway {
+		dep.Spec.Template.Spec.Containers[0].Args = append(dep.Spec.Template.Spec.Containers[0].Args, "--gateway")
+		rules = append(rules, rule("gateway.networking.k8s.io", []string{"httproutes"}, []string{"get", "list", "watch", "create", "patch", "delete"}))
+	}
 	return []runtime.Object{sa, lease, role(sys, name, leaseRule), binding(sys, name, name, subject),
-		role(ns, name, operatorRules()...), binding(ns, name, name, subject), denyIngress, pdb, dep}
+		role(ns, name, rules...), binding(ns, name, name, subject), denyIngress, pdb, dep}
 }
 
 // Objects builds typed Kubernetes resources without touching the cluster.
@@ -254,6 +305,10 @@ func Render(c Config) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return renderObjects(objs)
+}
+
+func renderObjects(objs []runtime.Object) ([]byte, error) {
 	var buf bytes.Buffer
 	for i, obj := range objs {
 		data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)

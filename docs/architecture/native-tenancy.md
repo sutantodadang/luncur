@@ -112,12 +112,73 @@ selector just to make resolution work.
 
 The default bundle is **private**, does not enable Gateway API routes, and
 blocks ordinary cross-namespace ingress. For a public application, configure
-the trusted Gateway, AllowedRoutes, hostname admission, exact HTTPRoute
-operator RBAC and `--gateway`, then add a NetworkPolicy peer constrained
-by both gateway namespace and gateway pod labels and the application port.
+the trusted Gateway, AllowedRoutes and hostname admission first. Opt into
+namespace-scoped HTTPRoute reconciliation and narrowly scoped data-plane
+ingress when rendering a **new** tenant:
+
+```sh
+luncur native-tenant render acme-native \
+  --operator-image=registry.example.com/luncur@sha256:REVIEWED_DIGEST \
+  --gateway --gateway-pod-namespace=kube-system \
+  --gateway-pod-label-key=app.kubernetes.io/name \
+  --gateway-pod-label-value=traefik \
+  --gateway-backend-port=8080,8443 > acme-native.yaml
+```
+
+The namespace, label and ports above are examples; inspect the actual
+Gateway **data-plane** Pods and select only the exact required peers and
+application **container** ports (not necessarily Service ports). The
+renderer adds the operator's namespaced HTTPRoute get/list/watch/create/
+patch/delete permissions, the `--gateway` operator flag, an HTTPRoute
+quota, and ingress from those matching Gateway Pods on the explicit TCP
+ports to native-managed Pods. It creates no Gateway, GatewayClass, listener,
+Ingress, public Service, DNS record, certificate or route, and grants no
+direct Gateway or HTTPRoute access to team identities. On existing tenants
+review changes separately; do not overwrite live bundles blindly.
+The CNI and Gateway implementation must support the expected packet path
+and policy; host-networked data planes may need administrator review.
+Application writers can request routes via Application specs, so enforce
+allowed hostnames and Gateway listener namespace policies independently.
 Do not grant tenants permission to edit namespace labels, Roles, RoleBindings
 or NetworkPolicies. NetworkPolicy rules are additive: other policies in the
 namespace may widen network access. Existing policies/roles are not removed.
+
+### Retain a legacy database or addon during migration
+
+The legacy renderer uses a headless `addon-NAME` Service with its exact
+`app.kubernetes.io/managed-by=luncur` and `luncur.dev/addon=NAME` selectors.
+Existing injected URLs name the addon and its legacy namespace. Do not
+disable tenant default-deny or permit all traffic to the legacy namespace.
+After staging the target Application (before activation), retrieve the
+reviewed Application UID and addon Service UID, then render a policy:
+
+```sh
+luncur native-tenant legacy-dependency web --context=prod -n acme-native \
+  --uid=REVIEWED_APPLICATION_UID --legacy-namespace=luncur-acme \
+  --service=addon-db --service-uid=REVIEWED_SERVICE_UID --port=5432 \
+  > web-db-egress.yaml
+# Review the YAML and re-render against current identities before creating.
+kubectl --context=prod create --dry-run=server -f web-db-egress.yaml
+kubectl --context=prod create -f web-db-egress.yaml
+```
+
+The renderer reads only the two namespaces, Application and standard
+legacy-managed headless Service using the caller's permission; it never
+reads Secrets, queries data, changes the legacy namespace or writes any
+resource. It refuses selectorless/ExternalName Services, replacement UIDs,
+nonstandard selectors, and named or translated ports. It emits one egress
+rule from the exact native Application UID to the exact dependency namespace
+and legacy addon selector on one TCP port. Its owner reference is the
+native Application, so garbage collection can remove the policy with it.
+The recorded Service UID/resourceVersion and namespace UIDs are review
+evidence, not a live constraint enforced by NetworkPolicy; re-review and
+remove obsolete policies before deleting/replacing either dependency.
+The tool deliberately does **not** add ingress policies to the addon:
+an ingress policy on an otherwise unisolated legacy workload could break
+production clients. Review existing dependency ingress policy with its
+administrator and verify actual DNS, TCP and authenticated application
+connectivity in staging. This preserves access to a retained database,
+not database migration, backup verification or removal of legacy ownership.
 
 A writer can deploy arbitrary code and select Secret references within its
 own namespace. Treat that writer as trusted for **all workload data in that

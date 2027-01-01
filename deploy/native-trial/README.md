@@ -96,7 +96,25 @@ Do **not** run this create-only trial installer on your existing Luncur K3s
 cluster. The bundle also includes the matching standalone Linux `luncur`
 binary (covered by SHA256SUMS); run `./luncur version` to check its identity.
 It can inventory, plan and stage migration against a reviewed existing cluster
-without replacing the installed legacy binary. The control-plane archive can
+without replacing the installed legacy binary. The separate
+`prepare-migration.sh` script can prepare the **first** native tenant alongside
+existing legacy workloads on the same single-node K3s cluster:
+
+```sh
+sudo k3s ctr images import image.tar
+sudo bash prepare-migration.sh plan --kubeconfig /etc/rancher/k3s/k3s.yaml \
+  --context default --source-namespace luncur-acme --target-namespace acme-native > plan.txt
+# Review plan.txt and copy the exact planID value. Use the same arguments.
+sudo bash prepare-migration.sh apply --kubeconfig /etc/rancher/k3s/k3s.yaml \
+  --context default --source-namespace luncur-acme --target-namespace acme-native \
+  --plan-id REVIEWED_PLAN_ID
+```
+
+Use the actual source namespace from the reviewed cluster. The script refuses
+existing native CRDs, destination namespaces, missing legacy workloads,
+wrong architecture and changed plan identity; a partial installation needs
+manual inspection. It creates only native CRDs, two new namespaces and
+tenant resources. It does not switch traffic, migrate data or stop legacy. The control-plane archive can
 be imported on a single-node staging/legacy cluster after review; use a
 digest-pinned registry image on multi-node installations. Follow the
 [legacy-to-native migration guide](https://github.com/sutantodadang/luncur/blob/main/docs/architecture/native-migration.md#prepare-native-on-the-existing-cluster).
