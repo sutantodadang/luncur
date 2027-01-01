@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -110,6 +111,41 @@ func nativeBuildCmd() *cobra.Command {
 		return err
 	}}
 	release.Flags().StringVar(&releaseNamespace, "release-namespace", "", "Destination Application/Release namespace (required)")
-	cmd.AddCommand(release)
+	var submit nativebuild.SubmitOptions
+	build := &cobra.Command{Use: "submit", Short: "Submit one digest-addressed Git commit build (dry-run by default)", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if kubeContext == "" || len(validation.IsDNS1123Label(namespace)) != 0 {
+				return fmt.Errorf("explicit --context and --namespace required")
+			}
+			submit.Namespace = namespace
+			loading := clientcmd.NewDefaultClientConfigLoadingRules()
+			loading.ExplicitPath = kubeconfig
+			cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: kubeContext}).ClientConfig()
+			if err != nil {
+				return fmt.Errorf("kube config: %w", err)
+			}
+			client, err := dynamic.NewForConfig(cfg)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+			defer cancel()
+			result, err := nativebuild.SubmitBuild(ctx, client, submit)
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			return enc.Encode(result)
+		}}
+	build.Flags().StringVar(&submit.GitHost, "git-host", "github.com", "Approved Git HTTPS hostname matching the Build operator")
+	build.Flags().StringVar(&submit.Spec.GitURL, "git-url", "", "Credential-free HTTPS Git URL")
+	build.Flags().StringVar(&submit.Spec.Commit, "commit", "", "Exact 40-character lowercase commit SHA")
+	build.Flags().StringVar(&submit.Spec.Context, "build-context", ".", "Repository-relative Dockerfile context")
+	build.Flags().StringVar(&submit.Spec.Repository, "repository", "", "Approved output repository suffix")
+	build.Flags().Int64Var(&submit.Spec.TimeoutSeconds, "timeout", 900, "Build deadline in seconds")
+	build.Flags().StringVar(&submit.Attempt, "attempt", "", "Optional explicit unique retry identity; never set for ordinary duplicate delivery")
+	build.Flags().BoolVar(&submit.Apply, "apply", false, "Create the Build instead of server-side dry-run")
+	cmd.AddCommand(release, build)
 	return cmd
 }

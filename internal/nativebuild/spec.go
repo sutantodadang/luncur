@@ -119,6 +119,11 @@ func decodeSpec(obj *unstructured.Unstructured, gitHost string) (Spec, error) {
 	if obj.GetUID() == "" || obj.GetNamespace() == "" {
 		return s, fmt.Errorf("build must be persisted in a namespace")
 	}
+	return validateSpec(s, gitHost)
+}
+
+// validateSpec normalizes input identically for CI submitters and the operator.
+func validateSpec(s Spec, gitHost string) (Spec, error) {
 	u, err := url.Parse(s.GitURL)
 	if err != nil || len(s.GitURL) > 512 || strings.ContainsAny(s.GitURL, "?#%") || u.Scheme != "https" || u.Host != gitHost || u.User != nil ||
 		u.Fragment != "" || u.RawQuery != "" || u.ForceQuery || u.RawPath != "" ||
