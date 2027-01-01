@@ -106,6 +106,14 @@ func prependJSONPatch(t *testing.T, dyn *fake.FakeDynamicClient) {
 					return true, nil, err
 				}
 				obj.Object["spec"] = tmp.Object["spec"]
+			case "/metadata/annotations/luncur.dev~1migration-deactivated":
+				var value string
+				if err := json.Unmarshal(op.Value, &value); err != nil {
+					return true, nil, err
+				}
+				ann := obj.GetAnnotations()
+				ann[annotationDeactivated] = value
+				obj.SetAnnotations(ann)
 			case "/metadata/annotations/luncur.dev~1migration-route":
 				if op.Op == "remove" {
 					ann := obj.GetAnnotations()

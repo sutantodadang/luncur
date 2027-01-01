@@ -35,6 +35,9 @@ jobs:
           cd bundle
           sha256sum -c SHA256SUMS
           test "$(cat COMMIT)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          test "$(./luncur version 2>&1)" = "trial-$(cat COMMIT)"
+          ./luncur migrate native deactivate --help
+          ./luncur migrate native verify-drained --help
       - name: Create disposable kind cluster
         uses: helm/kind-action@v1
       - name: Load image and exercise installer
