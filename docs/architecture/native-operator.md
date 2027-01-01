@@ -173,6 +173,42 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 
 `fluent-bit-apps.conf` and `fluent-bit-audit.conf` in that directory are optional includes for an existing [Fluent Bit S3 output](https://docs.fluentbit.io/manual/data-pipeline/outputs/s3) collector. Set `LUNCUR_CLUSTER_ID` (unique per cluster), `LUNCUR_LOG_BUCKET`, `LUNCUR_AUDIT_BUCKET` and `AWS_REGION`; use your approved credential provider and encrypted buckets with separately limited IAM roles/prefixes. Adjust paths/namespace filters to match your installation. Application logs are scoped to the two sample namespaces. Include the audit config **only on control-plane machines**, with approved read-only access to the audited file, not on all nodes. A collector must own persistent writable `/var/lib/fluent-bit` per node and access only approved read-only log directories. Logs are compressed and uploaded in batches; positions and upload staging use bounded disk/memory buffering, not the Kubernetes API. These example files are not a Helm installation and require the collector and credentials to be configured by the administrator. Validate a test event in the bucket, storage permissions, retention and retry behavior before relying on the pipeline. Rotation, node disk loss, outages exceeding buffers and oversized records can cause loss; this is not an exactly-once/compliance guarantee. For compliance consider a managed durable audit webhook, immutable retention and verified delivery. Use S3 lifecycle policies for retention; use an index (Loki/search/SQL) only if needed.
 
+## Verify restored external Release artifacts
+
+An authorized storage client can independently retrieve an archived SBOM,
+provenance document, log or other Release artifact into a private regular
+file. Verify the exact retrieved bytes against a **reviewed live Release
+UID** and its immutable SHA-256 reference before using them:
+
+```sh
+# Retrieve externally, using your storage client's approved credentials.
+# Select the exact URI and reviewed Release UID from the Release spec.
+luncur native-release verify-artifact v1 -n team-a --context=staging \
+  --release-uid="$REVIEWED_RELEASE_UID" \
+  --uri=s3://team-archives/release-v1/sbom.json \
+  --file=/private/recovered-sbom.json --max-bytes=1073741824
+```
+
+The verifier reads a uniquely matching artifact reference by URI and UID,
+hashes the regular file in bounded memory, checks the byte limit and
+checksum, and re-reads the Release identity/reference. It neither downloads
+artifacts nor accesses a storage credential, performs a Kubernetes write,
+prints the file contents, or changes deployment state. The default file
+limit is 1 GiB; an explicit limit up to 1 TiB supports large retained
+artifacts. The caller must already have Release read permission. Keep the
+file and reviewed Release stable through verification. Files that differ,
+ambiguous URIs, missing/deleted/recreated Releases and oversized files
+fail rather than silently accepting an alternative.
+
+For recovery after loss of a Release record, first independently verify
+the metadata archive's provenance and restore the intended immutable
+Release using the reviewed recovery workflow. Digest equality verifies
+the supplied bytes, not artifact origin, authenticity, object-store
+availability/retention, signature policy or application-level recoverability.
+Run actual authorized retrieval from the configured registry/object
+storage separately; use independent signatures, archive checksums and
+retention evidence for audit and disaster recovery.
+
 ## Recover declarative workload metadata
 
 A native Application's desired state and its selected immutable Release can

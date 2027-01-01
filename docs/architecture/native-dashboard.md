@@ -90,3 +90,63 @@ omitted. Resource labels and owner-reference shapes filter displayed
 objects; they are not independent attestation or per-object authorization.
 The bounded projection excludes raw Pod templates, Secret values and
 arbitrary annotations. The view cannot create, cancel, rerun or mutate Jobs.
+
+## Authorized staging SSE load probe
+
+The ordinary Kind HA test opens 128 real streams across two dashboard
+replicas and verifies a live rollout update. To also measure an authorized
+team dashboard through your staging HTTPS gateway, run the separate
+opt-in probe. Prepare a dedicated `luncur-load-*` staging namespace,
+a Ready sentinel Application, a correctly scoped team dashboard deployment
+and read-only OIDC identities. If Builds are enabled, provide the explicit
+`luncur-load-*` build namespace too. Obtain the sentinel's exact UID
+independently; the probe must not accept a same-name replacement or a
+snapshot from another tenant.
+
+Use an existing gateway that accepts a bearer token for these requests
+and passes the Kubernetes-accepted ID token to the dashboard. Do not
+disable authentication or certificate verification to run a test. Supply
+a private, regular token file with permissions 0600, containing either a
+single authorized staging token or one distinct authorized token per
+simulated user (whitespace-separated). Use short-lived tokens valid
+throughout the ramp and hold period. The runner reads them locally,
+never prints them, does not follow redirects, and only uses verified HTTPS
+with the explicit origin. Ensure the staging operators approve the load.
+
+```sh
+LUNCUR_STAGING_LOAD_E2E=1 \
+LUNCUR_LOAD_ORIGIN=https://staging-dashboard.example.com \
+LUNCUR_LOAD_NAMESPACE=luncur-load-team \
+LUNCUR_LOAD_APPLICATION=sentinel LUNCUR_LOAD_APP_UID="$REVIEWED_SENTINEL_UID" \
+LUNCUR_LOAD_TOKEN_FILE=/private/staging-tokens.txt \
+LUNCUR_LOAD_CLIENTS=128 LUNCUR_LOAD_RAMP_SECONDS=20 \
+LUNCUR_LOAD_HOLD_SECONDS=90 LUNCUR_LOAD_P99_MS=3000 \
+go test -tags e2e ./e2e -run '^TestNativeDashboardStagingLoad$' -count=1 -v -timeout 15m
+```
+
+The optional `LUNCUR_LOAD_BUILD_NAMESPACE` must match the configured
+build scope. The test ramps up to 1–1024 concurrent clients during
+1–60 seconds, requires every client to receive a healthy complete snapshot
+with the reviewed sentinel and the expected namespace scope, and measures
+p50/p95/p99/max time to that snapshot. It then holds all connections alive
+for 60–600 seconds, longer than the 30-second dashboard authorization
+lease, requires heartbeat frames, and fails on disconnects, authorization
+loss, unavailable sources, wrong-scope data or sentinel loss. Set a
+pre-reviewed p99 time budget based on your workload and network; the
+default 3000 ms is a drill threshold, not a Luncur SLA. It performs no
+Kubernetes writes and does not retry failed connections or hide errors.
+The probe is bounded and deliberately does not claim unlimited-scale
+capacity. Test higher concurrency gradually with approved distributed
+runners; size runner memory/file descriptors and dashboard pod connection
+limits before starting.
+
+The same-token case exercises shared reviews, not independent user
+authorization capacity. For realistic team load use distinct identities
+and vary namespace/resource counts, replicas, authentication paths and
+background rollout churn in a controlled staging environment while keeping
+the sentinel stable. Collect dashboard/cluster CPU, memory, throttling,
+review/fanout metrics and gateway errors alongside the reported latency.
+Separately exercise replica/node failure, reconnect and routing/rollback:
+the uninterrupted-stream drill intentionally fails on connection loss;
+it is not an HA or application traffic throughput SLA. No staging endpoint
+or credentials are required for normal CI.

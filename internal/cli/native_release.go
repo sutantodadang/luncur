@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/sutantodadang/luncur/internal/native"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/clientcmd"
@@ -102,6 +104,53 @@ func nativeReleaseCmd() *cobra.Command {
 	}
 	exportAll.Flags().StringVar(&cluster, "cluster-id", "", "Unique cluster identifier included in archive records (required)")
 	exportAll.Flags().IntVar(&maxRecords, "max-records", 200, "Maximum number of records; fail if exceeded")
-	cmd.AddCommand(promote, export, exportAll)
+	var artifactUID, artifactURI, artifactFile string
+	var artifactLimit int64
+	verifyArtifact := &cobra.Command{
+		Use: "verify-artifact RELEASE", Short: "Compare independently retrieved local bytes with an immutable Release artifact checksum",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if kubeContext == "" || artifactUID == "" || artifactURI == "" || artifactFile == "" ||
+				artifactLimit < 1 || artifactLimit > native.MaxArtifactVerificationBytes {
+				return fmt.Errorf("explicit --context, --release-uid, --uri, --file and valid --max-bytes required")
+			}
+			// Do not open a FIFO, device or symlink. Only a reviewed regular
+			// file that an authorized external storage client retrieved.
+			info, err := os.Lstat(artifactFile)
+			if err != nil || !info.Mode().IsRegular() || info.Size() > artifactLimit {
+				return fmt.Errorf("existing regular artifact file within --max-bytes required")
+			}
+			f, err := os.Open(artifactFile)
+			if err != nil {
+				return fmt.Errorf("open artifact file: %w", err)
+			}
+			defer f.Close()
+			opened, err := f.Stat()
+			if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) || opened.Size() > artifactLimit {
+				return fmt.Errorf("artifact file identity or size changed")
+			}
+			client, err := connect()
+			if err != nil {
+				return err
+			}
+			expected := native.ReleaseRef{Name: args[0], UID: types.UID(artifactUID)}
+			result, err := native.VerifyReleaseArtifact(cmd.Context(), client, namespace, expected, artifactURI, f, artifactLimit)
+			if err != nil {
+				return err
+			}
+			after, err := f.Stat()
+			if err != nil || after.Size() != opened.Size() || result.Bytes != opened.Size() || !after.ModTime().Equal(opened.ModTime()) {
+				return fmt.Errorf("artifact file changed during verification")
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			return enc.Encode(result)
+		},
+	}
+	verifyArtifact.Flags().StringVar(&artifactUID, "release-uid", "", "Reviewed live immutable Release UID")
+	verifyArtifact.Flags().StringVar(&artifactURI, "uri", "", "Exact credential-free artifact URI from Release")
+	verifyArtifact.Flags().StringVar(&artifactFile, "file", "", "Regular file retrieved independently using authorized storage client")
+	verifyArtifact.Flags().Int64Var(&artifactLimit, "max-bytes", 1<<30, "Maximum bytes to verify (default 1 GiB, up to 1 TiB)")
+	cmd.AddCommand(promote, export, exportAll, verifyArtifact)
 	return cmd
 }

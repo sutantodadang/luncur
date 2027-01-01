@@ -118,3 +118,72 @@ webhooks, authenticate external backups or perform a live restore.
 Production readiness additionally requires an actual compatible CNPG
 operator, multi-node failover and a backup/restore drill with your CSI and
 object storage. No database or credentials are required for native Luncur.
+
+
+### Real base backup and point-in-time recovery drill
+
+Routine CI does not have access to your CSI driver or external object store.
+An explicit opt-in test exercises the real CNPG operator, Barman plugin,
+database, CSI provisioner and object-store credentials end to end. Run it
+only on an isolated staging cluster with a compatible CNPG/plugin release.
+
+Provision a new dedicated namespace named `luncur-pg-drill-<unique-run>`
+and label it `luncur.dev/recovery-drill=postgres`. It must not contain
+existing CNPG Clusters, Backups, ScheduledBackups, Pods or PVCs. Provision
+two namespace-local, separately named Barman ObjectStores with that same
+label. Both must point to the same **new isolated staging archive prefix**
+and endpoint, with no `serverName` override. Give the backup identity
+write/read permissions to only that prefix and the recovery identity
+read-only access. Use independent credentials or appropriately scoped
+workload identities; the test cannot prove these permissions from the
+ObjectStore metadata. Never use a production archive or credentials.
+Set retention/encryption and network permissions for the staging objects
+before starting. The test does not retrieve credentials.
+
+```sh
+KUBECONFIG=/path/to/staging.kubeconfig \
+LUNCUR_PG_PITR_E2E=1 LUNCUR_PG_CONTEXT=staging \
+LUNCUR_PG_NAMESPACE=luncur-pg-drill-run01 \
+LUNCUR_PG_BACKUP_STORE=drill-writer LUNCUR_PG_RESTORE_STORE=drill-reader \
+LUNCUR_PG_IMAGE="$REVIEWED_CNPG_VERSION_AND_DIGEST" \
+LUNCUR_PG_STORAGE_CLASS=fast-csi LUNCUR_PG_SIZE=1Gi \
+go test -tags e2e ./e2e -run '^TestNativePostgresPITR$' -count=1 -v -timeout 30m
+```
+
+The runner needs the existing namespace and ObjectStore read permissions,
+cluster/backup create and read permissions, Pod read/exec permissions in
+the **drill namespace only**, and `kubectl`. It uses the local CNPG
+postgres socket in the newly created Cluster's owned primary Pod. No
+database password, archive credential or application data is read. The
+test uses strict server dry-run before each create, then creates a
+single-instance source and restore Cluster with generated unique names.
+It does not install CNPG or create a ScheduledBackup. The scenario:
+
+1. Write a synthetic base row and wait for an on-demand Barman backup to
+   report completed.
+2. Commit a second synthetic row *after* the base backup; capture a
+   point-in-time from the source database clock. Commit a third row
+   after that time, switch WAL and wait for that WAL segment to archive.
+3. Restore a distinct new Cluster using the reader ObjectStore and the
+   exact database-clock recovery timestamp, with external WAL archiving
+   disabled on the target.
+4. Verify the original and post-backup pre-target rows are present,
+   the later row is absent, and the source still contains all rows.
+   Write another synthetic row on the recovered primary and confirm
+   it does not affect the source.
+
+A passing run is evidence of base-backup and WAL replay through the
+configured object store, logical correctness of this synthetic transaction
+boundary, and elapsed restore-to-writable time under this test's load. It
+is not evidence of business-data recovery, production RPO/RTO, retention
+expiry, regional disaster recovery or three-node HA. The test leaves its
+objects, PVCs and archive data for inspection and manual cleanup even on
+failure; real storage may incur costs. Collect logs and configuration
+versions, then remove only this drill's resources and isolated archive
+prefix using your approved retention procedures. It does not delete data
+or change production infrastructure.
+
+For other external logs, audit archives, registry blobs and application
+objects, independently test write/retention/export/recovery with their
+storage tools. Do not infer their recoverability from a PostgreSQL PITR
+test.

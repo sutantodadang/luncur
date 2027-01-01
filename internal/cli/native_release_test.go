@@ -20,3 +20,11 @@ func TestNativeReleaseExportRequiresUniqueClusterID(t *testing.T) {
 		t.Fatalf("expected cluster ID validation before Kubernetes access, got %v", err)
 	}
 }
+
+func TestNativeArtifactVerificationRequiresExplicitInputs(t *testing.T) {
+	cmd := nativeReleaseCmd()
+	cmd.SetArgs([]string{"verify-artifact", "version-a", "--namespace", "apps"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--release-uid") {
+		t.Fatalf("expected explicit verification inputs before API access, got %v", err)
+	}
+}
