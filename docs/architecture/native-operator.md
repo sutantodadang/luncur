@@ -173,6 +173,54 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 
 `fluent-bit-apps.conf` and `fluent-bit-audit.conf` in that directory are optional includes for an existing [Fluent Bit S3 output](https://docs.fluentbit.io/manual/data-pipeline/outputs/s3) collector. Set `LUNCUR_CLUSTER_ID` (unique per cluster), `LUNCUR_LOG_BUCKET`, `LUNCUR_AUDIT_BUCKET` and `AWS_REGION`; use your approved credential provider and encrypted buckets with separately limited IAM roles/prefixes. Adjust paths/namespace filters to match your installation. Application logs are scoped to the two sample namespaces. Include the audit config **only on control-plane machines**, with approved read-only access to the audited file, not on all nodes. A collector must own persistent writable `/var/lib/fluent-bit` per node and access only approved read-only log directories. Logs are compressed and uploaded in batches; positions and upload staging use bounded disk/memory buffering, not the Kubernetes API. These example files are not a Helm installation and require the collector and credentials to be configured by the administrator. Validate a test event in the bucket, storage permissions, retention and retry behavior before relying on the pipeline. Rotation, node disk loss, outages exceeding buffers and oversized records can cause loss; this is not an exactly-once/compliance guarantee. For compliance consider a managed durable audit webhook, immutable retention and verified delivery. Use S3 lifecycle policies for retention; use an index (Loki/search/SQL) only if needed.
 
+## Recover declarative workload metadata
+
+A native Application's desired state and its selected immutable Release can
+be archived independently of Kubernetes etcd and restored to a new
+identity. Use a digest-pinned direct image or a valid UID-pinned Release;
+mutable tags are refused for deterministic recovery. For example:
+
+```sh
+luncur native-backup export web --context=source -n team-a \
+  --cluster-id=source-cluster > web-backup.json
+# Review the archive, original Application UID and external checksum.
+# Use the publisher's credentials; the default is a server-side dry-run.
+luncur native-backup restore-release recovered-v1 --context=recovery -n team-a \
+  --archive=web-backup.json --source-uid="$ORIGINAL_APP_UID"
+# Repeat with --apply to create the Release and obtain its new UID.
+# Use the App approver's credentials to stage, also dry-run by default:
+luncur native-backup stage-application web --context=recovery -n team-a \
+  --archive=web-backup.json --source-uid="$ORIGINAL_APP_UID" \
+  --release=recovered-v1 --release-uid="$RESTORED_RELEASE_UID"
+# Repeat with --apply after review.
+```
+
+The backup preserves the defined environment reference names, mounts, scaling,
+routing and workload configuration and selected Release metadata. It never
+reads or exports Secret values, ConfigMap contents, data volumes, user
+identities, arbitrary annotations or container images. Archive files are
+bounded, versioned and still need encryption, integrity verification,
+independent retention and access control. Cross-object snapshots are not
+transactional; freeze changes while taking backups.
+
+Restore verifies source identity and matching target Release spec, and
+requires an independently provisioned restricted native namespace.
+The Release publisher and Application approver remain separate identities;
+no new permissions are granted. Creation is dry-run by default and cannot
+replace existing objects. The restored Application is **suspended**:
+Deployment replicas zero with no HPA, CronJob suspended, no public route.
+The desired scaling and routing remain in the archive, not active in the
+new cluster. Provision and verify Secret/ConfigMap references, registry
+blobs, PVC and database restores, tenant admission, networking and external
+services separately. Only then have the authorized owner review and restore
+desired scaling/schedule and route, ensuring the old writer is stopped.
+
+This is per-Application metadata recovery, not a complete cluster backup or
+a data restore. Validate etcd control-plane recovery, CSI snapshots,
+PostgreSQL point-in-time recovery where applicable, registry/object storage
+and external audit/log restoration using their supported tools. The native
+runtime does not depend on these archive tools.
+
 ## Native runtime scope and production readiness
 
 The native runtime is opt-in and does not have full parity with the existing

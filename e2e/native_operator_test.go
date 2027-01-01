@@ -318,6 +318,53 @@ func exerciseNativeReleases(t *testing.T, ctx context.Context, client dynamic.In
 	}
 	await("Suspended", "ScaledToZero", image("a"), a.GetUID())
 	assertImage(image("a"))
+	// Back up declarative metadata and restore it under newly allocated UIDs.
+	// The actual API rejects collisions; staging must create no running Pods.
+	backup, err := native.ExportApplicationBackup(ctx, client, "e2e-cluster", ns, "release-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := native.BackupRestoreOptions{Namespace: ns, Name: "restored-version-a", SourceUID: backup.UID}
+	if result, err := native.RestoreBackupRelease(ctx, client, backup, restore); err != nil || !result.DryRun {
+		t.Fatalf("release restore dry-run: %+v, %v", result, err)
+	}
+	if _, err := releases.Get(ctx, restore.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("release dry-run persisted resource: %v", err)
+	}
+	restore.Apply = true
+	restored, err := native.RestoreBackupRelease(ctx, client, backup, restore)
+	if err != nil || restored.Release == nil || restored.UID == "" || restored.UID == a.GetUID() {
+		t.Fatalf("release metadata restore: %+v, %v", restored, err)
+	}
+	stage := native.BackupRestoreOptions{Namespace: ns, Name: "restored-app", SourceUID: backup.UID, Release: *restored.Release}
+	if result, err := native.StageBackupApplication(ctx, client, backup, stage); err != nil || !result.DryRun || !result.Staged {
+		t.Fatalf("application restore dry-run: %+v, %v", result, err)
+	}
+	stage.Apply = true
+	staged, err := native.StageBackupApplication(ctx, client, backup, stage)
+	if err != nil || staged.UID == "" || staged.UID == backup.UID || !staged.Staged {
+		t.Fatalf("restore staged app: %+v, %v", staged, err)
+	}
+	if err := wait.PollUntilContextCancel(ctx, 500*time.Millisecond, true, func(ctx context.Context) (bool, error) {
+		obj, err := apps.Get(ctx, stage.Name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+		gotUID, _, _ := unstructured.NestedString(obj.Object, "status", "releaseRef", "uid")
+		replicas, found, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+		dep, err := deployments.Get(ctx, "native-"+stage.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		current, _, _ := unstructured.NestedInt64(dep.Object, "spec", "replicas")
+		return phase == "Suspended" && gotUID == string(restored.UID) && found && replicas == 0 && current == 0, nil
+	}); err != nil {
+		t.Fatalf("restored Application did not converge suspended: %v", err)
+	}
 	promote(b)
 	await("Suspended", "ScaledToZero", image("b"), b.GetUID())
 	assertImage(image("b"))
