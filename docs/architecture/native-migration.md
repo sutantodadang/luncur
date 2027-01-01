@@ -22,7 +22,7 @@ cutover. The plan is intentionally conservative.
 | CPU HPA | Standard CPU utilization only. Stage without HPA; reviewed bounds restored only by explicit activation. |
 | Public domain, ingress, HTTPS/TLS, Gateway and internal DNS | Native Gateway API route cutover exists for supported legacy Ingress shapes after the target is Ready. Legacy Ingress, DNS and TLS are never modified; review Gateway listeners, TLS, DNS dependencies and NetworkPolicy before switching public traffic. |
 | Health path, preStop, topology spread | Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility. |
-| Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Actual data copy, CSI backup/restore and addon-specific data remain external. |
+| Persistent volume / addon data | Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Opt-in retained CSI snapshot and same-namespace new PVC restore commands are available; cross-namespace/cluster snapshot import, database-specific backups and data verification remain administrator responsibilities. |
 | Cron, ad-hoc Job, model/GPU and training | Standard legacy CronJob schedules can be explicitly migrated; standard NVIDIA GPU requests and legacy placement are supported; ad-hoc Jobs can be explicitly created from a reviewed Release using the manual Job CLI. Automatic legacy Job conversion, model-specific command/env, and distributed training remain unsupported. |
 | Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars | Unsupported configurations fail closed. |
 | Application PDB, priority classes, quotas, project environments and preview | Native namespace quotas/RBAC and controller PDBs exist; standard app PDB is automatically recreated for replica floors of at least two; custom or overlapping PDBs block migration. Priority and project/environment mapping remain manual. |
@@ -251,6 +251,13 @@ review. CronJob activation/abandonment is separate from migration of actual
 external data or job outputs.
 
 ## Existing PVC migration
+
+The [native CSI recovery procedure](native-operator.md#recover-csi-filesystem-volumes)
+can request a retained snapshot and restore a **new** PVC in the same
+namespace. For this cross-namespace legacy migration, the storage
+administrator must independently provision a snapshot in the target namespace
+or restore using the provider/application backup tools. The migration planner
+continues to require distinct bound PVs and explicit restore confirmation.
 
 Volume data is never copied, resized, deleted or adopted by Luncur. Back up
 source data independently (CSI snapshots or database/application-specific
