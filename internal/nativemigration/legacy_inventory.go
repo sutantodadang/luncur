@@ -125,7 +125,12 @@ func ReadLegacyInventory(ctx context.Context, snapshot string, maxRecords int, i
 	if err != nil {
 		return result, err
 	}
-	uri := (&url.URL{Scheme: "file", Path: abs}).String() + "?mode=ro&immutable=1"
+	// A Windows drive path needs the leading slash for a valid file:// URI.
+	path := filepath.ToSlash(abs)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	uri := (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro&immutable=1"
 	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return result, fmt.Errorf("open read-only SQLite backup: %w", err)
