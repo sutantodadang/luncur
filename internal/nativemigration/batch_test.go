@@ -227,4 +227,8 @@ func TestStatusAllListsMigrationApplications(t *testing.T) {
 	if _, err := s.StatusAll(ctx, "default"); err == nil {
 		t.Fatal("system namespace accepted")
 	}
+	all, err := s.ListStatuses(ctx)
+	if err != nil || len(all) != 2 || all[0].Name != "alpha" || all[1].Name != "zeta" || all[0].Namespace != "native-target" {
+		t.Fatalf("unexpected all-namespace status list: %+v %v", all, err)
+	}
 }

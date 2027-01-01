@@ -4,10 +4,23 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/nativemigration"
+	"github.com/sutantodadang/luncur/internal/render"
+	"github.com/sutantodadang/luncur/internal/secret"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 func TestUINativeMigrationReadOnlyAdmin(t *testing.T) {
@@ -90,5 +103,113 @@ func TestUINativeMigrationReadOnlyAdmin(t *testing.T) {
 	post.Body.Close()
 	if post.StatusCode != http.StatusMethodNotAllowed && post.StatusCode != http.StatusNotFound {
 		t.Fatalf("migration mutation endpoint unexpectedly exists: %d", post.StatusCode)
+	}
+}
+
+func TestUINativeMigrationPlanAndActionGuards(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, target := "luncur-acme", "acme-native"
+	raw, err := render.Render(render.Input{AppName: "web", Namespace: source, Image: "registry.example.com/web@sha256:" + strings.Repeat("a", 64), Host: "web.example.com", Port: 8080, Replicas: 1, CPUMilli: 100, MemoryMB: 128, HealthPath: "/health", PreStopSleep: 5, Security: "restricted"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dep *appsv1.Deployment
+	var svc *corev1.Service
+	for _, obj := range raw.Objects {
+		switch obj.Kind {
+		case "Deployment":
+			dep = &appsv1.Deployment{}
+			if err = json.Unmarshal(obj.JSON, dep); err != nil {
+				t.Fatal(err)
+			}
+		case "Service":
+			svc = &corev1.Service{}
+			if err = json.Unmarshal(obj.JSON, svc); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if dep == nil || svc == nil {
+		t.Fatal("renderer did not produce Deployment and Service")
+	}
+	dep.UID, dep.Generation, dep.ResourceVersion = "deployment-uid", 1, "10"
+	svc.UID, svc.ResourceVersion = "service-uid", "11"
+	cs := kubefake.NewSimpleClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: source, UID: "source-ns-uid", ResourceVersion: "1"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: target, UID: "target-ns-uid", ResourceVersion: "2", Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"}}},
+		dep, svc,
+	)
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: "luncur.dev", Version: "v1alpha1", Resource: "applications"}:        "ApplicationList",
+		{Group: "luncur.dev", Version: "v1alpha1", Resource: "releases"}:            "ReleaseList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}:                     "DeploymentList",
+		{Group: "", Version: "v1", Resource: "services"}:                            "ServiceList",
+		{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}: "HorizontalPodAutoscalerList",
+		{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}:          "PodDisruptionBudgetList",
+		{Group: "batch", Version: "v1", Resource: "cronjobs"}:                       "CronJobList",
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}: "HTTPRouteList",
+	})
+	dataDir := t.TempDir()
+	srv := newHTTPTest(t, Deps{Store: st, Sealer: sealer, Kube: kube.NewForTest(dyn, cs), DataDir: dataDir})
+	admin, err := st.CreateUser("native-actions@example.com", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := st.CreateUser("native-actions-member@example.com", "password123", "member")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := noRedirectClient()
+	csrf := uiCSRF(t, client, srv.URL)
+	adminCookie := uiSessionCookie(t, st, admin.ID)
+	memberCookie := uiSessionCookie(t, st, member.ID)
+	actionURL := srv.URL + "/ui/settings/native-migration/action"
+	form := url.Values{"action": {"plan"}, "source_namespace": {source}, "name": {"web"}, "target_namespace": {target}}
+	resp := uiPost(t, client, actionURL, csrf, memberCookie, form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("member migration action: want 404, got %d", resp.StatusCode)
+	}
+	resp = uiPost(t, client, actionURL, csrf, adminCookie, form)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/ui/settings/native-migration" {
+		t.Fatalf("plan action: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	planPath := filepath.Join(dataDir, migrationPlanDir, target+"__web.json")
+	info, err := os.Stat(planPath)
+	if err != nil || info.IsDir() {
+		t.Fatalf("plan file not saved: %v", err)
+	}
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/ui/settings/native-migration/plans/"+target+"/web", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(adminCookie)
+	dl, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dl.Body.Close()
+	if dl.StatusCode != http.StatusOK || !strings.Contains(dl.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("plan download: %d %v", dl.StatusCode, dl.Header)
+	}
+	var planned nativemigration.Plan
+	if err := json.NewDecoder(dl.Body).Decode(&planned); err != nil || planned.ID == "" || planned.Request.TargetNamespace != target || len(planned.Blockers) != 0 {
+		t.Fatalf("saved plan: %+v %v", planned, err)
+	}
+	status, body := getUIPage(t, client, srv.URL, "/ui/settings/native-migration", adminCookie)
+	if status != http.StatusOK || !strings.Contains(body, "Saved review plans") || !strings.Contains(body, target+" / web") || !strings.Contains(body, planned.ID) {
+		t.Fatalf("migration actions page missing saved plan: %d %s", status, body)
+	}
+	bad := url.Values{"action": {"activate"}, "target_namespace": {target}, "name": {"web"}, "plan_id": {"wrong"}}
+	resp = uiPost(t, client, actionURL, csrf, adminCookie, bad)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || !strings.Contains(resp.Header.Get("Location"), "err=") {
+		t.Fatalf("wrong plan id accepted: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }

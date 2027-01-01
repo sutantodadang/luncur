@@ -138,6 +138,15 @@ func NewForTest(dyn dynamic.Interface, cs kubernetes.Interface) *Client {
 	return &Client{dyn: dyn, cs: cs}
 }
 
+// Clients exposes the typed and dynamic Kubernetes clients for domains that
+// compose their own service (the native migration dashboard actions).
+func (c *Client) Clients() (kubernetes.Interface, dynamic.Interface) {
+	if c == nil {
+		return nil, nil
+	}
+	return c.cs, c.dyn
+}
+
 func applyOpts() metav1.PatchOptions {
 	force := true
 	return metav1.PatchOptions{FieldManager: "luncur", Force: &force}

@@ -115,6 +115,37 @@ func TestLuncurClusterRoleCanManageSeimbangRoutes(t *testing.T) {
 	}
 }
 
+func TestLuncurClusterRoleCanRunNativeMigrationActions(t *testing.T) {
+	role := LuncurClusterRole()
+	for _, tc := range []struct {
+		resource string
+		verbs    []string
+	}{
+		{"applications", []string{"get", "list", "watch", "create", "update", "patch", "delete"}},
+		{"releases", []string{"get", "list", "watch"}},
+	} {
+		allowed := false
+		for _, rule := range role.Rules {
+			if !slices.Contains(rule.APIGroups, "luncur.dev") || !slices.Contains(rule.Resources, tc.resource) {
+				continue
+			}
+			allowed = true
+			for _, verb := range tc.verbs {
+				if !slices.Contains(rule.Verbs, verb) {
+					allowed = false
+					break
+				}
+			}
+			if allowed {
+				break
+			}
+		}
+		if !allowed {
+			t.Errorf("ClusterRole luncur missing migration permissions on luncur.dev/%s", tc.resource)
+		}
+	}
+}
+
 func TestLuncurObjectsSelectsSeimbangForFreshInstall(t *testing.T) {
 	objs, err := LuncurObjects(Params{Image: "img", ExternalIP: "1.2.3.4", BuilderImage: "builder", GatewayProvider: "seimbang"})
 	if err != nil {
