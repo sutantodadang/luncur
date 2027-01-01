@@ -432,6 +432,33 @@ func (s Service) Status(ctx context.Context, namespace, name string) (Status, er
 	return status(a), nil
 }
 
+// ListStatuses lists migration-managed Applications across namespaces for a
+// read-only dashboard view. It never adopts or changes unrelated Applications.
+func (s Service) ListStatuses(ctx context.Context) ([]Status, error) {
+	list, err := s.Dynamic.Resource(native.ApplicationGVR).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil {
+		return nil, err
+	}
+	if list.GetContinue() != "" {
+		return nil, fmt.Errorf("too many Applications to list; narrow the review")
+	}
+	out := make([]Status, 0, len(list.Items))
+	for i := range list.Items {
+		a := &list.Items[i]
+		if a.GetAnnotations()[annotationPlan] == "" || a.GetLabels()["app.kubernetes.io/managed-by"] != migrationManager {
+			continue
+		}
+		out = append(out, status(a))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
 func targetValid(namespace, name string) error {
 	// Use the same namespace/name policy as Plan; a dummy distinct source
 	// avoids granting these commands broader scope.

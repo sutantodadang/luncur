@@ -269,7 +269,7 @@ func exerciseNativeWebCutover(t *testing.T, ctx context.Context, kube kubernetes
 		t.Fatal("staged web Deployment not ready:", err)
 	}
 	apps := client.Resource(native.ApplicationGVR).Namespace(target)
-	awaitObserved := func() {
+	awaitObserved := func(phase string) {
 		t.Helper()
 		if err := wait.PollUntilContextCancel(ctx, 200*time.Millisecond, true, func(ctx context.Context) (bool, error) {
 			a, e := apps.Get(ctx, req.Name, metav1.GetOptions{})
@@ -277,12 +277,20 @@ func exerciseNativeWebCutover(t *testing.T, ctx context.Context, kube kubernetes
 				return false, e
 			}
 			gen, _, _ := unstructured.NestedInt64(a.Object, "status", "observedGeneration")
-			return gen == a.GetGeneration(), nil
+			gotPhase, _, _ := unstructured.NestedString(a.Object, "status", "phase")
+			if gen != a.GetGeneration() || gotPhase != phase {
+				return false, nil
+			}
+			d, e := deps.Get(ctx, "native-"+req.Name, metav1.GetOptions{})
+			if e != nil {
+				return false, e
+			}
+			return d.Status.ObservedGeneration == d.Generation, nil
 		}); err != nil {
 			t.Fatal("settled Application status not observed:", err)
 		}
 	}
-	awaitObserved()
+	awaitObserved("Suspended")
 	scale, err := kube.AppsV1().Deployments(source).GetScale(ctx, req.Name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +328,7 @@ func exerciseNativeWebCutover(t *testing.T, ctx context.Context, kube kubernetes
 	}); err != nil {
 		t.Fatal("activated web Deployment not reconciled:", err)
 	}
-	awaitObserved()
+	awaitObserved("Progressing")
 	if err = s.Rollback(ctx, target, req.Name, st.UID); err == nil {
 		t.Fatal("rollback must refuse an activated web workload")
 	}

@@ -56,6 +56,8 @@ case "$*" in
   'get node/test -o jsonpath={.metadata.uid}') echo node-uid ;;
   'get node/test -o jsonpath={.spec.unschedulable}') ;;
   'wait '*|'-n luncur-native-system rollout status '*) ;;
+  '-n native-test get resourcequota luncur-quota-discovery-'*) echo '{"count/applications.luncur.dev":"0","count/releases.luncur.dev":"0"}' ;;
+  '-n native-test create resourcequota luncur-quota-discovery-'*|'-n native-test delete resourcequota '*) ;;
   'create '*) echo "$*" >> "$MUTATIONS" ;;
   *) echo "Unexpected invocation $*" >&2; exit 90 ;;
 esac

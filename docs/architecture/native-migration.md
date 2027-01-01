@@ -557,8 +557,16 @@ The live page is capped at 1,000 records per section; use the offline inventory
 command with a consistent backup and a reviewed limit for larger installations.
 
 The report is not a backup, an admission check, or a live workload plan. It
-never authorizes staging, changes traffic, retires a legacy workload, or flips
-the default runtime. Continue with the separately reviewed bootstrap, per-app
-migration, data restoration, route acceptance and rollback procedures above.
+does not itself authorize staging, changes traffic, retires a legacy workload,
+or flips the default runtime. Continue with the separately reviewed bootstrap,
+per-app migration, data restoration, route acceptance and rollback procedures
+above. The same migration page can also run the guarded per-application
+actions (plan, stage preflight/apply, activate/deactivate preflight/apply,
+Gateway route attach/remove, verify drained and staging rollback) once the
+target tenant and native CRDs are prepared out of band. Reviewed plan files
+are stored under the server data directory and the buttons call the same
+`nativemigration` service and admission guards as the CLI; preparing tenants,
+restoring data, changing DNS/TLS and switching traffic remain explicit
+operator steps.
 Do not expose the native dashboard publicly before OIDC/TLS and RBAC are
 configured and verified.
