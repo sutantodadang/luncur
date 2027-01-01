@@ -1152,7 +1152,13 @@ func (s *server) handler() http.Handler {
 			if !ok {
 				return logsrouters.Resolved{}, false
 			}
-			return logsrouters.Resolved{Namespace: env.Namespace, App: a.Name}, true
+			namespace := env.Namespace
+			selector := "app.kubernetes.io/name=" + a.Name
+			if st, migrated := s.nativeMigrationStatuses(r.Context())[env.Namespace+"/"+a.Name]; migrated {
+				namespace = st.Namespace
+				selector = "luncur.dev/application-uid=" + st.UID
+			}
+			return logsrouters.Resolved{Namespace: namespace, Selector: selector}, true
 		},
 		CheckKube: s.requireKube,
 		SSEStart:  sseStart,

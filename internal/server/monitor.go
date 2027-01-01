@@ -182,7 +182,14 @@ func (s *server) sampleMetrics(ctx context.Context) {
 	}
 	apps, ok := s.kube.ClusterPodUsage(ctx)
 	if !ok {
-		apps = nil
+		apps = map[string]kube.AppMetrics{}
+	}
+	if native := s.nativeMigrationStatuses(ctx); len(native) > 0 {
+		for _, st := range native {
+			if m, ok := s.kube.AppMetricsBySelector(ctx, st.Namespace, "luncur.dev/application-uid="+st.UID); ok {
+				apps[st.Source] = m
+			}
+		}
 	}
 	nodes, err := s.kube.ListNodes(ctx)
 	if err != nil {

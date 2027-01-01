@@ -7,6 +7,6 @@ import (
 )
 
 type Repository interface {
-	AppPods(ctx context.Context, namespace, app string) ([]string, error)
+	PodsBySelector(ctx context.Context, namespace, selector string) ([]string, error)
 	PodLogStream(ctx context.Context, namespace, pod string, follow bool, tailLines, sinceSeconds int64) (io.ReadCloser, error)
 }

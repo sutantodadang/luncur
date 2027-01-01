@@ -16,7 +16,7 @@ type fakeLogsRepo struct {
 	podsErr map[string]bool
 }
 
-func (f *fakeLogsRepo) AppPods(context.Context, string, string) ([]string, error) {
+func (f *fakeLogsRepo) PodsBySelector(context.Context, string, string) ([]string, error) {
 	return f.pods, f.listErr
 }
 func (f *fakeLogsRepo) PodLogStream(_ context.Context, _, pod string, _ bool, _, _ int64) (io.ReadCloser, error) {

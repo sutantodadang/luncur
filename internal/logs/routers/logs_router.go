@@ -14,7 +14,7 @@ import (
 
 type Resolved struct {
 	Namespace string
-	App       string
+	Selector  string
 }
 
 type Dependencies struct {
@@ -42,7 +42,7 @@ func RegisterRoutes(mux *http.ServeMux, d Dependencies) {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		pods, err := d.Service.Pods(r.Context(), res.Namespace, res.App)
+		pods, err := d.Service.Pods(r.Context(), res.Namespace, res.Selector)
 		if err != nil {
 			if errors.Is(err, services.ErrNoPods) {
 				writeError(w, http.StatusNotFound, "no_pods", "app has no running pods")

@@ -956,8 +956,13 @@ func (c *Client) JobEvents(ctx context.Context, namespace, jobName string) ([]st
 // skipped: consumers (log streamer, exec) need an attachable container, and
 // dead pods only produce "container not available" noise.
 func (c *Client) AppPods(ctx context.Context, namespace, app string) ([]string, error) {
+	return c.AppPodsBySelector(ctx, namespace, "app.kubernetes.io/name="+app)
+}
+
+// AppPodsBySelector lists live pod names matching an explicit label selector.
+func (c *Client) AppPodsBySelector(ctx context.Context, namespace, selector string) ([]string, error) {
 	list, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/name=" + app,
+		LabelSelector: selector,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)
@@ -1044,10 +1049,15 @@ type PodInfo struct {
 // reachable) per-pod CPU/memory usage. No clientset wired (some test clients
 // only wire the dynamic half) -> (nil, nil).
 func (c *Client) AppPodInfos(ctx context.Context, namespace, app string) ([]PodInfo, error) {
+	return c.PodInfos(ctx, namespace, "app.kubernetes.io/name="+app)
+}
+
+// PodInfos lists pods matching an explicit label selector with status and
+// metrics when metrics-server is reachable.
+func (c *Client) PodInfos(ctx context.Context, namespace, selector string) ([]PodInfo, error) {
 	if c.cs == nil {
 		return nil, nil
 	}
-	selector := "app.kubernetes.io/name=" + app
 	list, err := c.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 	if err != nil {
 		return nil, fmt.Errorf("list pods: %w", err)
@@ -1434,8 +1444,13 @@ type AppMetrics struct {
 }
 
 func (c *Client) AppMetrics(ctx context.Context, namespace, app string) (AppMetrics, bool) {
+	return c.AppMetricsBySelector(ctx, namespace, "app.kubernetes.io/name="+app)
+}
+
+// AppMetricsBySelector sums CPU/memory usage across pods matching selector.
+func (c *Client) AppMetricsBySelector(ctx context.Context, namespace, selector string) (AppMetrics, bool) {
 	list, err := c.dyn.Resource(gvrByKind["PodMetrics"]).Namespace(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "app.kubernetes.io/name=" + app,
+		LabelSelector: selector,
 	})
 	if err != nil {
 		return AppMetrics{}, false

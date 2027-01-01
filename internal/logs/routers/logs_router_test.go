@@ -45,7 +45,7 @@ func newLogsRouterFixture(svc *fakeLogsService) (*http.ServeMux, *[]string, *boo
 		Service: svc,
 		Authed:  authed,
 		Resolve: func(http.ResponseWriter, *http.Request, store.User) (Resolved, bool) {
-			return Resolved{Namespace: "ns", App: "a"}, true
+			return Resolved{Namespace: "ns", Selector: "app.kubernetes.io/name=a"}, true
 		},
 		CheckKube: func(http.ResponseWriter) bool { return true },
 		SSEStart: func(w http.ResponseWriter) (http.Flusher, bool) {
