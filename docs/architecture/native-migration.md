@@ -405,6 +405,13 @@ luncur migrate native route web -n acme-native --context=prod \
   data restore and rollback.
 - [ ] Native HA and node/zone failure, resource quotas/network isolation,
   external retention and realistic multi-user/churn load tested on the target
-  topology.
+  topology. Record isolated staging results for
+  [CSI snapshot restore](native-operator.md#real-csi-recovery-drill),
+  [PostgreSQL and object-store PITR](native-postgres.md#real-base-backup-and-point-in-time-recovery-drill),
+  [external Release artifact verification](native-operator.md#verify-restored-external-release-artifacts)
+  and [authorized SSE load](native-dashboard.md#authorized-staging-sse-load-probe).
+  Preserve commit/image digests, topology, actual timings, error budgets,
+  test scope and raw evidence privately. A compiled/skipped opt-in test or
+  successful schema check is **not** a passing infrastructure drill.
 - [ ] Legacy installer/database remains supported through the transition;
   native mode is not made default by this change.
