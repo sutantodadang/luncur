@@ -304,13 +304,14 @@ function uiPresetChange(preset) {
     <a class="font-medium text-inkhi hover:text-signal" href="{{if $.Env.Default}}/ui/projects/{{$.Project.Name}}/apps/{{.Name}}{{else}}/ui/projects/{{$.Project.Name}}/envs/{{$.Env.Name}}/apps/{{.Name}}{{end}}">{{.Name}}</a>
     <span class="flex gap-1">
       {{if .Status}}<span class="status-{{.Status}}">{{.Status}}</span>{{else}}<span class="chip chip-muted">no deploys</span>{{end}}
+      {{if .NativePhase}}<span class="status-{{.NativeClass}}">native {{.NativePhase}}</span>{{end}}
       {{if ne .Kind "web"}}<span class="chip chip-muted">{{.Kind}}</span>{{end}}
       {{if .Internal}}<span class="chip chip-muted">internal</span>{{end}}
       {{if .Ejected}}<span class="chip chip-bad">ejected</span>{{end}}
     </span>
   </div>
   {{if .Internal}}<p class="truncate text-xs text-mut"><code>{{.InternalURL}}</code></p>{{else if .URL}}<p class="truncate text-xs text-inkhi hover:text-signal"><a href="{{.URL}}">{{.URL}}</a></p>{{end}}
-  <p class="text-xs text-mut">{{.Replicas}} replica{{if ne .Replicas 1}}s{{end}}</p>
+  <p class="text-xs text-mut">{{if .NativePhase}}{{.NativeWhere}} · {{.NativeCount}} replica{{if ne .NativeCount 1}}s{{end}}{{else}}{{.Replicas}} replica{{if ne .Replicas 1}}s{{end}}{{end}}</p>
 </div>
 {{end}}
 </div>

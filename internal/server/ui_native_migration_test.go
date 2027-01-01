@@ -17,6 +17,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -170,7 +171,7 @@ func TestUINativeMigrationPlanAndActionGuards(t *testing.T) {
 	adminCookie := uiSessionCookie(t, st, admin.ID)
 	memberCookie := uiSessionCookie(t, st, member.ID)
 	actionURL := srv.URL + "/ui/settings/native-migration/action"
-	form := url.Values{"action": {"plan"}, "source_namespace": {source}, "name": {"web"}, "copy_config": {"1"}}
+	form := url.Values{"action": {"plan"}, "source_namespace": {source}, "name": {"web"}, "target_namespace": {target}, "copy_config": {"1"}}
 	resp := uiPost(t, client, actionURL, csrf, memberCookie, form)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
@@ -222,6 +223,54 @@ func TestUINativeMigrationPlanAndActionGuards(t *testing.T) {
 	gw, err := dyn.Resource(schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}).Namespace(target).Get(t.Context(), "public", metav1.GetOptions{})
 	if err != nil || gw.GetName() != "public" {
 		t.Fatalf("gateway not created: %v", err)
+	}
+}
+
+func TestUIMigratedAppShowsNativeStatus(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	sealer, err := secret.New(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := st.CreateProject("migrated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, env := seedDefaultEnv(t, st, project)
+	if _, err := st.CreateAppInEnv(env.ID, "web", 8080, "web", ""); err != nil {
+		t.Fatal(err)
+	}
+	appNS := env.Namespace
+	app := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "luncur.dev/v1alpha1", "kind": "Application",
+		"metadata": map[string]any{
+			"name": "web", "namespace": "migrated-native",
+			"labels":      map[string]any{"app.kubernetes.io/managed-by": "luncur-native-migration"},
+			"annotations": map[string]any{"luncur.dev/migration-plan": strings.Repeat("a", 64), "luncur.dev/migration-source": appNS + "/web", "luncur.dev/migration-staged": "false"},
+		},
+		"spec":   map[string]any{"kind": "web", "port": int64(8080), "replicas": int64(1)},
+		"status": map[string]any{"phase": "Ready", "observedGeneration": int64(1), "desiredReplicas": int64(1), "availableReplicas": int64(1)},
+	}}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: "luncur.dev", Version: "v1alpha1", Resource: "applications"}: "ApplicationList",
+		{Group: "luncur.dev", Version: "v1alpha1", Resource: "releases"}:     "ReleaseList",
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}:      "PodMetricsList",
+	}, app)
+	srv := newHTTPTest(t, Deps{Store: st, Sealer: sealer, Kube: kube.NewForTest(dyn, kubefake.NewSimpleClientset())})
+	admin, err := st.CreateUser("native-view@example.com", "password123", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := noRedirectClient()
+	ck := uiSessionCookie(t, st, admin.ID)
+	status, projectPage := getUIPage(t, client, srv.URL, "/ui/projects/"+project.Name, ck)
+	if status != http.StatusOK || !strings.Contains(projectPage, "native Ready") || !strings.Contains(projectPage, "migrated-native/web") {
+		t.Fatalf("project page missing native status: %d %s", status, projectPage)
+	}
+	status, appPage := getUIPage(t, client, srv.URL, "/ui/projects/"+project.Name+"/apps/web", ck)
+	if status != http.StatusOK || !strings.Contains(appPage, "Running in the native runtime") || !strings.Contains(appPage, "migrated-native/web") {
+		t.Fatalf("app page missing native banner: %d %s", status, appPage)
 	}
 }
 

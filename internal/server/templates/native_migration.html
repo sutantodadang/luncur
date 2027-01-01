@@ -25,7 +25,7 @@
     <div class="flex flex-wrap items-end gap-2">
       <label class="text-sm text-mut" for="migration-source">Source namespace<br><input id="migration-source" class="input" name="source_namespace" placeholder="luncur-acme" required></label>
       <label class="text-sm text-mut" for="migration-name">Application<br><input id="migration-name" class="input" name="name" placeholder="web" required></label>
-      <label class="text-sm text-mut" for="migration-target">Target namespace (blank = auto)<br><input id="migration-target" class="input" name="target_namespace" placeholder="acme-native"></label>
+      <label class="text-sm text-mut" for="migration-target">Target namespace<br><input id="migration-target" class="input" name="target_namespace" placeholder="acme-native" required></label>
       <label class="text-sm text-mut" for="migration-kind">Workload kind<br>
         <select id="migration-kind" class="input" name="workload_kind">
           <option value="">deployment</option>
@@ -167,7 +167,7 @@
       <input type="hidden" name="source_namespace" value="{{.Namespace}}">
       <input type="hidden" name="name" value="{{.Name}}">
       {{if eq .Kind "cron"}}<input type="hidden" name="workload_kind" value="cron">{{end}}
-      <label class="text-xs text-mut">Target namespace<br><input class="input" name="target_namespace" value="{{index $.Targets .Namespace}}" placeholder="acme-native" required></label>
+      <label class="text-xs text-mut">Target namespace<br><input class="input" name="target_namespace" placeholder="acme-native" required></label>
       <label class="flex items-center gap-2 text-xs text-mut"><input type="checkbox" name="copy_config" value="1" checked> copy config</label>
       <button type="submit" class="btn" name="action" value="plan">Plan + copy config</button>
     </form>

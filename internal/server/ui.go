@@ -201,7 +201,7 @@ func (s *server) renderPage(w http.ResponseWriter, r *http.Request, page string,
 	if m, ok := data.(map[string]any); ok {
 		m["PagePath"] = r.URL.Path
 		if u, ok := m["User"].(store.User); ok {
-			tree, err := s.uiTreeData(u, r.URL.Path)
+			tree, err := s.uiTreeData(r.Context(), u, r.URL.Path)
 			if err != nil {
 				log.Printf("ui tree: %v", err)
 				if uiLiveRequest(r) {

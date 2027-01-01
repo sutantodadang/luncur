@@ -48,14 +48,8 @@ func (s *server) handleUINativeMigration(w http.ResponseWriter, r *http.Request,
 		_ = json.NewEncoder(w).Encode(report)
 		return
 	}
-	targets := map[string]string{}
-	for _, app := range report.Applications {
-		if _, ok := targets[app.Namespace]; !ok {
-			targets[app.Namespace] = defaultMigrationTargetNamespace(app.Namespace)
-		}
-	}
 	data := map[string]any{
-		"User": u, "IsAdmin": true, "Version": s.version, "Report": report, "CSRF": s.csrf(w, r), "Targets": targets,
+		"User": u, "IsAdmin": true, "Version": s.version, "Report": report, "CSRF": s.csrf(w, r),
 	}
 	if e := r.URL.Query().Get("err"); e != "" {
 		data["Error"] = e
@@ -90,12 +84,48 @@ func (s *server) nativeMigrationService() (nativemigration.Service, bool) {
 	return nativemigration.Service{Kube: kube, Dynamic: dyn}, true
 }
 
-func defaultMigrationTargetNamespace(source string) string {
-	target := strings.TrimPrefix(source, "luncur-") + "-native"
-	if len(target) > 40 || len(validation.IsDNS1123Label(target)) != 0 {
-		return ""
+// uiNativeStatus maps a native Application phase onto the legacy UI's
+// existing status buckets/CSS so migrated apps do not appear down.
+func uiNativeStatus(phase string) string {
+	switch phase {
+	case "Ready":
+		return "live"
+	case "Failed":
+		return "failed"
+	case "Progressing":
+		return "deploying"
+	default:
+		return "pending"
 	}
-	return target
+}
+
+func nativeStatusClass(phase string) string { return uiNativeStatus(phase) }
+
+func (s *server) nativeMigrationStatuses(ctx context.Context) (out map[string]nativemigration.Status) {
+	out = map[string]nativemigration.Status{}
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("native migration statuses: %v", r)
+			out = map[string]nativemigration.Status{}
+		}
+	}()
+	svc, ok := s.nativeMigrationService()
+	if !ok {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	statuses, err := svc.ListStatuses(ctx)
+	if err != nil {
+		if !apierrors.IsNotFound(err) {
+			log.Printf("native migration statuses: %v", err)
+		}
+		return out
+	}
+	for _, st := range statuses {
+		out[st.Source] = st
+	}
+	return out
 }
 
 func imageRepository(image string) string {
@@ -290,9 +320,6 @@ func (s *server) handleUINativeMigrationAction(w http.ResponseWriter, r *http.Re
 	source := strings.TrimSpace(r.PostFormValue("source_namespace"))
 	target, name := strings.TrimSpace(r.PostFormValue("target_namespace")), strings.TrimSpace(r.PostFormValue("name"))
 	kind := strings.TrimSpace(r.PostFormValue("workload_kind"))
-	if (action == "plan" || action == "copy-config" || action == "copy-config-preflight") && target == "" {
-		target = defaultMigrationTargetNamespace(source)
-	}
 	timeout := 2 * time.Minute
 	if action == "plan" || action == "copy-config" || action == "copy-config-preflight" || action == "create-gateway" || strings.HasSuffix(action, "preflight") || action == "verify-drained" {
 		timeout = 30 * time.Second
