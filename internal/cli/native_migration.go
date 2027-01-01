@@ -160,7 +160,26 @@ func migrateCmd() *cobra.Command {
 	activate.Flags().StringVar(&uid, "uid", "", "Untouched staging Application UID")
 	activate.Flags().BoolVar(&activationDryRun, "dry-run", false, "Server-side dry-run; do not activate")
 	activate.Flags().BoolVar(&confirmVolumeRestore, "confirm-volume-restore", false, "Confirm final target PVC restore and data integrity after source Pods stopped")
-	native.AddCommand(plan, apply, status, rollback, activate)
+	var snapshot string
+	var maxRecords int
+	var includeHistory bool
+	inventory := &cobra.Command{
+		Use: "inventory", Short: "Audit legacy SQLite backup metadata without changing or decrypting it",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+			defer cancel()
+			report, err := nativemigration.ReadLegacyInventory(ctx, snapshot, maxRecords, includeHistory)
+			if err != nil {
+				return err
+			}
+			return printJSON(cmd, report)
+		},
+	}
+	inventory.Flags().StringVar(&snapshot, "database-snapshot", "", "Standalone legacy SQLite backup (never use a live database)")
+	inventory.Flags().IntVar(&maxRecords, "max-records", 10000, "Maximum records per report section")
+	inventory.Flags().BoolVar(&includeHistory, "include-deployments", false, "Include bounded redacted deployment history")
+	native.AddCommand(plan, apply, status, rollback, activate, inventory)
 	root.AddCommand(native)
 	return root
 }

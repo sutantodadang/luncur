@@ -29,6 +29,38 @@ cutover. The plan is intentionally conservative.
 | Builds, pipelines, git push, webhooks and release history | Native Build/Release primitives exist; legacy trigger/config/history conversion is manual. Protected tenants can stage using an independently published matching Release. |
 | Backup schedules, notifications, uptime, metrics, status pages, audit history, AI/MCP, templates and addons | Not yet feature-equivalent in native mode. Keep legacy available until alternatives or explicit migration paths exist. |
 
+## Inventory the legacy metadata before cutover
+
+The legacy database can contain applications that have not produced a
+Deployment yet, saved environment settings that were never released,
+preview environments, project quotas and history. Inventory these from
+a **consistent standalone SQLite backup** before planning the live objects:
+
+```sh
+# Create the standalone backup using SQLite's online backup API or an
+# equivalent application-consistent offline procedure. Never read the live DB.
+luncur migrate native inventory --database-snapshot=legacy-backup.db \
+  --include-deployments --max-records=10000 > legacy-inventory.json
+```
+
+This read-only command opens the backup with immutable/read-only semantics,
+rejects WAL/journal sidecars and refuses incomplete or oversized output.
+Reports contain project/environment identities and namespace mappings,
+quota and dependency counts, applications (including undeployed ones),
+saved capacity/scaling and suspension metadata (not arbitrary configuration),
+review flags and optional bounded deployment history with digest hashes.
+It does not export environment keys or values, credentials, Git URLs,
+raw image references, log paths, actor identities, arbitrary override
+content or audit payloads. Keep the original backup encrypted for
+historical retention and recovery.
+
+The report is not an import or permission grant. Review per-environment
+target namespaces, identity groups, quotas, saved configuration, build
+and release history, and dependent services with their owners. Separate
+environments change isolation and project-wide quota semantics; allocate
+the intended capacity explicitly. Use the live cluster plan for each app.
+A report with no review flags is not proof of migration readiness.
+
 ## Prerequisites and boundaries
 
 * Use the **same cluster** with explicitly selected Kubernetes context. This
