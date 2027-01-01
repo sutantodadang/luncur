@@ -15,6 +15,7 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -63,8 +64,8 @@ func (c Config) validate() error {
 		}
 	}
 	if len(validation.IsDNS1123Label(c.DNSNamespace)) != 0 || c.DNSNamespace == c.Namespace ||
-		len(validation.IsQualifiedName(c.DNSLabelKey)) != 0 || c.DNSLabelValue == "" ||
-		len(validation.IsValidLabelValue(c.DNSLabelValue)) != 0 {
+		len(content.IsLabelKey(c.DNSLabelKey)) != 0 || c.DNSLabelValue == "" ||
+		len(content.IsLabelValue(c.DNSLabelValue)) != 0 {
 		return fmt.Errorf("DNS egress requires an explicit non-tenant namespace and non-empty pod label selector")
 	}
 	return nil
