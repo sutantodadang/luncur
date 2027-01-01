@@ -130,6 +130,24 @@ fi
 "${k[@]}" create -f "$m/application-crd.yaml" -f "$m/release-crd.yaml"
 "${k[@]}" wait --for=condition=Established --timeout=60s crd/applications.luncur.dev crd/releases.luncur.dev
 "${k[@]}" create -f "$tmp/system.yaml" -f "$tmp/tenant-namespace.yaml"
+# The quota controller adopts newly established CRD resource types async.
+# Wait for that discovery before creating the real budget, otherwise its
+# initial status omits count/applications.luncur.dev and admission rejects
+# the first Application. The probe budget is empty and removed immediately.
+quota_ready=0
+for attempt in {1..40}; do
+  probe="luncur-quota-discovery-$attempt"
+  "${k[@]}" -n "$target" create resourcequota "$probe" --hard=count/applications.luncur.dev=25,count/releases.luncur.dev=200 >/dev/null 2>&1 || continue
+  for _ in {1..5}; do
+    used=$("${k[@]}" -n "$target" get resourcequota "$probe" -o jsonpath='{.status.used}' 2>/dev/null || true)
+    if [[ $used == *applications.luncur.dev* && $used == *releases.luncur.dev* ]]; then quota_ready=1; break; fi
+    sleep 1
+  done
+  "${k[@]}" -n "$target" delete resourcequota "$probe" --ignore-not-found >/dev/null 2>&1 || true
+  [[ $quota_ready == 1 ]] && break
+  sleep 1
+done
+[[ $quota_ready == 1 ]] || die "Quota controller did not discover native resource types; retry after inspecting the prepared namespace."
 "${k[@]}" create --dry-run=server -f "$tmp/tenant-resources.yaml" >/dev/null
 "${k[@]}" create -f "$tmp/tenant-resources.yaml"
 "${k[@]}" -n luncur-native-system rollout status "deployment/lnt-$target" --timeout=180s
