@@ -4,6 +4,8 @@ The native operator is an **opt-in greenfield runtime**, not a migration or repl
 
 ## Try on a disposable cluster
 
+For a single-node VPS with a fresh K3s cluster, the [native trial package](https://github.com/sutantodadang/luncur/tree/main/deploy/native-trial) includes a commit-stamped local image archive, create-only installer, isolated namespaces, and loopback-only SSE dashboard. The Native trial workflow smoke-tests the package on kind before publishing its temporary artifact. This is an experimental trial, not a release or an upgrade of an existing cluster.
+
 Build an image containing this commit (the sample tag is for a local kind cluster):
 
 ```sh
