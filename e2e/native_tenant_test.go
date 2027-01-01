@@ -13,6 +13,7 @@ import (
 	"github.com/sutantodadang/luncur/internal/native"
 	"github.com/sutantodadang/luncur/internal/nativetenant"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -23,11 +24,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/yaml"
 )
 
 // Called from the native operator test while its CRDs are installed. No
@@ -58,6 +61,9 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 		c := nativetenant.DefaultConfig()
 		c.Namespace, c.OperatorNamespace, c.Image = ns, sys, "example.invalid/luncur:tenant-test"
 		c.ViewerGroup, c.WriterGroup = "oidc:"+ns+":read", "oidc:"+ns+":write"
+		if ns == a {
+			c.Gateway, c.GatewayNamespace, c.GatewayLabelKey, c.GatewayLabelValue, c.GatewayPorts = true, sys, "app", "gateway", []int32{8080}
+		}
 		objs, err := nativetenant.Objects(c)
 		if err != nil {
 			t.Fatal(err)
@@ -67,6 +73,9 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 			// 25 objects or starting an operator workload.
 			if quota, ok := obj.(*corev1.ResourceQuota); ok {
 				quota.Spec.Hard["count/applications.luncur.dev"] = resource.MustParse("1")
+				// The Kind fixture does not install Gateway API CRDs. Admission
+				// tests prove scoped route RBAC and policy shape, not live routes.
+				delete(quota.Spec.Hard, "count/httproutes.gateway.networking.k8s.io")
 				if ns == a {
 					if err := waitForQuotaDiscovery(ctx, client, sys, quota); err != nil {
 						t.Fatal("quota evaluator discovery:", err)
@@ -83,8 +92,10 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	}
 	// Verify the actual tenant quota, not the discovery probe. The controller
 	// calculates usage asynchronously after admission.
-	if err := waitForQuotaStatus(ctx, client, a, "luncur-tenant-budget"); err != nil {
-		t.Fatal("tenant quota not active:", err)
+	for _, ns := range []string{a, b} {
+		if err := waitForQuotaStatus(ctx, client, ns, "luncur-tenant-budget"); err != nil {
+			t.Fatal("tenant quota not active:", err)
+		}
 	}
 	user := func(username string, groups ...string) *rest.Config {
 		c := rest.CopyConfig(cfg)
@@ -142,8 +153,35 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	forbidden("writer direct pod creation", err)
 	err = writerKube.NetworkingV1().NetworkPolicies(a).Delete(ctx, "luncur-deny-by-default", metav1.DeleteOptions{})
 	forbidden("writer removing network policy", err)
-	if _, err := writer.Resource(native.ApplicationGVR).Namespace(a).Create(ctx, app("first"), metav1.CreateOptions{}); err != nil {
+	first, err := writer.Resource(native.ApplicationGVR).Namespace(a).Create(ctx, app("first"), metav1.CreateOptions{})
+	if err != nil {
 		t.Fatal("writer should be able to create own Application:", err)
+	}
+	// Use a synthetic legacy addon Service in the second disposable namespace.
+	// No credential or actual stateful workload is required for this admission test.
+	labels := map[string]string{"app.kubernetes.io/managed-by": "luncur", "luncur.dev/addon": "db"}
+	svc, err := client.CoreV1().Services(b).Create(ctx, &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "addon-db", Labels: labels},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, ClusterIP: corev1.ClusterIPNone, Selector: labels, Ports: []corev1.ServicePort{{Protocol: corev1.ProtocolTCP, Port: 5432, TargetPort: intstr.FromInt32(5432)}}},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal("create disposable dependency Service:", err)
+	}
+	data, err := nativetenant.RenderLegacyDependency(ctx, client, dyn(cfg), nativetenant.LegacyDependency{
+		Namespace: a, Application: "first", ApplicationUID: first.GetUID(), LegacyNamespace: b, Service: svc.Name, ServiceUID: svc.UID, Port: 5432,
+	})
+	if err != nil {
+		t.Fatal("render scoped dependency:", err)
+	}
+	var policy networkingv1.NetworkPolicy
+	if err = yaml.Unmarshal(data, &policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.NetworkingV1().NetworkPolicies(a).Create(ctx, &policy, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); err != nil {
+		t.Fatal("dependency policy admission:", err)
+	}
+	if _, err = writerKube.NetworkingV1().NetworkPolicies(a).Create(ctx, &policy, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatalf("writer must not grant its own egress: %v", err)
 	}
 	_, err = writer.Resource(native.ApplicationGVR).Namespace(a).Create(ctx, app("second"), metav1.CreateOptions{})
 	forbidden("Application quota", err)
@@ -162,6 +200,23 @@ func exerciseNativeTenant(t *testing.T, cfg *rest.Config) {
 	forbidden("operator cross-tenant deployments", err)
 	_, err = operator.CoreV1().Secrets(a).List(ctx, metav1.ListOptions{})
 	forbidden("operator direct secret read", err)
+	// SelfSubjectAccessReview checks permissions even without the Gateway CRD
+	// on this Kind fixture. Only the opt-in operator can write HTTPRoutes.
+	review := func(identity kubernetes.Interface, ns, resource string, expected bool) {
+		t.Helper()
+		result, e := identity.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ns, Verb: "create", Group: "gateway.networking.k8s.io", Resource: resource}},
+		}, metav1.CreateOptions{})
+		if e != nil || result.Status.Allowed != expected {
+			t.Fatalf("Gateway authorization for %s/%s: expected %v, got %+v / %v", ns, resource, expected, result, e)
+		}
+	}
+	review(operator, a, "httproutes", true)
+	review(operator, b, "httproutes", false)
+	review(operator, a, "gateways", false)
+	review(writerKube, a, "httproutes", false)
+	privateOperator := kube(user("system:serviceaccount:"+sys+":lnt-"+b, "system:serviceaccounts", "system:serviceaccounts:"+sys))
+	review(privateOperator, b, "httproutes", false)
 
 	yes, no := true, false
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "admission-probe"}, Spec: corev1.PodSpec{

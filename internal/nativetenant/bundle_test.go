@@ -269,3 +269,85 @@ func TestTenantExplicitGPUQuota(t *testing.T) {
 		t.Fatal("GPU budget not preserved")
 	}
 }
+
+func TestTenantGatewayScopedAndOptIn(t *testing.T) {
+	c := example()
+	private, err := Objects(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sys, name := c.OperatorNamespace, "lnt-"+c.Namespace
+	inPrivate := lookup[*rbacv1.Role](t, private, c.Namespace, name)
+	for _, r := range inPrivate.Rules {
+		if slices.Contains(r.APIGroups, "gateway.networking.k8s.io") {
+			t.Fatal("private role unexpectedly grants route access")
+		}
+	}
+	if slices.Contains(lookup[*appsv1.Deployment](t, private, sys, name).Spec.Template.Spec.Containers[0].Args, "--gateway") {
+		t.Fatal("private operator unexpectedly enables routes")
+	}
+	c.Gateway, c.GatewayNamespace, c.GatewayLabelKey, c.GatewayLabelValue = true, "kube-system", "app.kubernetes.io/name", "traefik"
+	c.GatewayPorts = []int32{8080, 8443, 8080}
+	objs, err := Objects(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := lookup[*rbacv1.Role](t, objs, c.Namespace, name)
+	expected := rbacv1.PolicyRule{APIGroups: []string{"gateway.networking.k8s.io"}, Resources: []string{"httproutes"}, Verbs: []string{"get", "list", "watch", "create", "patch", "delete"}}
+	if !reflect.DeepEqual(role.Rules[len(role.Rules)-1], expected) {
+		t.Fatalf("incorrect route permission: %+v", role.Rules)
+	}
+	dep := lookup[*appsv1.Deployment](t, objs, sys, name)
+	if !slices.Contains(dep.Spec.Template.Spec.Containers[0].Args, "--gateway") {
+		t.Fatal("operator route reconciliation not enabled")
+	}
+	p := lookup[*networkingv1.NetworkPolicy](t, objs, c.Namespace, "luncur-tenant-gateway")
+	if len(p.Spec.PolicyTypes) != 1 || p.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress ||
+		!reflect.DeepEqual(p.Spec.PodSelector.MatchLabels, map[string]string{"app.kubernetes.io/managed-by": "luncur-native"}) ||
+		len(p.Spec.Ingress) != 1 || len(p.Spec.Ingress[0].From) != 1 || len(p.Spec.Ingress[0].Ports) != 2 {
+		t.Fatalf("unexpected policy: %+v", p.Spec)
+	}
+	peer := p.Spec.Ingress[0].From[0]
+	if peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != c.GatewayNamespace ||
+		peer.PodSelector.MatchLabels[c.GatewayLabelKey] != c.GatewayLabelValue || peer.IPBlock != nil {
+		t.Fatalf("gateway selectors combined incorrectly: %+v", peer)
+	}
+	for i, port := range p.Spec.Ingress[0].Ports {
+		if port.Port.IntVal != []int32{8080, 8443}[i] || *port.Protocol != corev1.ProtocolTCP || port.EndPort != nil {
+			t.Fatalf("unexpected backend port: %+v", port)
+		}
+	}
+	for _, roleName := range []string{viewerRole, writerRole} {
+		r := lookup[*rbacv1.Role](t, objs, c.Namespace, roleName)
+		for _, rule := range r.Rules {
+			if slices.Contains(rule.APIGroups, "gateway.networking.k8s.io") {
+				t.Fatal("team roles unexpectedly have direct Gateway rights")
+			}
+		}
+	}
+	q := lookup[*corev1.ResourceQuota](t, objs, c.Namespace, "luncur-tenant-budget")
+	routeQuota := q.Spec.Hard["count/httproutes.gateway.networking.k8s.io"]
+	if routeQuota.Cmp(resource.MustParse("25")) != 0 {
+		t.Fatal("missing HTTPRoute quota")
+	}
+}
+
+func TestTenantGatewayInvalidParameters(t *testing.T) {
+	for _, modify := range []func(*Config){
+		func(c *Config) { c.GatewayNamespace = c.Namespace },
+		func(c *Config) { c.GatewayNamespace = "" },
+		func(c *Config) { c.GatewayLabelKey = "" },
+		func(c *Config) { c.GatewayLabelValue = "" },
+		func(c *Config) { c.GatewayPorts = nil },
+		func(c *Config) { c.GatewayPorts = []int32{-1} },
+		func(c *Config) { c.GatewayPorts = []int32{65536} },
+		func(c *Config) { c.Gateway = false },
+	} {
+		c := example()
+		c.Gateway, c.GatewayNamespace, c.GatewayLabelKey, c.GatewayLabelValue, c.GatewayPorts = true, "kube-system", "app", "traefik", []int32{8080}
+		modify(&c)
+		if data, err := Render(c); err == nil || len(data) != 0 {
+			t.Fatalf("unsafe gateway configuration accepted: %+v", c)
+		}
+	}
+}

@@ -31,6 +31,12 @@ func nativeTenantCmd() *cobra.Command {
 	flags.StringVar(&config.DNSNamespace, "dns-namespace", config.DNSNamespace, "Cluster DNS pod namespace")
 	flags.StringVar(&config.DNSLabelKey, "dns-label-key", config.DNSLabelKey, "Cluster DNS pod label key")
 	flags.StringVar(&config.DNSLabelValue, "dns-label-value", config.DNSLabelValue, "Cluster DNS pod label value")
-	cmd.AddCommand(render)
+	flags.BoolVar(&config.LocalImage, "local-image", false, "Never pull the operator image; explicitly preload it on every eligible node")
+	flags.BoolVar(&config.Gateway, "gateway", false, "Enable namespace-scoped HTTPRoute reconciliation (requires an existing Gateway API installation)")
+	flags.StringVar(&config.GatewayNamespace, "gateway-pod-namespace", "", "Trusted Gateway data-plane Pod namespace")
+	flags.StringVar(&config.GatewayLabelKey, "gateway-pod-label-key", "", "Trusted Gateway data-plane Pod label key")
+	flags.StringVar(&config.GatewayLabelValue, "gateway-pod-label-value", "", "Trusted Gateway data-plane Pod label value")
+	flags.Int32SliceVar(&config.GatewayPorts, "gateway-backend-port", nil, "Explicit application container ports accessible from Gateway Pods (repeat or comma-separated)")
+	cmd.AddCommand(render, tenantDependencyCmd())
 	return cmd
 }

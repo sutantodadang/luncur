@@ -113,28 +113,47 @@ or run the legacy upgrade command with an experimental build.
    K3s import the exact image with `sudo k3s ctr images import image.tar`.
    On multi-node clusters publish a trusted digest-pinned image to a registry
    accessible to all nodes instead.
-3. Inspect the current CRDs and namespaces. If the native Application/Release
-   CRDs are absent, create them once; if they already exist, independently
-   review compatibility and the native upgrade path. Never replace existing
-   cluster-scoped schemas blindly. With an explicit context, on a reviewed
-   cluster **without** either CRD or the native operator namespace:
+3. For the **first** native tenant on a single-node legacy VPS, use the
+   bundle's separate guarded preparation script, not `install.sh`. Use the
+   actual legacy application namespace and a new native tenant name. After
+   verifying and importing the bundle, first produce a read-only plan:
 
    ```sh
-   kubectl --context=prod create -f manifests/application-crd.yaml -f manifests/release-crd.yaml
-   kubectl --context=prod wait --for=condition=Established --timeout=60s crd/applications.luncur.dev crd/releases.luncur.dev
-   kubectl --context=prod create namespace luncur-native-system
-   ./luncur native-tenant render acme-native --operator-image="$(cat manifests/IMAGE)" > tenant.yaml
-   # Carefully review tenant.yaml; adjust quotas and explicitly allow required
-   # dependency traffic, including access to any retained legacy databases.
-   # Create the complete bundle on staging first. After staging acceptance,
-   # review and create it on the intended cluster (not automatically).
+   sudo bash prepare-migration.sh plan \
+     --kubeconfig /etc/rancher/k3s/k3s.yaml --context default \
+     --source-namespace luncur-acme --target-namespace acme-native > prepare-plan.txt
    ```
 
-   The tenant bundle is create-only for a **new** namespace; review and create
-   it only after staging validation, then check the operator rollout and
-   reconcile a synthetic application. Do not install two independently elected
-   operators against the same namespace. See [tenant provisioning](native-tenancy.md)
-   for quotas, RBAC, DNS/NetworkPolicy and public-route prerequisites.
+   Review all proposed CRDs, namespaces, quotas, policies, RBAC and
+   operator image; obtain the 64-character `planID=` value from the file.
+   The same arguments must be used for apply, with the reviewed plan ID:
+
+   ```sh
+   sudo bash prepare-migration.sh apply \
+     --kubeconfig /etc/rancher/k3s/k3s.yaml --context default \
+     --source-namespace luncur-acme --target-namespace acme-native \
+     --plan-id REVIEWED_PLAN_ID
+   ```
+
+   Review the actual context and prepare
+   staging before production. For a public Gateway-enabled tenant, include
+   the same explicit `--gateway` and data-plane namespace/label/backend port
+   flags on **both** calls, as described in [tenant provisioning](native-tenancy.md).
+   The operator image is local-only, so it must have been imported into the
+   single eligible node. The fingerprint binds cluster/source identity,
+   node, commit, source workload names and proposed manifests; it does not
+   replace the per-application migration plan. The script refuses existing
+   native CRDs or destination namespaces, applies only create operations,
+   preflights admission in phases, waits for the operator rollout, and
+   never stops, restarts or modifies a legacy workload. It does not roll
+   back a partial preparation automatically; inspect new native resources
+   after any failure. Do not delete shared CRDs to retry.
+
+   For multi-node clusters or a cluster with existing native CRDs, review
+   the current schemas and trusted operator namespace independently, use
+   a digest-pinned registry image and [tenant provisioning](native-tenancy.md)
+   to render an additional tenant. Never overwrite shared CRDs or deploy
+   two independently elected operators against one namespace.
 4. Run the bundled binary directly (`./luncur migrate native ...`), using
    explicit source/target namespace and context, first for an audited low-risk
    application. The existing panel and its data are not overwritten. Run
@@ -359,6 +378,15 @@ without public routing. Verify actual Ready/available replicas, image health,
 service dependencies, access policy, and source-to-target data integrity
 before separately switching Gateway/DNS/TLS. Cross-object checks are not
 transactional; external controllers or operators must not restart the source.
+For retained legacy database/addon connections, a default-deny tenant may
+need explicit egress before activation. Use the
+[reviewed legacy dependency policy](native-tenancy.md#retain-a-legacy-database-or-addon-during-migration)
+for standard legacy headless addon Services. Review DNS and existing
+connection URLs, dependency ingress, credentials and actual application
+connectivity without exposing the addon or loosening tenant-wide policy.
+This does not move the addon or its data; leave its lifecycle controlled
+by the existing owner until database migration is validated.
+
 Applications whose reviewed desired count was zero can remain staged; manually
 review and change desired state if activation is later needed.
 

@@ -24,7 +24,9 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Check installer preflight contracts
-        run: bash deploy/native-trial/test-install.sh
+        run: |
+          bash deploy/native-trial/test-install.sh
+          bash deploy/native-trial/test-prepare.sh
       - name: Package exact commit
         run: bash deploy/native-trial/build.sh "$RUNNER_TEMP/trial"
       - name: Verify and unpack package
@@ -61,6 +63,35 @@ jobs:
           cd "$RUNNER_TEMP/trial/bundle"
           if bash install.sh --kubeconfig "$HOME/.kube/config" --context "$(kubectl config current-context)" --confirm-disposable; then
             echo 'Trial installer must reject existing namespace/CRDs' >&2
+            exit 1
+          fi
+      - name: Verify first native tenant preparation on an existing legacy cluster
+        run: |
+          kind create cluster --name migration-prepare --wait 120s
+          kind load image-archive "$RUNNER_TEMP/trial/bundle/image.tar" --name migration-prepare
+          context=kind-migration-prepare
+          kubectl --context "$context" create namespace luncur-legacy-fixture
+          kubectl --context "$context" -n luncur-legacy-fixture create deployment old-web --image=example.invalid/old:keep --replicas=0
+          kubectl --context "$context" -n luncur-legacy-fixture label deployment old-web app.kubernetes.io/managed-by=luncur
+          before=$(kubectl --context "$context" -n luncur-legacy-fixture get deploy old-web -o jsonpath='{.metadata.uid}/{.metadata.generation}/{.spec.replicas}/{.spec.template.spec.containers[0].image}')
+          cd "$RUNNER_TEMP/trial/bundle"
+          args=(--kubeconfig "$HOME/.kube/config" --context "$context" --source-namespace luncur-legacy-fixture --target-namespace migration-native)
+          bash prepare-migration.sh plan "${args[@]}" > "$RUNNER_TEMP/migration-plan"
+          plan_id=$(sed -n 's/^planID=//p' "$RUNNER_TEMP/migration-plan")
+          test "${#plan_id}" = 64
+          if bash prepare-migration.sh apply "${args[@]}" --plan-id "$(printf '%064d' 0)"; then
+            echo "Mismatched plan was accepted" >&2
+            exit 1
+          fi
+          test -z "$(kubectl --context "$context" get ns migration-native --ignore-not-found -o name)"
+          test -z "$(kubectl --context "$context" get crd applications.luncur.dev --ignore-not-found -o name)"
+          bash prepare-migration.sh apply "${args[@]}" --plan-id "$plan_id"
+          after=$(kubectl --context "$context" -n luncur-legacy-fixture get deploy old-web -o jsonpath='{.metadata.uid}/{.metadata.generation}/{.spec.replicas}/{.spec.template.spec.containers[0].image}')
+          test "$before" = "$after"
+          test "$(kubectl --context "$context" -n luncur-native-system get deployment lnt-migration-native -o jsonpath='{.spec.template.spec.containers[0].imagePullPolicy}')" = Never
+          kubectl --context "$context" -n migration-native get resourcequota/luncur-tenant-budget networkpolicy/luncur-deny-by-default
+          if bash prepare-migration.sh apply "${args[@]}" --plan-id "$plan_id"; then
+            echo "Existing native installation was overwritten" >&2
             exit 1
           fi
       - uses: actions/upload-artifact@v4
