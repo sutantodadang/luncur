@@ -30,6 +30,7 @@ func newRoot() *cobra.Command {
 	root.AddCommand(nativeRetentionCmd())
 	root.AddCommand(nativeReleaseCmd())
 	root.AddCommand(nativeJobCmd())
+	root.AddCommand(nativeRouteCmd())
 	root.AddCommand(buildOperatorCmd())
 	root.AddCommand(nativeBuildCmd())
 	root.AddCommand(nativePolicyCmd())

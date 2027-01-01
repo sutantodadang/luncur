@@ -303,6 +303,37 @@ transactional; external controllers or operators must not restart the source.
 Applications whose reviewed desired count was zero can remain staged; manually
 review and change desired state if activation is later needed.
 
+### Verify the native routing and backend
+
+After configuring the reviewed Gateway route (and deliberately resolving
+legacy route conflicts), validate the live route before declaring cutover
+healthy:
+
+```sh
+luncur native-route verify web --context=staging -n acme-native \
+  --uid="$TARGET_UID" --https-path=/health
+```
+
+This is a read-only acceptance check, not a route switch. It checks the
+Application UID/current Ready generation, its owned ready Deployment and
+declared image, matching Service and simple HTTPRoute, the Gateway's current
+Accepted/Programmed status, Accepted/ResolvedRefs reported by the matching
+GatewayClass controller, and enough distinct ready nonterminating Pod
+endpoints in owned EndpointSlices. It fails closed on route drift, stale
+conditions, unexpected ownership, missing endpoints, or incomplete lists.
+The caller needs read access to these resources, including the shared
+Gateway/GatewayClass, but no new operator permission is granted.
+
+Optional `--https-path` performs an HTTPS GET to each declared hostname
+from the caller's network with normal certificate validation, bounded
+timeouts and no redirect following; only 2xx counts as success. It neither
+reads response bodies nor sends credentials. A successful result is a
+point-in-time control-plane and reachability check, not proof of route
+uniqueness, destination identity, all regional paths, or transaction/data
+integrity. Verify that old Ingress/HTTPRoute resources, DNS, TLS listener
+authorization, and real business flows target the intended destination;
+run rollback and load drills before release.
+
 ## Abandon staging or roll back production
 
 Before activation, undo an untouched staging Application using its explicit
