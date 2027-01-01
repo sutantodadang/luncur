@@ -28,7 +28,7 @@ kubectl -n luncur-apps delete svc native-hello
 # The operator recreates the owned Service from the Application on watch events.
 ```
 
-Change `spec.image` to a new **digest** (recommended) or tag to deploy a new image; change it back to roll back the desired image. This is ordinary Kubernetes rolling deployment rather than the legacy Luncur rollout engine. Do not use `kubectl rollout undo` for these Deployments: the controller will reconcile them to the declared spec again. `spec.kind: worker` omits the port and Service. Optional `scaling: {minReplicas: 2, maxReplicas: 10, targetCPU: 70}` enables a CPU HPA if metrics-server is present; the HPA owns the replica count instead of the operator. When changing scaling modes, confirm HPA convergence and capacity; the operator does not promise zero disruption for scaling transitions. `configMapRefs`, `secretRefs` and `imagePullSecrets` refer only to resources in the same namespace. Reference a new ConfigMap/Secret name or image revision to trigger a rollout if environment values change; updating an existing referenced object does not restart Pods automatically. Application images must support the restricted pod security profile (non-root, no extra Linux capabilities). Deleting an Application lets Kubernetes garbage collect its owned children, without touching unrelated resources or external data.
+Change `spec.image` to a new **digest** (recommended) or tag to deploy a new image; change it back to roll back the desired image. This is ordinary Kubernetes rolling deployment rather than the legacy Luncur rollout engine. Do not use `kubectl rollout undo` for these Deployments: the controller will reconcile them to the declared spec again. `spec.kind: worker` omits the port and Service. Optional `servicePort` separates the ClusterIP/Gateway backend port from the container port, `healthPath` uses standard HTTP startup/readiness/liveness probes, `preStopSleepSeconds` (0–25) supports bounded termination draining, and `spread: true` adds soft hostname/zone distribution. Optional `scaling: {minReplicas: 2, maxReplicas: 10, targetCPU: 70}` enables a CPU HPA if metrics-server is present; the HPA owns the replica count instead of the operator. When changing scaling modes, confirm HPA convergence and capacity; the operator does not promise zero disruption for scaling transitions. `configMapRefs`, `secretRefs` and `imagePullSecrets` refer only to resources in the same namespace. Reference a new ConfigMap/Secret name or image revision to trigger a rollout if environment values change; updating an existing referenced object does not restart Pods automatically. Application images must support the restricted pod security profile (non-root, no extra Linux capabilities). Deleting an Application lets Kubernetes garbage collect its owned children, without touching unrelated resources or external data.
 
 For Gateway API support, use `kubectl apply -k deploy/native-gateway` **instead** (requires a working Gateway API implementation, an existing Gateway with an appropriate listener and AllowedRoutes, DNS/TLS managed externally). Add an application route, e.g.:
 
@@ -40,6 +40,61 @@ route:
 ```
 
 The route config belongs under `spec`. The controller reports progress until the route reports Accepted and ResolvedRefs for the current generation. This is not external HTTP reachability or a certificate probe. Remove all application routes before disabling Gateway mode. Restrict allowed hostnames and namespace attachment on your gateway/admission configuration; only trusted users should create routes.
+
+## Scheduled workloads (CronJob)
+
+Use `kind: cron` to reconcile a Kubernetes CronJob instead of a Deployment.
+Existing web/worker Applications cannot be converted to/from cron in place.
+Apply the updated CRD and operator RBAC (batch/cronjobs) before upgrading the
+operator. No additional scheduling service or database is required.
+
+```yaml
+spec:
+  image: registry.example.com/report@sha256:<verified-digest>
+  kind: cron
+  cron:
+    schedule: "0 8 * * *"
+    timeZone: Etc/UTC
+    suspended: true
+    startingDeadlineSeconds: 60
+```
+
+Use standard numeric five-field cron syntax. A name may be at most 45 characters
+to fit native CronJob names. Kubernetes schedules the Jobs with Forbid
+concurrency, two retries, a bounded missed-run deadline (60 seconds by default)
+and three successful/failed history entries. Choose the deadline explicitly
+(10–86400 seconds) and understand Kubernetes suspend/resume behavior. Suspending
+does not cancel active Jobs; wait for them before migration or changing traffic.
+Cron workloads do not use replica scaling, HPA, Service, Gateway routes, spread
+or PVC mounts. The dashboard reports schedule configured/suspended, not a
+successful run; inspect native CronJob/Job status with kubectl. The [migration
+workflow](native-migration.md) can stage standard legacy schedules safely.
+
+## Existing persistent volumes (opt-in)
+
+A native web or worker Application can mount independently provisioned
+same-namespace filesystem PVCs. No PVC is created, resized, adopted or
+deleted by the operator; administrators own backup/restore and storage lifecycle.
+
+```yaml
+spec:
+  image: registry.example.com/app@sha256:<verified-digest>
+  kind: worker
+  replicas: 1
+  volumeMounts:
+    - name: data
+      claimName: restored-data
+      mountPath: /data
+```
+
+Mount names, claims and canonical paths must be unique; root, overlapping
+and reserved paths are rejected. At most 16 PVCs are supported. Any writable
+mount limits the Application to one replica without HPA; all volume-bearing
+Deployments use Recreate so old and new Pods do not overlap during replacement.
+For read-only multi-replica mounts provision appropriate shared storage;
+Kubernetes/CSI enforce attachment and access mode. This does not provide
+state replication or guarantee zero downtime/storage HA. Deleting an
+Application does not delete the referenced PVC.
 
 ## Immutable releases and promotion
 
@@ -98,6 +153,10 @@ The external client supplies its own credentials (e.g. workload identity or SSO)
 * The manifest runs restricted workloads with service-account token automount disabled; the operator has no Secret read or cluster-admin permission. Keep the system namespace separate from tenants. Application authors are trusted to deploy code and therefore to access Secret/ConfigMap references in their own workload namespace; use separate namespaces for distinct trust boundaries. Use Kubernetes RBAC, quotas and network/admission policies per namespace. Do not bind untrusted users to the operator role. Configure Kubernetes Secret encryption at rest and protect etcd snapshots.
 * The install includes a **controller failover mechanism**, not a guarantee of highly available Kubernetes, Gateway, stateful apps or storage. Deploy on an HA Kubernetes cluster (e.g. K3s with three server nodes), with independent worker nodes and reachable external services to survive a node failure. Set a unique Lease name/role and separate RoleBinding for each additional watched namespace. No built-in proxy is running in the native mode: application traffic never passes through the controller.
 
+## Optional tenant provisioning
+
+For new isolated application namespaces, see [native application tenants](native-tenancy.md). The offline tenant bundle generator provides restricted Pod Security, quota and defaults, default-deny network policies, scoped team roles, and a dedicated two-replica operator with its own precreated Lease. It does not modify an existing installation.
+
 ## History and large data
 
 | Data | Storage | Native core behavior |
@@ -114,9 +173,88 @@ Use [`deploy/native/observability/audit-policy.yaml`](https://github.com/sutanto
 
 `fluent-bit-apps.conf` and `fluent-bit-audit.conf` in that directory are optional includes for an existing [Fluent Bit S3 output](https://docs.fluentbit.io/manual/data-pipeline/outputs/s3) collector. Set `LUNCUR_CLUSTER_ID` (unique per cluster), `LUNCUR_LOG_BUCKET`, `LUNCUR_AUDIT_BUCKET` and `AWS_REGION`; use your approved credential provider and encrypted buckets with separately limited IAM roles/prefixes. Adjust paths/namespace filters to match your installation. Application logs are scoped to the two sample namespaces. Include the audit config **only on control-plane machines**, with approved read-only access to the audited file, not on all nodes. A collector must own persistent writable `/var/lib/fluent-bit` per node and access only approved read-only log directories. Logs are compressed and uploaded in batches; positions and upload staging use bounded disk/memory buffering, not the Kubernetes API. These example files are not a Helm installation and require the collector and credentials to be configured by the administrator. Validate a test event in the bucket, storage permissions, retention and retry behavior before relying on the pipeline. Rotation, node disk loss, outages exceeding buffers and oversized records can cause loss; this is not an exactly-once/compliance guarantee. For compliance consider a managed durable audit webhook, immutable retention and verified delivery. Use S3 lifecycle policies for retention; use an index (Loki/search/SQL) only if needed.
 
-## Deliberate scope of the first native runtime
+## Native runtime scope and production readiness
 
-This is not feature parity with the existing dashboard/CLI/server. The current slices are prebuilt-image web/worker applications, immutable image Releases with explicit promotion/rollback and archival export, native rolling updates/scaling, optional routes, status and restart-safe reconciliation. `kubectl` is the authenticated client; no new open HTTP endpoint is exposed. The existing UI and API continue using the legacy path. Future slices need a declarative Build pipeline, authenticated SSE dashboard using Kubernetes authorization, organization/approval policy, stateful add-ons, migrations and performance/failover measurements. Do not advertise this as an enterprise SLA or move existing production apps without a tested migration plan. Argo/GitOps tools can operate these CRDs via the Kubernetes API today.
+The native runtime is opt-in and does not have full parity with the existing
+VPS panel/CLI. The existing `luncur up` and `serve` continue to use the
+legacy SQLite path. Do not run them as independent replicas against the same
+database or advertise the experimental mode as an enterprise SLA.
+
+The native data model supports prebuilt-image web/worker applications,
+immutable digest Release promotion and rollback, Kubernetes rolling updates,
+HPA, optional Gateway API routes, restart-safe reconciliation and bounded
+observed status. Additional opt-in slices include the native Build pipeline
+(using an external BuildKit), live responsive dashboard, authenticated team
+access/mutations, tenant isolation, protected release promotion and external
+retention. Kubernetes authentication, RBAC and admission remain authoritative.
+There is no native control-plane dependency on PostgreSQL, Redis or an
+object-storage endpoint. Provision stateful data services outside the control
+plane and pass their connection configuration through namespace-local Secrets.
+
+The architecture is intentionally conservative about tenant isolation: a
+dedicated pair of controller replicas per tenant, explicit namespace watches,
+and bounded work and SSE connections. Its cost grows with the number of
+tenant namespaces. Do not infer capacity for thousands of namespaces or
+concurrent users from process-level CI. Use workload-based sizing, controlled
+separate operator namespaces, quota, API-server limits and monitoring.
+
+### Production acceptance checks
+
+* Deploy Kubernetes itself with supported control-plane quorum and redundant
+  worker capacity. Verify node/zone failure, rolling upgrade, eviction and
+  recovery of the API server and etcd backup, not just Pod replacement.
+* Test Pod Security, RBAC, quota, and real cross-tenant packet isolation
+  with your CNI. Configure least-privilege Gateway, DNS and image signature
+  policy. Validate OIDC mappings, login/expiry and group revocation using
+  production identity infrastructure.
+* Verify external build, registry and network failure, backup restore,
+  encryption and audit/retention controls using real storage and receiver
+  credentials. Rehearse failure and recovery without losing original data.
+* Load-test actual concurrent users, API reviews, rollout churn, watches,
+  Ingress/Gateway TLS and SSE reconnection with representative resource counts.
+  Observe p95/p99, process memory, API throttling, queue depth and errors.
+  Results from local/Kind regressions are not a production capacity promise.
+
+### Application disruption and GPU compatibility
+
+Multi-replica web/worker Applications automatically receive a UID-scoped
+PodDisruptionBudget with `maxUnavailable: 1`. The HPA minimum, if configured,
+determines the replica floor. The operator removes its owned budget before
+reducing the floor below two; it never adopts or deletes unrelated budgets.
+Upgrade the native operator Role (policy/v1 PodDisruptionBudget access)
+before running a binary with this feature, including generated tenant Roles.
+PDBs protect voluntary eviction, not node or zone failure.
+
+Set `spec.gpuCount` (1–64) to declare NVIDIA GPU requests and equal limits.
+The operator selects the legacy `nvidia` RuntimeClass and
+`luncur.dev/gpu=true` node label. The tenant generator defaults
+`requests.nvidia.com/gpu` to zero; an administrator may explicitly
+grant capacity via `native-tenant render --gpu-quota=N`.
+Install and validate the NVIDIA runtime, device plugin, labels and
+appropriate GPU image separately. No GPU hardware provisioning or
+multi-node training is implied. CI can validate rendered workloads and
+quotas without proving GPU execution on real hardware.
+
+### Migrate deliberately
+
+The opt-in [legacy migration workflow](native-migration.md) plans and stages
+supported Deployments in a distinct namespace, with a reviewed fingerprint,
+server-side dry-run and guarded activation/abandonment. It does not convert
+legacy state or switch traffic automatically. See its compatibility audit.
+
+
+Do not deploy a native controller to adopt existing legacy Deployments.
+Inventory current applications (including image digest, domains, environment
+references, volumes, build pipeline and data services), then create equivalent
+supported native Applications and Releases in a **new** reviewed namespace.
+Migrate secrets via the authorized secret-management workflow and copy data
+with application/database-specific export and restore, never by deleting the
+original PVC. Test the target deployment, routes, dependencies and rollback
+before changing traffic. Keep the legacy source intact until verified cutover
+and rollback windows have passed. Existing cron workloads, volumes, add-on
+management, advanced traffic rollout behavior, managed domain features and
+other legacy functions are not automatically migrated by these CRDs.
+Argo/GitOps tools can operate the native CRDs through the Kubernetes API.
 
 ## Metrics and observability
 
@@ -131,4 +269,27 @@ For Git-to-image builds with independently provisioned BuildKit, see [native bui
 
 ## Native live dashboard
 
-The optional read-only [native live dashboard](native-dashboard.md) watches namespaced resources and streams updates to a responsive browser UI without a Luncur database.
+The default loopback-only [native live dashboard](native-dashboard.md) watches scoped resources and streams updates to a responsive browser UI without a Luncur database. The optional [team access](native-dashboard-team.md) and [mutation API](native-dashboard-mutations.md) require caller authorization.
+
+### Automated failover verification
+
+The Kind pull-request workflow builds the Luncur binary from the commit under
+test and installs the two-replica operator and loopback-only dashboard with
+their real namespace-scoped RBAC. The HA end-to-end scenario:
+
+* Identifies the current leader via the coordination Lease, deletes its Pod,
+  writes a new desired replica count and waits for another live Pod to hold the
+  Lease and reconcile the write without replacing the application's Deployment.
+* Opens an SSE connection to each dashboard Pod, removes one, confirms its
+  stream disconnects, and observes fresh state through the surviving replica
+  and a new snapshot connection without a shared session/cache.
+* Rolls the operator Deployment and verifies another successful reconcile,
+  retaining the original application Deployment UID.
+
+The operator, build operator and dashboard manifests each protect one replica
+from voluntary eviction with a PodDisruptionBudget. A PDB does not prevent
+involuntary Pod/node loss, guarantee a zero-downtime rollout or make a
+single-node Kubernetes control plane highly available. This CI test exercises
+process failover on a disposable cluster; validate control-plane quorum,
+worker/node failure, external identity, Gateway and storage failure separately
+on the production topology.

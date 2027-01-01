@@ -1,4 +1,4 @@
-package cli
+package backup
 
 import (
 	"fmt"
@@ -7,7 +7,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func backupCmd() *cobra.Command {
+// NewCommand builds the `luncur backup` command tree.
+func NewCommand(svc Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Manage state backups (admin only)",
@@ -19,11 +20,7 @@ func backupCmd() *cobra.Command {
 		Short: "Snapshot luncur state (DB, sealer key, addon dumps)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			b, err := c.CreateBackup(noUpload)
+			b, err := svc.Create(noUpload)
 			if err != nil {
 				return err
 			}
@@ -41,11 +38,7 @@ func backupCmd() *cobra.Command {
 		Short: "List backups",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			rows, err := c.ListBackups()
+			rows, err := svc.List()
 			if err != nil {
 				return err
 			}
@@ -63,11 +56,7 @@ func backupCmd() *cobra.Command {
 		Short: "Delete backups beyond the retention count (backup_keep, default 7)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := apiClient()
-			if err != nil {
-				return err
-			}
-			n, err := c.PruneBackups()
+			n, err := svc.Prune()
 			if err != nil {
 				return err
 			}
@@ -81,7 +70,7 @@ func backupCmd() *cobra.Command {
 		Short: "Restore an archive into a scratch dir and check its integrity",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			rep, err := verifyArchive(args[0])
+			rep, err := svc.Verify(args[0])
 			if err != nil {
 				return err
 			}

@@ -92,7 +92,8 @@ func (c *Controller) Run(ctx context.Context) error {
 		return err
 	}
 	if _, err := ai.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: c.enqueueApp,
+		AddFunc:    c.enqueueApp,
+		DeleteFunc: c.enqueueApp,
 		UpdateFunc: func(old, new any) {
 			a, ok := old.(*unstructured.Unstructured)
 			b, ok2 := new.(*unstructured.Unstructured)
@@ -103,7 +104,7 @@ func (c *Controller) Run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	gvrs := []schema.GroupVersionResource{deploymentGVR, serviceGVR, hpaGVR}
+	gvrs := []schema.GroupVersionResource{deploymentGVR, serviceGVR, hpaGVR, cronGVR, pdbGVR}
 	if c.routes {
 		gvrs = append(gvrs, routeGVR)
 	}
@@ -153,6 +154,11 @@ func (c *Controller) onWatchError(inf cache.SharedIndexInformer) error {
 }
 
 func (c *Controller) enqueueApp(obj any) {
+	// Serialize deletion cleanup with reconciliation of the same name. A
+	// delete event may arrive while a status write is still in flight.
+	if tomb, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tomb.Obj
+	}
 	if app, ok := obj.(*unstructured.Unstructured); ok && app.GetNamespace() == c.namespace {
 		c.queue.Add(app.GetName())
 		c.m.SetQueueDepth(c.queue.Len())
@@ -219,12 +225,14 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 	// parent's resourceVersion; child ownership is verified before every write.
 	app, err := c.resource(ApplicationGVR).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
+		c.forgetRollout(name)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	if app.GetDeletionTimestamp() != nil {
+		c.forgetRollout(name)
 		return nil
 	}
 	spec, err := decodeSpec(app, c.routes)
@@ -253,6 +261,29 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 }
 
 func (c *Controller) reconcileChildren(ctx context.Context, app *unstructured.Unstructured, s Spec) (state, error) {
+	if s.Kind == "cron" {
+		// The CRD forbids converting a Deployment into a CronJob. Also guard
+		// against out-of-band or stale children so both cannot run together.
+		if _, err := c.resource(deploymentGVR).Get(ctx, childName(app), metav1.GetOptions{}); err == nil {
+			return state{}, fmt.Errorf("refusing scheduled workload with conflicting Deployment")
+		} else if !apierrors.IsNotFound(err) {
+			return state{}, err
+		}
+		if _, err := c.apply(ctx, cronGVR, app, renderCronJob(app, s)); err != nil {
+			return state{}, err
+		}
+		if s.Cron.Suspended {
+			return state{phase: "Suspended", reason: "ScheduleSuspended", message: "Kubernetes CronJob is suspended; existing Jobs are not cancelled"}, nil
+		}
+		return state{phase: "Ready", reason: "ScheduleConfigured", message: "Kubernetes CronJob schedule configured; inspect Job status for execution results"}, nil
+	}
+	// Remove disruption protection before reducing the replica floor to one
+	// or zero. Never delete an unrelated budget; ownership is UID-scoped.
+	if !disruptionBudgetRequired(s) {
+		if err := c.remove(ctx, pdbGVR, app); err != nil {
+			return state{}, err
+		}
+	}
 	// Stop the old autoscaler before resuming manual replica ownership.
 	if s.Scaling == nil {
 		if err := c.remove(ctx, hpaGVR, app); err != nil {
@@ -265,6 +296,11 @@ func (c *Controller) reconcileChildren(ctx context.Context, app *unstructured.Un
 	}
 	if s.Scaling != nil {
 		if _, err = c.apply(ctx, hpaGVR, app, renderHPA(app, s)); err != nil {
+			return state{}, err
+		}
+	}
+	if disruptionBudgetRequired(s) {
+		if _, err = c.apply(ctx, pdbGVR, app, renderPDB(app)); err != nil {
 			return state{}, err
 		}
 	}

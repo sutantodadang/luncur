@@ -1,6 +1,7 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ktesting "k8s.io/client-go/testing"
@@ -106,5 +108,74 @@ func TestNativeReleasePromotePropagatesConcurrentConflict(t *testing.T) {
 	current, err := client.Resource(ApplicationGVR).Namespace(app.GetNamespace()).Get(context.Background(), app.GetName(), metav1.GetOptions{})
 	if err != nil || stringField(current.Object, "spec", "image") == "" {
 		t.Fatalf("failed promotion modified Application: %v", err)
+	}
+}
+
+func TestNativeReleaseExportAllPagination(t *testing.T) {
+	var out bytes.Buffer
+	first, second := testRelease("first", "uid-a", "a"), testRelease("second", "uid-b", "b")
+	first.SetAnnotations(map[string]string{"private": "do-not-export"})
+	client := testClient(first, second)
+	calls := 0
+	client.PrependReactor("list", "releases", func(action ktesting.Action) (bool, runtime.Object, error) {
+		calls++
+		l := &unstructured.UnstructuredList{}
+		l.SetResourceVersion("42")
+		if calls == 1 {
+			l.Items = []unstructured.Unstructured{*first}
+			l.SetContinue("page-two")
+		} else {
+			l.Items = []unstructured.Unstructured{*second}
+		}
+		return true, l, nil
+	})
+	if err := ExportReleases(context.Background(), client, "cluster-one", first.GetNamespace(), 2, &out); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected two pages, got %d", calls)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 || strings.Contains(out.String(), "do-not-export") {
+		t.Fatalf("invalid archive: %s", out.String())
+	}
+	for i, want := range []string{"first", "second"} {
+		var record ReleaseRecord
+		if err := json.Unmarshal([]byte(lines[i]), &record); err != nil || record.Name != want || record.Cluster != "cluster-one" {
+			t.Fatalf("unexpected record %+v %v", record, err)
+		}
+	}
+	for _, action := range client.Actions() {
+		if action.GetVerb() != "list" || action.GetResource() != ReleaseGVR || action.GetNamespace() != first.GetNamespace() {
+			t.Fatalf("unexpected action %+v", action)
+		}
+	}
+}
+
+func TestNativeReleaseExportAllBoundAndPaginationError(t *testing.T) {
+	first, second := testRelease("first", "uid-a", "a"), testRelease("second", "uid-b", "b")
+	client := testClient(first, second)
+	var out bytes.Buffer
+	if err := ExportReleases(context.Background(), client, "cluster-one", first.GetNamespace(), 1, &out); err == nil || !strings.Contains(err.Error(), "exceeds max records") {
+		t.Fatalf("expected limit error, got %v", err)
+	}
+	if len(strings.Split(strings.TrimSpace(out.String()), "\n")) != 1 {
+		t.Fatal("record cap not enforced")
+	}
+	client = testClient(first)
+	calls := 0
+	client.PrependReactor("list", "releases", func(ktesting.Action) (bool, runtime.Object, error) {
+		calls++
+		if calls == 2 {
+			return true, nil, apierrors.NewResourceExpired("continue token expired")
+		}
+		l := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*first}}
+		l.SetContinue("next")
+		l.SetResourceVersion("42")
+		return true, l, nil
+	})
+	out.Reset()
+	if err := ExportReleases(context.Background(), client, "cluster-one", first.GetNamespace(), 10, &out); !apierrors.IsResourceExpired(err) || calls != 2 {
+		t.Fatalf("expired snapshot retried or ignored: %v calls=%d", err, calls)
 	}
 }

@@ -22,7 +22,7 @@ func testApp() *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": APIVersion, "kind": Kind, "metadata": map[string]any{"name": "demo", "namespace": "test-apps", "uid": "app-uid", "generation": int64(1)}, "spec": map[string]any{"image": "nginxinc/nginx-unprivileged:1.28-alpine", "port": int64(8080), "replicas": int64(2)}}}
 }
 func testClient(objects ...runtime.Object) *fake.FakeDynamicClient {
-	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", routeGVR: "HTTPRouteList"}, objects...)
+	return fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ApplicationGVR: "ApplicationList", ReleaseGVR: "ReleaseList", deploymentGVR: "DeploymentList", serviceGVR: "ServiceList", hpaGVR: "HorizontalPodAutoscalerList", cronGVR: "CronJobList", pdbGVR: "PodDisruptionBudgetList", routeGVR: "HTTPRouteList"}, objects...)
 }
 func testController(t *testing.T, client *fake.FakeDynamicClient, routes bool) *Controller {
 	t.Helper()
@@ -444,5 +444,177 @@ func TestNativeApplyMigratesOnlyOwnCreateManager(t *testing.T) {
 				t.Fatalf("patch sequence = %v, want %v", patches, want)
 			}
 		})
+	}
+}
+
+func TestNativeLegacyHealthAndServicePort(t *testing.T) {
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, int64(80), "spec", "servicePort")
+	_ = unstructured.SetNestedField(app.Object, "/health", "spec", "healthPath")
+	_ = unstructured.SetNestedField(app.Object, int64(5), "spec", "preStopSleepSeconds")
+	_ = unstructured.SetNestedField(app.Object, true, "spec", "spread")
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"gatewayName": "public", "hostnames": []any{"demo.example.com"}}, "spec", "route")
+	s, err := decodeSpec(app, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := renderDeployment(app, s)
+	containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
+	c := containers[0].(map[string]any)
+	for _, probe := range []string{"readinessProbe", "livenessProbe", "startupProbe"} {
+		if stringField(c, probe, "httpGet", "path") != "/health" {
+			t.Fatalf("missing %s", probe)
+		}
+	}
+	if integer(c, "lifecycle", "preStop", "sleep", "seconds") != 5 {
+		t.Fatal("preStop lost")
+	}
+	spread, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "topologySpreadConstraints")
+	if len(spread) != 2 {
+		t.Fatal("spread lost")
+	}
+	ports, _, _ := unstructured.NestedSlice(renderService(app, s).Object, "spec", "ports")
+	if integer(ports[0].(map[string]any), "port") != 80 {
+		t.Fatal("Service port lost")
+	}
+	rules, _, _ := unstructured.NestedSlice(renderRoute(app, s).Object, "spec", "rules")
+	backends, _, _ := unstructured.NestedSlice(rules[0].(map[string]any), "backendRefs")
+	if integer(backends[0].(map[string]any), "port") != 80 {
+		t.Fatal("Gateway backend port lost")
+	}
+}
+
+func TestNativeExistingPVC(t *testing.T) {
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, int64(1), "spec", "replicas")
+	_ = unstructured.SetNestedSlice(app.Object, []any{map[string]any{"name": "data", "claimName": "restored-data", "mountPath": "/data"}}, "spec", "volumeMounts")
+	s, err := decodeSpec(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep := renderDeployment(app, s)
+	if stringField(dep.Object, "spec", "strategy", "type") != "Recreate" {
+		t.Fatal("writable storage rolling update would overlap")
+	}
+	volumes, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "volumes")
+	if len(volumes) != 1 || stringField(volumes[0].(map[string]any), "persistentVolumeClaim", "claimName") != "restored-data" {
+		t.Fatal("PVC reference missing")
+	}
+	containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
+	mounts, _, _ := unstructured.NestedSlice(containers[0].(map[string]any), "volumeMounts")
+	if len(mounts) != 1 || stringField(mounts[0].(map[string]any), "mountPath") != "/data" {
+		t.Fatal("PVC mount missing")
+	}
+	for _, tc := range []struct {
+		name     string
+		replicas int64
+		hpa      bool
+		mounts   []VolumeMount
+	}{
+		{"write scale", 2, false, s.VolumeMounts},
+		{"write HPA", 0, true, s.VolumeMounts},
+		{"root", 1, false, []VolumeMount{{Name: "a", ClaimName: "a", MountPath: "/"}}},
+		{"reserved", 1, false, []VolumeMount{{Name: "a", ClaimName: "a", MountPath: "/proc/a"}}},
+		{"overlap", 1, false, []VolumeMount{{Name: "a", ClaimName: "a", MountPath: "/data"}, {Name: "b", ClaimName: "b", MountPath: "/data/sub"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if ValidateVolumeMounts(tc.mounts, tc.replicas, tc.hpa) == nil {
+				t.Fatal("unsafe volume config accepted")
+			}
+		})
+	}
+	ro := []VolumeMount{{Name: "data", ClaimName: "existing", MountPath: "/data", ReadOnly: true}}
+	if err = ValidateVolumeMounts(ro, 3, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNativeScheduledWorkload(t *testing.T) {
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, "cron", "spec", "kind")
+	unstructured.RemoveNestedField(app.Object, "spec", "port")
+	_ = unstructured.SetNestedField(app.Object, int64(1), "spec", "replicas")
+	_ = unstructured.SetNestedMap(app.Object, map[string]any{"schedule": "*/5 * * * *", "suspended": true, "timeZone": "Etc/UTC"}, "spec", "cron")
+	s, err := decodeSpec(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := renderCronJob(app, s)
+	if !ownedBy(job, app) || job.GetKind() != "CronJob" || stringField(job.Object, "spec", "concurrencyPolicy") != "Forbid" || integer(job.Object, "spec", "startingDeadlineSeconds") != 60 {
+		t.Fatalf("invalid CronJob: %+v", job.Object)
+	}
+	if got, _, _ := unstructured.NestedBool(job.Object, "spec", "suspend"); !got {
+		t.Fatal("staged schedule ran")
+	}
+	if stringField(job.Object, "spec", "jobTemplate", "spec", "template", "spec", "restartPolicy") != "OnFailure" {
+		t.Fatal("invalid Job restart policy")
+	}
+	client := testClient(app)
+	controller := testController(t, client, false)
+	if err = controller.reconcile(context.Background(), app.GetName()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Resource(cronGVR).Namespace(app.GetNamespace()).Get(context.Background(), "native-"+app.GetName(), metav1.GetOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Resource(deploymentGVR).Namespace(app.GetNamespace()).Get(context.Background(), "native-"+app.GetName(), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("schedule created Deployment")
+	}
+	bad := app.DeepCopy()
+	_ = unstructured.SetNestedField(bad.Object, "@hourly", "spec", "cron", "schedule")
+	if _, err = decodeSpec(bad, false); err == nil {
+		t.Fatal("invalid schedule accepted")
+	}
+}
+
+func TestNativeDisruptionBudgetAndGPU(t *testing.T) {
+	ctx := context.Background()
+	app := testApp()
+	_ = unstructured.SetNestedField(app.Object, int64(2), "spec", "gpuCount")
+	client := testClient(app)
+	c := testController(t, client, false)
+	if err := c.reconcile(ctx, app.GetName()); err != nil {
+		t.Fatal(err)
+	}
+	pdb := get(t, c, pdbGVR, childName(app))
+	selector, _, _ := unstructured.NestedMap(pdb.Object, "spec", "selector", "matchLabels")
+	if !ownedBy(pdb, app) || !reflect.DeepEqual(selector, labels(app)) || integer(pdb.Object, "spec", "maxUnavailable") != 1 {
+		t.Fatal("invalid disruption protection")
+	}
+	dep := get(t, c, deploymentGVR, childName(app))
+	pod, _, _ := unstructured.NestedMap(dep.Object, "spec", "template", "spec")
+	res := pod["containers"].([]any)[0].(map[string]any)["resources"].(map[string]any)
+	if pod["runtimeClassName"] != GPURuntimeClass || pod["nodeSelector"].(map[string]any)[GPUNodeLabel] != "true" ||
+		res["requests"].(map[string]any)[GPUResource] != "2" || res["limits"].(map[string]any)[GPUResource] != "2" {
+		t.Fatal("GPU workload does not pin resources and placement")
+	}
+	s, err := decodeSpec(app, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Scaling = &Scaling{MinReplicas: 1, MaxReplicas: 5, TargetCPU: 60}
+	if disruptionBudgetRequired(s) {
+		t.Fatal("PDB must follow autoscale floor")
+	}
+	s.Scaling.MinReplicas = 2
+	if !disruptionBudgetRequired(s) {
+		t.Fatal("multi-replica HPA missing PDB")
+	}
+	s.Kind = "cron"
+	if disruptionBudgetRequired(s) {
+		t.Fatal("cron must not have PDB")
+	}
+	s.Kind, s.Scaling = "web", nil
+	one := int32(1)
+	s.Replicas = &one
+	if _, err := c.reconcileChildren(ctx, app, s); !errors.Is(err, errRemovalPending) {
+		t.Fatalf("scale down must remove owned PDB first: %v", err)
+	}
+	if _, err := c.resource(pdbGVR).Get(ctx, childName(app), metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("owned PDB retained after scale-down")
+	}
+	_ = unstructured.SetNestedField(app.Object, int64(MaxGPUCount+1), "spec", "gpuCount")
+	if _, err := decodeSpec(app, false); err == nil {
+		t.Fatal("unbounded GPU count accepted")
 	}
 }

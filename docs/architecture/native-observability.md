@@ -95,5 +95,74 @@ public ingress.
 Kubernetes audit logging and external log/retention backends remain the source
 for audit and long-term logs (see the operator guide). Structured log
 correlation IDs and optional OpenTelemetry trace export are not implemented
-by this slice. No benchmark or throughput number is claimed here; use the
-endpoint with a reproducible load test before sizing limits.
+by this slice. The metrics alone do not establish throughput or capacity;
+use a reproducible workload-level load test before sizing limits.
+
+## Dashboard SSE performance regression benchmarks
+
+The dashboard hub shares one immutable, sorted SSE snapshot frame per
+observed state and one encoded frame per Watch delta. The state and client
+registration are captured atomically; encoding happens outside the Watch
+lock, and a state change invalidates the current cache without altering
+snapshots already captured by subscribers. Slow clients retain the existing
+64-event buffer and eviction behavior. Only one current frame is cached
+across idle periods; the cache is invalidated on changes or dashboard
+shutdown. In-flight connections may retain their own captured version
+until the initial write completes. Authorization, scope, reconnect behavior
+and per-replica client limits are unchanged.
+
+Reproduce the in-memory microbenchmarks with:
+
+```sh
+GOMAXPROCS=4 go test ./internal/nativedashboard -run '^$' \
+  -bench '^BenchmarkDashboard(Snapshot|Fanout|SnapshotChanging)$' \
+  -benchmem -benchtime=500ms -count=3
+```
+
+The following is a measured example, **not a production capacity claim**.
+Linux/amd64, Go 1.26.12, AMD EPYC 9V74, GOMAXPROCS=4, median of three
+500ms runs. Baseline is main commit `20a6fd3db7cc`; the same harness used
+its previous per-subscriber `encodeSnapshot` and SSE string framing.
+For a baseline rerun, copy the benchmark test file to that commit, replace
+`snap.encoded()` with `encodeSnapshot(snap)`, use a `string` sink instead
+of `[]byte`, and replace assignments of `e.wire` with the old framing
+expression `"event: " + e.name + "\ndata: " + string(e.data) + "\n\n"`.
+The warm reconnect benchmark intentionally reuses unchanged projected
+state. Rows are synthetic projected resources, not 10,000 actual
+Kubernetes Applications or Deployments.
+
+| Scenario | Before time/op | After time/op | Before allocated bytes/op | After allocated bytes/op |
+| --- | ---: | ---: | ---: | ---: |
+| Warm snapshot, 100 rows | 120.43 µs | 3.93 µs | 66,597 | 2,928 |
+| Warm snapshot, 1,000 rows | 1.79 ms | 3.74 µs | 698,498 | 2,935 |
+| Warm snapshot, 10,000 rows | 16.11 ms | 1.42 µs | 7,984,693 | 2,947 |
+| Delta plus consumption, 100 client buffers | 29.66 µs | 7.40 µs | 22,826 | 640 |
+| Delta plus consumption, 1,024 client buffers | 333.58 µs | 95.56 µs | 229,846 | 640 |
+| Cold snapshot, 1,000 rows with a change each time | 1.29 ms | 1.36 ms | 724,174 | 710,631 |
+
+These numbers measure snapshot registration/encoding/framing and in-memory
+fan-out, **not HTTP request latency, network throughput, memory RSS or TLS,
+OIDC/Kubernetes authorization reviews, informer activity or browser
+rendering**. The first snapshot after a change still costs O(rows log rows)
+for sorting plus JSON encoding and the bytes of the full snapshot must still
+be transmitted to every new client. The cold scenario is not measurably
+faster in this sample. Keep sizing the per-replica limit conservatively
+(default 128, maximum 1,024); 10,000 concurrent users would need distributed
+testing and replica/API-server capacity planning. A real HTTP regression
+opens 100 simultaneous local streams and verifies each receives its initial
+snapshot and the next delta; it is not a load test of a production gateway.
+
+### Distributed HTTP regression
+
+The Kind HA test also connects 128 real HTTP SSE clients (64 to each of
+two actual dashboard Pods, using distinct Kubernetes port-forwards).
+All 128 must receive the current snapshot before a test Application changes
+from one to two replicas. Every stream must then receive the new Ready state
+via an upsert, without reconnect or polling. The test logs measured p50,
+p95 and maximum initial snapshot time and end-to-end update observation
+time, including Kubernetes scheduling, API writes and reconciliation.
+It does not enforce a host-specific latency threshold; a bounded deadline
+catches stalls and lost updates. The test exercises multiple processes, not
+a production ingress, multi-node topology, identity provider or 10,000 users.
+For production capacity, measure actual Gateway/TLS/OIDC authorization and
+API-server behavior with representative resource counts, clients and churn.

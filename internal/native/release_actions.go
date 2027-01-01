@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,6 +43,16 @@ func releaseForAction(ctx context.Context, client dynamic.Interface, namespace, 
 	return release, spec, err
 }
 
+// ReadRelease returns the immutable identity and validated spec of one
+// Release using the caller's existing namespace-scoped read permission.
+func ReadRelease(ctx context.Context, client dynamic.Interface, namespace, name string) (ReleaseRef, ReleaseSpec, error) {
+	release, spec, err := releaseForAction(ctx, client, namespace, name)
+	if err != nil {
+		return ReleaseRef{}, ReleaseSpec{}, err
+	}
+	return ReleaseRef{Name: release.GetName(), UID: release.GetUID()}, spec, nil
+}
+
 // ExportRelease reads only one release using the caller's Kubernetes
 // identity. Uploading the record is the responsibility of an external storage
 // client (e.g. aws s3 cp); release reconciliation never depends on that client.
@@ -57,6 +68,64 @@ func ExportRelease(ctx context.Context, client dynamic.Interface, cluster, names
 		Format: "luncur.release-archive/v1", Cluster: cluster, Namespace: namespace,
 		Name: release.GetName(), UID: release.GetUID(), CreatedAt: release.GetCreationTimestamp(), Spec: spec,
 	}, nil
+}
+
+// ExportReleases streams a bounded, paginated namespace snapshot as NDJSON.
+// Kubernetes continuation tokens preserve the list snapshot. Each page and
+// record is finite, and invalid/expired pages fail without silently restarting.
+// A caller must discard partial output on any error before external upload.
+func ExportReleases(ctx context.Context, client dynamic.Interface, cluster, namespace string, maxRecords int, out io.Writer) error {
+	if client == nil || out == nil || len(validation.IsDNS1123Label(cluster)) != 0 || len(validation.IsDNS1123Label(namespace)) != 0 {
+		return fmt.Errorf("valid client, output, cluster ID and namespace are required")
+	}
+	if maxRecords < 1 || maxRecords > 10000 {
+		return fmt.Errorf("max records must be between 1 and 10000")
+	}
+	enc := json.NewEncoder(out)
+	releases := client.Resource(ReleaseGVR).Namespace(namespace)
+	var token, snapshotVersion string
+	count := 0
+	for page := 0; page <= maxRecords; page++ {
+		// Request one additional item at the limit to detect truncation.
+		size := min(100, maxRecords-count+1)
+		list, err := releases.List(ctx, metav1.ListOptions{Limit: int64(size), Continue: token})
+		if err != nil {
+			return fmt.Errorf("archive list after %d records: %w", count, err)
+		}
+		if page == 0 {
+			snapshotVersion = list.GetResourceVersion()
+		} else if list.GetResourceVersion() != snapshotVersion {
+			return fmt.Errorf("archive list resource version changed")
+		}
+		for _, item := range list.Items {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if count == maxRecords {
+				return fmt.Errorf("archive exceeds max records (%d); no complete archive was produced", maxRecords)
+			}
+			if item.GetNamespace() != namespace || !(ReleaseRef{Name: item.GetName(), UID: item.GetUID()}).valid() || item.GetDeletionTimestamp() != nil {
+				return fmt.Errorf("invalid or terminating release in list: %s", item.GetName())
+			}
+			spec, err := decodeRelease(&item)
+			if err != nil {
+				return fmt.Errorf("archive release %s: %w", item.GetName(), err)
+			}
+			if err := enc.Encode(ReleaseRecord{Format: "luncur.release-archive/v1", Cluster: cluster, Namespace: namespace, Name: item.GetName(), UID: item.GetUID(), CreatedAt: item.GetCreationTimestamp(), Spec: spec}); err != nil {
+				return fmt.Errorf("write archive release %s: %w", item.GetName(), err)
+			}
+			count++
+		}
+		next := list.GetContinue()
+		if next == "" {
+			return nil
+		}
+		if next == token {
+			return fmt.Errorf("archive list continuation did not advance")
+		}
+		token = next
+	}
+	return fmt.Errorf("archive pagination limit exceeded")
 }
 
 // PromoteRelease atomically switches the declared image source. It does not
