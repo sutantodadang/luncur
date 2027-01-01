@@ -76,3 +76,38 @@ A Build is immutable. The controller first records an attempt in status, then cr
 Terminal Build status is persisted before the Job receives a one-hour TTL; Job deletion cannot erase the recorded image. Logs go to stdout/stderr and the optional external [observability collectors](native-operator.md), rather than etcd. Only bounded status/metadata is stored in etcd. Export old Build records to durable storage before deleting them (e.g., `kubectl get lbuild -o json` with an external archival job); automatic archival is not implemented. Job garbage collection is not an external logging guarantee: provision a collector before building and monitor its delivery.
 
 The sample namespace quota allows 200 retained Builds, 50 retained Jobs, and 8 active Pods. Tune these per team along with registry and remote worker capacity; completed Jobs count until cleaned up, so quota exhaustion can fail new Builds. For higher throughput use separate trust-domain namespaces, unique leases, appropriately sized quotas and BuildKit workers. No benchmark, build-farm HA SLA, or zero-loss archival guarantee is implied.
+
+## Submit commits from an external CI trigger
+
+Use your existing Git provider's trusted push workflow or authenticated CI
+runner rather than adding a public webhook service to Luncur. Give the runner
+a short-lived Kubernetes identity scoped to the Build namespace with only
+`get` and `create` on `builds.luncur.dev`. It needs no permission to read
+Secrets, create Jobs, publish Releases or mutate Applications.
+
+For a GitHub Actions workflow on pushes to an approved protected branch,
+run the following from the trusted runner using a configured kube context
+and an administrator-approved repository URL (do not interpolate an
+untrusted PR head or arbitrary webhook URL):
+
+```sh
+luncur native-build submit --context=ci --namespace=team-builds \
+  --git-url=https://github.com/example/demo.git --commit="$GITHUB_SHA" \
+  --repository=demo
+# Repeat with --apply in the approved push workflow to create.
+```
+
+The default performs server-side dry-run. The submitted Build name derives
+from a hash of the exact normalized spec and optional attempt identity.
+A duplicate event returns the existing UID if the immutable spec and
+submission identity match; otherwise it fails closed. No resource is
+patched or deleted. Keep the Build record for at least the event-redelivery
+window; deleting the record ends this deduplication protection. For a
+deliberate retry, choose a new unique `--attempt`; do not automatically
+retry a failed/ambiguous build with a different attempt. The external
+CI source owns trigger authentication, ordering and event delivery.
+
+The Build operator still independently validates the Git host and all
+workload limits. Do not let untrusted PR jobs access this runner identity.
+Publish a Release and promote it in separate reviewed steps, using the
+publisher and approver identities. Submission is not automatic deployment.

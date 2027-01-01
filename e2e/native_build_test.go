@@ -107,13 +107,32 @@ func TestNativeBuildJobRoundTrip(t *testing.T) {
 		}
 	}()
 	jobs := client.Resource(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}).Namespace(ns)
+	submit := nativebuild.SubmitOptions{Namespace: ns, GitHost: "github.com", Spec: nativebuild.Spec{
+		GitURL: "https://github.com/example/demo", Commit: strings.Repeat("b", 40), Repository: "good", TimeoutSeconds: 120,
+	}}
+	preview, err := nativebuild.SubmitBuild(ctx, client, submit)
+	if err != nil || !preview.DryRun {
+		t.Fatalf("Build submit dry-run: %+v, %v", preview, err)
+	}
+	if _, err := builds.Get(ctx, preview.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("dry-run persisted Build: %v", err)
+	}
+	submit.Apply = true
+	good, err := nativebuild.SubmitBuild(ctx, client, submit)
+	if err != nil || good.DryRun || good.Existing || good.Name != preview.Name || good.UID == "" {
+		t.Fatalf("Build submit: %+v, %v", good, err)
+	}
+	duplicate, err := nativebuild.SubmitBuild(ctx, client, submit)
+	if err != nil || !duplicate.Existing || duplicate.UID != good.UID {
+		t.Fatalf("duplicate delivery changed Build: %+v, %v", duplicate, err)
+	}
 	for _, name := range []string{"good", "fail", "bad"} {
 		b := &unstructured.Unstructured{Object: map[string]any{"apiVersion": native.APIVersion, "kind": nativebuild.Kind, "metadata": map[string]any{"name": name, "namespace": ns}, "spec": map[string]any{"gitURL": "https://github.com/example/demo", "commit": strings.Repeat("b", 40), "repository": name, "timeoutSeconds": int64(120)}}}
-		created, e := builds.Create(ctx, b, metav1.CreateOptions{})
-		if e != nil {
-			t.Fatal(e)
-		}
 		if name == "good" {
+			created, e := builds.Get(ctx, good.Name, metav1.GetOptions{})
+			if e != nil {
+				t.Fatal(e)
+			}
 			changed := created.DeepCopy()
 			if e = unstructured.SetNestedField(changed.Object, strings.Repeat("c", 40), "spec", "commit"); e != nil {
 				t.Fatal(e)
@@ -121,12 +140,20 @@ func TestNativeBuildJobRoundTrip(t *testing.T) {
 			if _, e = builds.Update(ctx, changed, metav1.UpdateOptions{}); !apierrors.IsInvalid(e) && !apierrors.IsConflict(e) {
 				t.Fatalf("immutable spec update: %v", e)
 			}
+		} else {
+			if _, err := builds.Create(ctx, b, metav1.CreateOptions{}); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	for _, tc := range []struct{ name, phase, reason string }{{"good", "Succeeded", "ImagePublished"}, {"fail", "Failed", "JobFailed"}, {"bad", "Failed", "ResultUnavailable"}} {
 		var jobName string
+		buildName := tc.name
+		if tc.name == "good" {
+			buildName = good.Name
+		}
 		if err = wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
-			b, e := builds.Get(ctx, tc.name, metav1.GetOptions{})
+			b, e := builds.Get(ctx, buildName, metav1.GetOptions{})
 			if e != nil {
 				return false, e
 			}
