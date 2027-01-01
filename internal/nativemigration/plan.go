@@ -351,8 +351,8 @@ func translate(r Request, dep *appsv1.Deployment, svc *corev1.Service, hpa *auto
 	if ps.ServiceAccountName == "default" {
 		ps.ServiceAccountName = ""
 	}
-	if ps.DeprecatedServiceAccount == "default" {
-		ps.DeprecatedServiceAccount = ""
+	if ps.DeprecatedServiceAccount == "default" { //nolint:staticcheck // normalize legacy service-account alias
+		ps.DeprecatedServiceAccount = "" //nolint:staticcheck // normalize legacy service-account alias
 	}
 	if ps.EnableServiceLinks != nil && *ps.EnableServiceLinks {
 		ps.EnableServiceLinks = nil
