@@ -397,10 +397,10 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 		}
 		an := existing.GetAnnotations()
 		if owner := an[nativeSourceAnnotation]; owner != "" && owner != source {
-			return nil, fmt.Errorf("Application %s/%s belongs to another source", namespace, a.Name)
+			return nil, fmt.Errorf("application %s/%s belongs to another source", namespace, a.Name)
 		}
 		if an[nativeSourceAnnotation] == "" && existing.GetLabels()["app.kubernetes.io/managed-by"] == "luncur-native-migration" {
-			return nil, fmt.Errorf("Application %s/%s is managed by migration", namespace, a.Name)
+			return nil, fmt.Errorf("application %s/%s is managed by migration", namespace, a.Name)
 		}
 		updateSpec := make(map[string]any, len(specMap))
 		for k, v := range specMap {
@@ -408,7 +408,7 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 		}
 		if existingSpec, _, _ := unstructured.NestedMap(existing.Object, "spec"); existingSpec != nil {
 			if _, ok := existingSpec["releaseRef"]; ok {
-				return nil, fmt.Errorf("Application %s/%s uses a protected Release; publish a new Release instead", namespace, a.Name)
+				return nil, fmt.Errorf("application %s/%s uses a protected release; publish a new release instead", namespace, a.Name)
 			}
 			if route, ok := existingSpec["route"]; ok {
 				if _, has := updateSpec["route"]; !has {
@@ -641,15 +641,6 @@ func (s *server) nativeApplicationState(ctx context.Context, namespace, name str
 		}
 	}
 	return nativeAppState{phase: phase, generation: gen, observed: observed, desired: desired, available: available, reason: reason, message: message, exists: true}, nil
-}
-
-func (s *server) nativeAppSource(ctx context.Context, env store.Environment, a store.App) (string, bool) {
-	statuses := s.nativeMigrationStatuses(ctx)
-	st, ok := statuses[env.Namespace+"/"+a.Name]
-	if !ok {
-		return "", false
-	}
-	return st.Namespace + "/" + st.Name, true
 }
 
 func (s *server) deleteNativeApplication(ctx context.Context, namespace, name string) {
