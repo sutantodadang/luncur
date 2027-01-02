@@ -25,8 +25,10 @@ import (
 const nativeSourceAnnotation = "luncur.dev/migration-source"
 
 var (
-	nativeMigrateTimeout      = 3 * time.Minute
-	nativeMigratePollInterval = 2 * time.Second
+	nativeMigrateTimeout       = 3 * time.Minute
+	nativeMigratePollInterval  = 2 * time.Second
+	nativeAutoMigrateInterval  = time.Minute
+	nativeMigrateRetryInterval = 5 * time.Minute
 )
 
 func nativeKindSupported(kind string) bool {
@@ -159,6 +161,27 @@ func (s *server) StartNativeRuntime(ctx context.Context) {
 		}
 	}
 	s.autoMigrateLegacyApps(ctx)
+	go s.autoMigrateLoop(ctx)
+}
+
+func (s *server) autoMigrateLoop(ctx context.Context) {
+	runPeriodic(ctx, nativeAutoMigrateInterval, s.autoMigrateLegacyApps)
+}
+
+func runPeriodic(ctx context.Context, interval time.Duration, fn func(context.Context)) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			fn(ctx)
+		}
+	}
 }
 
 func (s *server) nativeTargetFor(ctx context.Context, env store.Environment, a store.App) (namespace, name string, migrated bool) {
@@ -358,6 +381,10 @@ func nativeSpecMap(spec native.Spec) (map[string]any, error) {
 }
 
 func (s *server) upsertNativeApplication(ctx context.Context, namespace string, a store.App, spec native.Spec) (*unstructured.Unstructured, error) {
+	return s.upsertNativeApplicationNamed(ctx, namespace, a.Name, spec)
+}
+
+func (s *server) upsertNativeApplicationNamed(ctx context.Context, namespace, name string, spec native.Spec) (*unstructured.Unstructured, error) {
 	_, dyn := s.kube.Clients()
 	if dyn == nil {
 		return nil, fmt.Errorf("dynamic kubernetes client unavailable")
@@ -366,18 +393,18 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 	if err != nil {
 		return nil, err
 	}
-	source := namespace + "/" + a.Name
+	source := namespace + "/" + name
 	r := dyn.Resource(native.ApplicationGVR).Namespace(namespace)
 	for attempt := 0; attempt < 5; attempt++ {
-		existing, err := r.Get(ctx, a.Name, metav1.GetOptions{})
+		existing, err := r.Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			obj := &unstructured.Unstructured{Object: map[string]any{
 				"apiVersion": native.APIVersion, "kind": native.Kind,
 				"metadata": map[string]any{
-					"name": a.Name, "namespace": namespace,
+					"name": name, "namespace": namespace,
 					"labels": map[string]any{
 						"app.kubernetes.io/managed-by": "luncur",
-						"app.kubernetes.io/name":       a.Name,
+						"app.kubernetes.io/name":       name,
 						"luncur.dev/runtime":           "native",
 					},
 					"annotations": map[string]any{
@@ -392,7 +419,7 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 				continue
 			}
 			if err != nil {
-				return nil, fmt.Errorf("create native Application %s/%s: %w", namespace, a.Name, err)
+				return nil, fmt.Errorf("create native Application %s/%s: %w", namespace, name, err)
 			}
 			return created, nil
 		}
@@ -401,10 +428,10 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 		}
 		an := existing.GetAnnotations()
 		if owner := an[nativeSourceAnnotation]; owner != "" && owner != source {
-			return nil, fmt.Errorf("application %s/%s belongs to another source", namespace, a.Name)
+			return nil, fmt.Errorf("application %s/%s belongs to another source", namespace, name)
 		}
 		if an[nativeSourceAnnotation] == "" && existing.GetLabels()["app.kubernetes.io/managed-by"] == "luncur-native-migration" {
-			return nil, fmt.Errorf("application %s/%s is managed by migration", namespace, a.Name)
+			return nil, fmt.Errorf("application %s/%s is managed by migration", namespace, name)
 		}
 		updateSpec := make(map[string]any, len(specMap))
 		for k, v := range specMap {
@@ -412,7 +439,7 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 		}
 		if existingSpec, _, _ := unstructured.NestedMap(existing.Object, "spec"); existingSpec != nil {
 			if _, ok := existingSpec["releaseRef"]; ok {
-				return nil, fmt.Errorf("application %s/%s uses a protected release; publish a new release instead", namespace, a.Name)
+				return nil, fmt.Errorf("application %s/%s uses a protected release; publish a new release instead", namespace, name)
 			}
 			if route, ok := existingSpec["route"]; ok {
 				if _, has := updateSpec["route"]; !has {
@@ -426,7 +453,7 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 			labels = map[string]string{}
 		}
 		labels["app.kubernetes.io/managed-by"] = "luncur"
-		labels["app.kubernetes.io/name"] = a.Name
+		labels["app.kubernetes.io/name"] = name
 		labels["luncur.dev/runtime"] = "native"
 		updated.SetLabels(labels)
 		if an == nil {
@@ -441,11 +468,11 @@ func (s *server) upsertNativeApplication(ctx context.Context, namespace string, 
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("update native Application %s/%s: %w", namespace, a.Name, err)
+			return nil, fmt.Errorf("update native Application %s/%s: %w", namespace, name, err)
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("update native Application %s/%s: too many conflicts", namespace, a.Name)
+	return nil, fmt.Errorf("update native Application %s/%s: too many conflicts", namespace, name)
 }
 
 func nativeAliasService(a store.App, namespace, uid string, port int32) (render.Object, error) {
@@ -618,6 +645,7 @@ func (s *server) nativeApplication(ctx context.Context, namespace, name string) 
 
 type nativeAppState struct {
 	phase                string
+	uid                  string
 	generation, observed int64
 	desired, available   int64
 	reason, message      string
@@ -644,7 +672,7 @@ func (s *server) nativeApplicationState(ctx context.Context, namespace, name str
 			message, _ = c["message"].(string)
 		}
 	}
-	return nativeAppState{phase: phase, generation: gen, observed: observed, desired: desired, available: available, reason: reason, message: message, exists: true}, nil
+	return nativeAppState{phase: phase, uid: string(obj.GetUID()), generation: gen, observed: observed, desired: desired, available: available, reason: reason, message: message, exists: true}, nil
 }
 
 func (s *server) deleteNativeApplication(ctx context.Context, namespace, name string) {
@@ -727,15 +755,49 @@ func (s *server) autoMigrateLegacyApps(ctx context.Context) {
 				if !ok {
 					continue
 				}
+				if s.nativeMigrateBackoff(source) {
+					continue
+				}
 				if err := s.migrateLegacyAppToNative(ctx, p, env, a, d); err != nil {
+					s.recordNativeMigrateFailure(source)
 					log.Printf("native migrate %s: %v", source, err)
 					continue
 				}
+				s.clearNativeMigrateFailure(source)
 				sources[source] = true
 				log.Printf("native migrate %s: migrated", source)
 			}
 		}
 	}
+}
+
+func (s *server) nativeMigrateBackoff(source string) bool {
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	last, ok := s.nativeMigrateAttempts[source]
+	if !ok {
+		return false
+	}
+	interval := nativeMigrateRetryInterval
+	if interval <= 0 {
+		interval = 5 * time.Minute
+	}
+	return time.Since(last) < interval
+}
+
+func (s *server) recordNativeMigrateFailure(source string) {
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	if s.nativeMigrateAttempts == nil {
+		s.nativeMigrateAttempts = map[string]time.Time{}
+	}
+	s.nativeMigrateAttempts[source] = time.Now()
+}
+
+func (s *server) clearNativeMigrateFailure(source string) {
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	delete(s.nativeMigrateAttempts, source)
 }
 
 func (s *server) liveDeploymentFor(a store.App) (store.Deployment, bool) {
@@ -859,15 +921,7 @@ func (s *server) migrateLegacyAppToNative(ctx context.Context, p store.Project, 
 	if err := s.applyNativeRoutes(ctx, env, res); err != nil {
 		return err
 	}
-	if hasDeployment && !stopLegacyFirst {
-		if err := s.scaleLegacyDeployment(ctx, cs, env.Namespace, a.Name, 0); err != nil {
-			return err
-		}
-	}
-	// Remove legacy autoscaling/disruption controllers so they cannot wake
-	// the scaled-down Deployment; keep the retired Deployment for reference.
-	_ = cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Delete(ctx, a.Name, metav1.DeleteOptions{})
-	_ = cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Delete(ctx, a.Name, metav1.DeleteOptions{})
+	s.retireLegacyWorkload(ctx, env, a)
 	return nil
 }
 
@@ -888,8 +942,9 @@ func (s *server) scaleLegacyDeployment(ctx context.Context, cs kubernetes.Interf
 	return err
 }
 
-// retireLegacyWorkload stops the old Deployment/CronJob after a native app in
-// the same namespace is ready; the Deployment stays scaled to zero.
+// retireLegacyWorkload removes the old Deployment/CronJob/HPA/PDB after the
+// native Application is ready. Rollback uses the deployment history and
+// native Application updates instead of keeping a scaled legacy workload.
 func (s *server) retireLegacyWorkload(ctx context.Context, env store.Environment, a store.App) {
 	if s.kube == nil {
 		return
@@ -898,18 +953,14 @@ func (s *server) retireLegacyWorkload(ctx context.Context, env store.Environment
 	if cs == nil {
 		return
 	}
-	targetNS, _, migrated := s.nativeTargetFor(ctx, env, a)
-	if migrated || targetNS != env.Namespace {
-		return
-	}
-	_ = s.scaleLegacyDeployment(ctx, cs, env.Namespace, a.Name, 0)
+	_ = cs.AppsV1().Deployments(env.Namespace).Delete(ctx, a.Name, metav1.DeleteOptions{})
+	_ = cs.AppsV1().Deployments(env.Namespace).Delete(ctx, canaryName(a.Name), metav1.DeleteOptions{})
+	_ = cs.BatchV1().CronJobs(env.Namespace).Delete(ctx, a.Name, metav1.DeleteOptions{})
 	_ = cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Delete(ctx, a.Name, metav1.DeleteOptions{})
 	_ = cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Delete(ctx, a.Name, metav1.DeleteOptions{})
-	if cj, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
-		suspend := true
-		cj.Spec.Suspend = &suspend
-		_, _ = cs.BatchV1().CronJobs(env.Namespace).Update(ctx, cj, metav1.UpdateOptions{})
-	}
+	_ = s.kube.DeleteObject(ctx, env.Namespace, "IngressRoute", splitName(a.Name)+"-web")
+	_ = s.kube.DeleteObject(ctx, env.Namespace, "IngressRoute", splitName(a.Name)+"-websecure")
+	_ = s.kube.DeleteObject(ctx, env.Namespace, "TraefikService", splitName(a.Name))
 }
 
 func (s *server) waitLegacyPodsGone(ctx context.Context, namespace, name string) error {
@@ -992,7 +1043,7 @@ func (s *server) watchNativeRollout(p store.Project, env store.Environment, a st
 						}
 					}
 					s.retireLegacyWorkload(ctx, env, a)
-					s.markDeployLive(ctx, p, env, a, d)
+					s.gateDone(ctx, p, env, a, d)
 					return
 				}
 			case "Failed":

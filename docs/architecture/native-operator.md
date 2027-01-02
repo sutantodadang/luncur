@@ -413,8 +413,12 @@ supported Deployments in a distinct namespace, with a reviewed fingerprint,
 server-side dry-run and guarded activation/abandonment. The `luncur serve`
 runtime separately installs the Application CRD, deploys web/worker/cron apps
 to the native runtime by default and auto-migrates live legacy workloads in
-their existing namespace with failure rollback. See the compatibility audit
-for remaining model/job and addon limits.
+their existing namespace (startup plus a periodic sweep) with failure rollback.
+Successful migration removes the retired legacy Deployment/CronJob; rollback
+uses deploy history to update the native Application. Native web apps support
+canary/blue-green policies with weighted Gateway API/Seimbang or Traefik
+splitting. See the compatibility audit for remaining model/job and addon
+limits.
 
 
 Do not deploy a native controller to adopt existing legacy Deployments.
