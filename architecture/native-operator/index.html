@@ -1,0 +1,2676 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Empty VPS → running PaaS in under 2 minutes. One Go binary, SQLite, real Kubernetes underneath.">
+      
+      
+      
+        <link rel="canonical" href="https://sutantodadang.github.io/luncur/architecture/native-operator/">
+      
+      
+        <link rel="prev" href="../../guides/insights/">
+      
+      
+        <link rel="next" href="../native-migration/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Operator - luncur</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="deep-orange" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#native-operator-experimental" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="luncur" class="md-header__button md-logo" aria-label="luncur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            luncur
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Operator
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sutantodadang/luncur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sutantodadang/luncur
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="luncur" class="md-nav__button md-logo" aria-label="luncur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    luncur
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sutantodadang/luncur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sutantodadang/luncur
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support luncur
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/deploying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploying
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/apps-and-projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Apps & projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/domains-and-tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Domains & TLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/addons/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Addons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/volumes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Volumes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/backups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backups & restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/status-pages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Uptime & status pages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Template gallery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/insights/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost & right-sizing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native runtime (experimental)
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Native runtime (experimental)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operator
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#try-on-a-disposable-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try on a disposable cluster
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-workloads-cronjob" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled workloads (CronJob)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-persistent-volumes-opt-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing persistent volumes (opt-in)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#immutable-releases-and-promotion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Immutable releases and promotion
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Immutable releases and promotion">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#archive-old-releases-outside-etcd" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Archive old releases outside etcd
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#state-availability-and-isolation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        State, availability and isolation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optional-tenant-provisioning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional tenant provisioning
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history-and-large-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        History and large data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verify-restored-external-release-artifacts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify restored external Release artifacts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recover-declarative-workload-metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recover declarative workload metadata
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recover-csi-filesystem-volumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recover CSI filesystem volumes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Recover CSI filesystem volumes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#real-csi-recovery-drill" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real CSI recovery drill
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-runtime-scope-and-production-readiness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native runtime scope and production readiness
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Native runtime scope and production readiness">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#production-acceptance-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Production acceptance checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#application-disruption-and-gpu-compatibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Application disruption and GPU compatibility
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#migrate-deliberately" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrate deliberately
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#metrics-and-observability" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metrics and observability
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optional-native-build-pipeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional native build pipeline
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-dashboard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native dashboard
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Native dashboard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#automated-failover-verification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Automated failover verification
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Legacy migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-build/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-release-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Protected release gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-postgres/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PostgreSQL add-on
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-retention/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External retention
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-tenancy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenant isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ai/assistant/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI assistant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Machine learning
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Machine learning
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/gpu-cloud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPU cloud
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/training/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Training
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/sweeps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sweeps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/pipelines/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipelines
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/model-serving/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model serving
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/audit/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Audit log
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/doctor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/node-maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Node maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/disaster-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Disaster recovery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/registry-gc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Registry GC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/raspberry-pi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Raspberry Pi & ARM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/eject-adopt/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Eject & adopt
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/uninstall/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Uninstall
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/design-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/settings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../nebius-smoke-test/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Nebius smoke test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#try-on-a-disposable-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try on a disposable cluster
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-workloads-cronjob" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled workloads (CronJob)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-persistent-volumes-opt-in" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing persistent volumes (opt-in)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#immutable-releases-and-promotion" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Immutable releases and promotion
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Immutable releases and promotion">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#archive-old-releases-outside-etcd" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Archive old releases outside etcd
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#state-availability-and-isolation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        State, availability and isolation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optional-tenant-provisioning" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional tenant provisioning
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#history-and-large-data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        History and large data
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verify-restored-external-release-artifacts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify restored external Release artifacts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recover-declarative-workload-metadata" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recover declarative workload metadata
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#recover-csi-filesystem-volumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recover CSI filesystem volumes
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Recover CSI filesystem volumes">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#real-csi-recovery-drill" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real CSI recovery drill
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-runtime-scope-and-production-readiness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native runtime scope and production readiness
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Native runtime scope and production readiness">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#production-acceptance-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Production acceptance checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#application-disruption-and-gpu-compatibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Application disruption and GPU compatibility
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#migrate-deliberately" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Migrate deliberately
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#metrics-and-observability" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metrics and observability
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#optional-native-build-pipeline" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Optional native build pipeline
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#native-dashboard" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native dashboard
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Native dashboard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#automated-failover-verification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Automated failover verification
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="native-operator-experimental">Native operator (experimental)<a class="headerlink" href="#native-operator-experimental" title="Permanent link">&para;</a></h1>
+<p>The native operator is an <strong>opt-in greenfield runtime</strong>, not a migration or replacement for <code>luncur up</code> / <code>luncur serve</code>. It requires an existing Kubernetes cluster (including K3s) and has no Luncur SQLite, PostgreSQL, Redis, local data directory, registry or message broker requirement. The Kubernetes API persists application desired state, the most recent status and a bounded set of immutable release references. Deployment, Service and HPA are native resources; Gateway API integration is optional. The default mode remains unchanged.</p>
+<h2 id="try-on-a-disposable-cluster">Try on a disposable cluster<a class="headerlink" href="#try-on-a-disposable-cluster" title="Permanent link">&para;</a></h2>
+<p>For a single-node VPS with a fresh K3s cluster, the <a href="https://github.com/sutantodadang/luncur/tree/main/deploy/native-trial">native trial package</a> includes a commit-stamped local image archive, create-only installer and isolated namespaces. The Native trial workflow smoke-tests the package on kind before publishing its temporary artifact. This is an experimental trial, not a release or an upgrade of an existing cluster.</p>
+<p>Build an image containing this commit (the sample tag is for a local kind cluster):</p>
+<div class="highlight"><pre><span></span><code>docker<span class="w"> </span>build<span class="w"> </span>-t<span class="w"> </span>luncur-native:dev<span class="w"> </span>.
+kind<span class="w"> </span>load<span class="w"> </span>docker-image<span class="w"> </span>luncur-native:dev
+kubectl<span class="w"> </span>apply<span class="w"> </span>-k<span class="w"> </span>deploy/native
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-native-system<span class="w"> </span>rollout<span class="w"> </span>status<span class="w"> </span>deploy/luncur-native
+kubectl<span class="w"> </span>apply<span class="w"> </span>-f<span class="w"> </span>deploy/native/examples/application.yaml
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>get<span class="w"> </span>lapp<span class="w"> </span>-w
+</code></pre></div>
+<p>For external clusters, push that build to a reachable OCI registry and set the operator Deployment's image in a Kustomize overlay before applying. The manifests deliberately don't assume an existing Luncur release contains the experimental command.</p>
+<p>The <code>Application</code> in the example runs an unprivileged web image with two replicas behind a private Service. In another terminal:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>port-forward<span class="w"> </span>svc/native-hello<span class="w"> </span><span class="m">8080</span>:8080
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>get<span class="w"> </span>deploy,svc,hpa
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>logs<span class="w"> </span>deploy/native-hello<span class="w"> </span>--follow
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>patch<span class="w"> </span>lapp<span class="w"> </span>hello<span class="w"> </span>--type<span class="o">=</span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"replicas":3}}'</span>
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>delete<span class="w"> </span>svc<span class="w"> </span>native-hello
+<span class="c1"># The operator recreates the owned Service from the Application on watch events.</span>
+</code></pre></div>
+<p>Change <code>spec.image</code> to a new <strong>digest</strong> (recommended) or tag to deploy a new image; change it back to roll back the desired image. This is ordinary Kubernetes rolling deployment rather than the legacy Luncur rollout engine. Do not use <code>kubectl rollout undo</code> for these Deployments: the controller will reconcile them to the declared spec again. <code>spec.kind: worker</code> omits the port and Service. Optional <code>servicePort</code> separates the ClusterIP/Gateway backend port from the container port, <code>healthPath</code> uses standard HTTP startup/readiness/liveness probes, <code>preStopSleepSeconds</code> (0–25) supports bounded termination draining, and <code>spread: true</code> adds soft hostname/zone distribution. Optional <code>scaling: {minReplicas: 2, maxReplicas: 10, targetCPU: 70}</code> enables a CPU HPA if metrics-server is present; the HPA owns the replica count instead of the operator. When changing scaling modes, confirm HPA convergence and capacity; the operator does not promise zero disruption for scaling transitions. <code>configMapRefs</code>, <code>secretRefs</code> and <code>imagePullSecrets</code> refer only to resources in the same namespace. Reference a new ConfigMap/Secret name or image revision to trigger a rollout if environment values change; updating an existing referenced object does not restart Pods automatically. Application images must support the restricted pod security profile (non-root, no extra Linux capabilities). Deleting an Application lets Kubernetes garbage collect its owned children, without touching unrelated resources or external data.</p>
+<p>For Gateway API support, use <code>kubectl apply -k deploy/native-gateway</code> <strong>instead</strong> (requires a working Gateway API implementation, an existing Gateway with an appropriate listener and AllowedRoutes, DNS/TLS managed externally). Add an application route, e.g.:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">route</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">gatewayName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">public</span>
+<span class="w">  </span><span class="nt">gatewayNamespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gateway-system</span>
+<span class="w">  </span><span class="nt">hostnames</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">hello.example.com</span><span class="p p-Indicator">]</span>
+</code></pre></div>
+<p>The route config belongs under <code>spec</code>. The controller reports progress until the route reports Accepted and ResolvedRefs for the current generation. This is not external HTTP reachability or a certificate probe. Remove all application routes before disabling Gateway mode. Restrict allowed hostnames and namespace attachment on your gateway/admission configuration; only trusted users should create routes.</p>
+<h2 id="scheduled-workloads-cronjob">Scheduled workloads (CronJob)<a class="headerlink" href="#scheduled-workloads-cronjob" title="Permanent link">&para;</a></h2>
+<p>Use <code>kind: cron</code> to reconcile a Kubernetes CronJob instead of a Deployment.
+Existing web/worker Applications cannot be converted to/from cron in place.
+Apply the updated CRD and operator RBAC (batch/cronjobs) before upgrading the
+operator. No additional scheduling service or database is required.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">spec</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">registry.example.com/report@sha256:&lt;verified-digest&gt;</span>
+<span class="w">  </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">cron</span>
+<span class="w">  </span><span class="nt">cron</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">schedule</span><span class="p">:</span><span class="w"> </span><span class="s">"0</span><span class="nv"> </span><span class="s">8</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*"</span>
+<span class="w">    </span><span class="nt">timeZone</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Etc/UTC</span>
+<span class="w">    </span><span class="nt">suspended</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">    </span><span class="nt">startingDeadlineSeconds</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">60</span>
+</code></pre></div>
+<p>Use standard numeric five-field cron syntax. A name may be at most 45 characters
+to fit native CronJob names. Kubernetes schedules the Jobs with Forbid
+concurrency, two retries, a bounded missed-run deadline (60 seconds by default)
+and three successful/failed history entries. Choose the deadline explicitly
+(10–86400 seconds) and understand Kubernetes suspend/resume behavior. Suspending
+does not cancel active Jobs; wait for them before migration or changing traffic.
+Cron workloads do not use replica scaling, HPA, Service, Gateway routes, spread
+or PVC mounts. Native status reports schedule configured/suspended, not a
+successful run; inspect native CronJob/Job status with kubectl. The <a href="../native-migration/">migration
+workflow</a> can stage standard legacy schedules safely.</p>
+<h2 id="existing-persistent-volumes-opt-in">Existing persistent volumes (opt-in)<a class="headerlink" href="#existing-persistent-volumes-opt-in" title="Permanent link">&para;</a></h2>
+<p>A native web or worker Application can mount independently provisioned
+same-namespace filesystem PVCs. No PVC is created, resized, adopted or
+deleted by the operator; administrators own backup/restore and storage lifecycle.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">spec</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">registry.example.com/app@sha256:&lt;verified-digest&gt;</span>
+<span class="w">  </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">worker</span>
+<span class="w">  </span><span class="nt">replicas</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="w">  </span><span class="nt">volumeMounts</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data</span>
+<span class="w">      </span><span class="nt">claimName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">restored-data</span>
+<span class="w">      </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/data</span>
+</code></pre></div>
+<p>Mount names, claims and canonical paths must be unique; root, overlapping
+and reserved paths are rejected. At most 16 PVCs are supported. Any writable
+mount limits the Application to one replica without HPA; all volume-bearing
+Deployments use Recreate so old and new Pods do not overlap during replacement.
+For read-only multi-replica mounts provision appropriate shared storage;
+Kubernetes/CSI enforce attachment and access mode. This does not provide
+state replication or guarantee zero downtime/storage HA. Deleting an
+Application does not delete the referenced PVC.</p>
+<h2 id="immutable-releases-and-promotion">Immutable releases and promotion<a class="headerlink" href="#immutable-releases-and-promotion" title="Permanent link">&para;</a></h2>
+<p>Update existing experimental installations by applying the updated native Kustomize manifests <strong>before</strong> starting a new operator image. Both the Application and Release CRDs and the updated read-only Release RBAC are required. Existing direct-image Applications still work without changes.</p>
+<p>A Release is a namespace-local, immutable <strong>image version</strong>, not a deployed workload or a complete environment snapshot. Each Release must contain an OCI image pinned by its lowercase SHA-256 digest. Builds, images, SBOMs, provenance and other large files live in your registry or object storage, not in etcd. Publish your actual image digest from CI or a registry; the following is an illustrative manifest (replace the example digest and registry with real values):</p>
+<div class="highlight"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">luncur.dev/v1alpha1</span>
+<span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Release</span>
+<span class="nt">metadata</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">hello-v1</span>
+<span class="w">  </span><span class="nt">namespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">luncur-apps</span>
+<span class="nt">spec</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">image</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">registry.example.com/team/hello@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</span>
+<span class="w">  </span><span class="nt">sourceRevision</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">deadbeef</span>
+</code></pre></div>
+<p>Create it with <code>kubectl create -f release.yaml</code> or have your CI/GitOps tooling create a uniquely named Release per image. <code>spec</code> cannot be updated; publish a new Release for the next version. Optionally include up to 16 <code>artifacts</code> that specify a <code>kind</code> (sbom, provenance, signature, attestation, logs or artifact), a credential-free <code>uri</code> (HTTPS, S3 or OCI) and the 64-character lowercase hex <code>sha256</code> checksum. The operator validates references but does <strong>not</strong> download, verify signatures, or claim that artifacts exist. Manage verification/admission, retention and registry credentials independently. Never embed secrets or signed URLs in Release objects.</p>
+<p>To switch an existing Application atomically, using the same Kubernetes identity and context as kubectl:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>native-release<span class="w"> </span>promote<span class="w"> </span>hello<span class="w"> </span>hello-v1<span class="w"> </span>-n<span class="w"> </span>luncur-apps
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>get<span class="w"> </span>lapp<span class="w"> </span>hello<span class="w"> </span>-w
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>get<span class="w"> </span>lrel
+<span class="c1"># Roll back the image by selecting an older retained Release:</span>
+luncur<span class="w"> </span>native-release<span class="w"> </span>promote<span class="w"> </span>hello<span class="w"> </span>hello-v0<span class="w"> </span>-n<span class="w"> </span>luncur-apps
+</code></pre></div>
+<p>The command removes <code>spec.image</code> and sets <code>spec.releaseRef: {name, uid}</code> in one resourceVersion-guarded patch. Exactly one image source is allowed. Alternatively set the reference declaratively in GitOps and remove the direct image field; fetch the Release UID from your target cluster first. Do not use imperative promotion on an Application whose desired state is managed by GitOps unless that source is also updated. A Release is an explicit reference, not an automatically deployed build. Different Applications in the same namespace may select the same Release. Kubernetes RBAC governs who may create Releases and who may promote Applications. The operator can only read Releases and update the Application's status, not publish or delete Releases.</p>
+<p>The UID pin prevents silently switching to another image if an old Release is deleted and recreated with the same name. If reconciliation cannot resolve the reference because it is missing, terminating or mismatched, it reports Failed without changing existing child resources. A valid replacement requires an explicit promotion. Status <code>resolvedImage</code> and <code>releaseRef</code> describe the <strong>current resolved desired image</strong>, not proof that all Pods are running it; use phase and observedGeneration for rollout progress. Changing only the reference to another Release with an identical digest does not restart Pods unnecessarily. Rollback selects the older image, not earlier Secret contents, route settings, data or volumes. A missing registry blob cannot be restored from a Release record alone.</p>
+<h3 id="archive-old-releases-outside-etcd">Archive old releases outside etcd<a class="headerlink" href="#archive-old-releases-outside-etcd" title="Permanent link">&para;</a></h3>
+<p>The sample install sets a ResourceQuota of 200 Release objects in <code>luncur-apps</code>; tune the quota and retention per namespace. No Release is created automatically per reconcile, no append-only history is written to application status, and no database or object store is required at runtime. Keep referenced and rollback-candidate Releases; export older records before deleting unreferenced CRDs. The export command streams a bounded, versioned JSON record to stdout, excluding arbitrary annotations, managedFields and labels. It does not fetch Secrets, log data or artifact blobs.</p>
+<p>For example, using an existing authenticated S3 client and a unique cluster ID:</p>
+<div class="highlight"><pre><span></span><code><span class="nb">set</span><span class="w"> </span>-e
+<span class="nv">record</span><span class="o">=</span><span class="k">$(</span>mktemp<span class="k">)</span>
+<span class="nb">trap</span><span class="w"> </span><span class="s1">'rm -f "$record"'</span><span class="w"> </span>EXIT
+luncur<span class="w"> </span>native-release<span class="w"> </span><span class="nb">export</span><span class="w"> </span>hello-v0<span class="w"> </span>-n<span class="w"> </span>luncur-apps<span class="w"> </span>--cluster-id<span class="w"> </span>prod-east<span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="nv">$record</span><span class="s2">"</span>
+<span class="nv">uid</span><span class="o">=</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.uid<span class="w"> </span><span class="s2">"</span><span class="nv">$record</span><span class="s2">"</span><span class="k">)</span>
+aws<span class="w"> </span>s3<span class="w"> </span>cp<span class="w"> </span><span class="s2">"</span><span class="nv">$record</span><span class="s2">"</span><span class="w"> </span><span class="s2">"s3://my-release-archive/prod-east/luncur-apps/</span><span class="nv">$uid</span><span class="s2">.json"</span>
+</code></pre></div>
+<p>The external client supplies its own credentials (e.g. workload identity or SSO), encryption, retention and upload verification. The record can also be ingested into a SQL/search index if required. Before deleting a Release, verify the archived record and that no Application references its UID; deleting one is not automatic and does not delete the OCI image or external artifacts. If a Release needs to be restored, create a new Release from the archived <code>spec</code> and explicitly promote its new UID. An archive upload failure cannot block application reconciliation. This is an operator-driven archive/export workflow, not automatic backup, a durable queue, or a compliance audit guarantee.</p>
+<h2 id="state-availability-and-isolation">State, availability and isolation<a class="headerlink" href="#state-availability-and-isolation" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Namespaced <code>Application</code> CRD: desired state, current observed generation, phase, current replica counts, a single bounded Ready condition. Native ReplicaSet retention is bounded to five old revisions. A bounded set of immutable Release resources references external content; no append-only events, logs, file blobs or user tables in etcd.</li>
+<li>One controller per workload namespace, a separate operator namespace, two replicas with a coordination Lease, unique process identity, bounded workers, startup cache sync timeout and per-reconcile timeout. Shared watches filter managed workload objects and suppress status-only edits to the Application. Actual writes check owner UID and resource version; same-name unowned resources are never adopted or removed. Server-side apply doesn't force third-party field ownership. An unchanged desired hash plus live desired-field match skips unnecessary writes; deleted children and drift trigger reconcile or rate-limited retry. The work queue is only a derived cache: restarting reads the API again.</li>
+<li>The manifest runs restricted workloads with service-account token automount disabled; the operator has no Secret read or cluster-admin permission. Keep the system namespace separate from tenants. Application authors are trusted to deploy code and therefore to access Secret/ConfigMap references in their own workload namespace; use separate namespaces for distinct trust boundaries. Use Kubernetes RBAC, quotas and network/admission policies per namespace. Do not bind untrusted users to the operator role. Configure Kubernetes Secret encryption at rest and protect etcd snapshots.</li>
+<li>The install includes a <strong>controller failover mechanism</strong>, not a guarantee of highly available Kubernetes, Gateway, stateful apps or storage. Deploy on an HA Kubernetes cluster (e.g. K3s with three server nodes), with independent worker nodes and reachable external services to survive a node failure. Set a unique Lease name/role and separate RoleBinding for each additional watched namespace. No built-in proxy is running in the native mode: application traffic never passes through the controller.</li>
+</ul>
+<h2 id="optional-tenant-provisioning">Optional tenant provisioning<a class="headerlink" href="#optional-tenant-provisioning" title="Permanent link">&para;</a></h2>
+<p>For new isolated application namespaces, see <a href="../native-tenancy/">native application tenants</a>. The offline tenant bundle generator provides restricted Pod Security, quota and defaults, default-deny network policies, scoped team roles, and a dedicated two-replica operator with its own precreated Lease. It does not modify an existing installation.</p>
+<h2 id="history-and-large-data">History and large data<a class="headerlink" href="#history-and-large-data" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Data</th>
+<th>Storage</th>
+<th>Native core behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Application desired state/current status</td>
+<td>Kubernetes API</td>
+<td>Built in</td>
+</tr>
+<tr>
+<td>Current stdout/stderr</td>
+<td>Kubernetes/container runtime</td>
+<td><code>kubectl logs</code></td>
+</tr>
+<tr>
+<td>Long-term logs</td>
+<td>Existing log backend such as Loki or S3-compatible storage</td>
+<td>Optional collector, not etcd</td>
+</tr>
+<tr>
+<td>Security audit</td>
+<td>API server audit policy + remote backend / archive</td>
+<td>Optional cluster-admin setup</td>
+</tr>
+<tr>
+<td>Large files/images/build artifacts</td>
+<td>Object storage / OCI registry</td>
+<td>Digest-pinned Release and bounded artifact references, no blobs in CRD</td>
+</tr>
+<tr>
+<td>Release archive</td>
+<td>External object storage / SQL or search index</td>
+<td>Explicit JSON export, no synchronous upload in reconciliation</td>
+</tr>
+<tr>
+<td>Searchable audit/reporting indexes</td>
+<td>External SQL/search backend if required</td>
+<td>Not mandatory; not implemented as a built-in query service</td>
+</tr>
+</tbody>
+</table>
+<p>Use <a href="https://github.com/sutantodadang/luncur/blob/main/deploy/native/observability/audit-policy.yaml"><code>deploy/native/observability/audit-policy.yaml</code></a> as an <strong>example</strong> of metadata-only audit policy for Luncur namespaces. Review/merge with existing cluster policy; do not overwrite broader audit obligations. Set kube-apiserver <code>--audit-policy-file</code> and <code>--audit-log-path=/var/log/kubernetes/audit/audit.log</code> (or configure its audit webhook). With K3s these are API-server args managed by the cluster administrator. No user passwords, secret data or request bodies are logged by this example. Native Kubernetes authentication and authorization supply the actor identity; this mode has no separate login database.</p>
+<p><code>fluent-bit-apps.conf</code> and <code>fluent-bit-audit.conf</code> in that directory are optional includes for an existing <a href="https://docs.fluentbit.io/manual/data-pipeline/outputs/s3">Fluent Bit S3 output</a> collector. Set <code>LUNCUR_CLUSTER_ID</code> (unique per cluster), <code>LUNCUR_LOG_BUCKET</code>, <code>LUNCUR_AUDIT_BUCKET</code> and <code>AWS_REGION</code>; use your approved credential provider and encrypted buckets with separately limited IAM roles/prefixes. Adjust paths/namespace filters to match your installation. Application logs are scoped to the two sample namespaces. Include the audit config <strong>only on control-plane machines</strong>, with approved read-only access to the audited file, not on all nodes. A collector must own persistent writable <code>/var/lib/fluent-bit</code> per node and access only approved read-only log directories. Logs are compressed and uploaded in batches; positions and upload staging use bounded disk/memory buffering, not the Kubernetes API. These example files are not a Helm installation and require the collector and credentials to be configured by the administrator. Validate a test event in the bucket, storage permissions, retention and retry behavior before relying on the pipeline. Rotation, node disk loss, outages exceeding buffers and oversized records can cause loss; this is not an exactly-once/compliance guarantee. For compliance consider a managed durable audit webhook, immutable retention and verified delivery. Use S3 lifecycle policies for retention; use an index (Loki/search/SQL) only if needed.</p>
+<h2 id="verify-restored-external-release-artifacts">Verify restored external Release artifacts<a class="headerlink" href="#verify-restored-external-release-artifacts" title="Permanent link">&para;</a></h2>
+<p>An authorized storage client can independently retrieve an archived SBOM,
+provenance document, log or other Release artifact into a private regular
+file. Verify the exact retrieved bytes against a <strong>reviewed live Release
+UID</strong> and its immutable SHA-256 reference before using them:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Retrieve externally, using your storage client's approved credentials.</span>
+<span class="c1"># Select the exact URI and reviewed Release UID from the Release spec.</span>
+luncur<span class="w"> </span>native-release<span class="w"> </span>verify-artifact<span class="w"> </span>v1<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--release-uid<span class="o">=</span><span class="s2">"</span><span class="nv">$REVIEWED_RELEASE_UID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--uri<span class="o">=</span>s3://team-archives/release-v1/sbom.json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--file<span class="o">=</span>/private/recovered-sbom.json<span class="w"> </span>--max-bytes<span class="o">=</span><span class="m">1073741824</span>
+</code></pre></div>
+<p>The verifier reads a uniquely matching artifact reference by URI and UID,
+hashes the regular file in bounded memory, checks the byte limit and
+checksum, and re-reads the Release identity/reference. It neither downloads
+artifacts nor accesses a storage credential, performs a Kubernetes write,
+prints the file contents, or changes deployment state. The default file
+limit is 1 GiB; an explicit limit up to 1 TiB supports large retained
+artifacts. The caller must already have Release read permission. Keep the
+file and reviewed Release stable through verification. Files that differ,
+ambiguous URIs, missing/deleted/recreated Releases and oversized files
+fail rather than silently accepting an alternative.</p>
+<p>For recovery after loss of a Release record, first independently verify
+the metadata archive's provenance and restore the intended immutable
+Release using the reviewed recovery workflow. Digest equality verifies
+the supplied bytes, not artifact origin, authenticity, object-store
+availability/retention, signature policy or application-level recoverability.
+Run actual authorized retrieval from the configured registry/object
+storage separately; use independent signatures, archive checksums and
+retention evidence for audit and disaster recovery.</p>
+<h2 id="recover-declarative-workload-metadata">Recover declarative workload metadata<a class="headerlink" href="#recover-declarative-workload-metadata" title="Permanent link">&para;</a></h2>
+<p>A native Application's desired state and its selected immutable Release can
+be archived independently of Kubernetes etcd and restored to a new
+identity. Use a digest-pinned direct image or a valid UID-pinned Release;
+mutable tags are refused for deterministic recovery. For example:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>native-backup<span class="w"> </span><span class="nb">export</span><span class="w"> </span>web<span class="w"> </span>--context<span class="o">=</span><span class="nb">source</span><span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--cluster-id<span class="o">=</span>source-cluster<span class="w"> </span>&gt;<span class="w"> </span>web-backup.json
+<span class="c1"># Review the archive, original Application UID and external checksum.</span>
+<span class="c1"># Use the publisher's credentials; the default is a server-side dry-run.</span>
+luncur<span class="w"> </span>native-backup<span class="w"> </span>restore-release<span class="w"> </span>recovered-v1<span class="w"> </span>--context<span class="o">=</span>recovery<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--archive<span class="o">=</span>web-backup.json<span class="w"> </span>--source-uid<span class="o">=</span><span class="s2">"</span><span class="nv">$ORIGINAL_APP_UID</span><span class="s2">"</span>
+<span class="c1"># Repeat with --apply to create the Release and obtain its new UID.</span>
+<span class="c1"># Use the App approver's credentials to stage, also dry-run by default:</span>
+luncur<span class="w"> </span>native-backup<span class="w"> </span>stage-application<span class="w"> </span>web<span class="w"> </span>--context<span class="o">=</span>recovery<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--archive<span class="o">=</span>web-backup.json<span class="w"> </span>--source-uid<span class="o">=</span><span class="s2">"</span><span class="nv">$ORIGINAL_APP_UID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--release<span class="o">=</span>recovered-v1<span class="w"> </span>--release-uid<span class="o">=</span><span class="s2">"</span><span class="nv">$RESTORED_RELEASE_UID</span><span class="s2">"</span>
+<span class="c1"># Repeat with --apply after review.</span>
+</code></pre></div>
+<p>The backup preserves the defined environment reference names, mounts, scaling,
+routing and workload configuration and selected Release metadata. It never
+reads or exports Secret values, ConfigMap contents, data volumes, user
+identities, arbitrary annotations or container images. Archive files are
+bounded, versioned and still need encryption, integrity verification,
+independent retention and access control. Cross-object snapshots are not
+transactional; freeze changes while taking backups.</p>
+<p>Restore verifies source identity and matching target Release spec, and
+requires an independently provisioned restricted native namespace.
+The Release publisher and Application approver remain separate identities;
+no new permissions are granted. Creation is dry-run by default and cannot
+replace existing objects. The restored Application is <strong>suspended</strong>:
+Deployment replicas zero with no HPA, CronJob suspended, no public route.
+The desired scaling and routing remain in the archive, not active in the
+new cluster. Provision and verify Secret/ConfigMap references, registry
+blobs, PVC and database restores, tenant admission, networking and external
+services separately. Only then have the authorized owner review and restore
+desired scaling/schedule and route, ensuring the old writer is stopped.</p>
+<p>This is per-Application metadata recovery, not a complete cluster backup or
+a data restore. Validate etcd control-plane recovery, CSI snapshots,
+PostgreSQL point-in-time recovery where applicable, registry/object storage
+and external audit/log restoration using their supported tools. The native
+runtime does not depend on these archive tools.</p>
+<h2 id="recover-csi-filesystem-volumes">Recover CSI filesystem volumes<a class="headerlink" href="#recover-csi-filesystem-volumes" title="Permanent link">&para;</a></h2>
+<p>Use independently installed Kubernetes VolumeSnapshot v1 CRDs, snapshot
+controller and a CSI driver that supports snapshots. Luncur does not install
+or operate storage controllers. Use an explicit compatible
+<code>VolumeSnapshotClass</code> with <code>deletionPolicy: Retain</code>. First take a
+database/application-consistent backup where required, stop writers and
+freeze changes to the source PVC/PV and snapshot/storage classes. A driver
+snapshot alone is not an application-consistent or off-site backup.</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Review the exact source PVC UID and driver/PV binding.</span>
+kubectl<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span>get<span class="w"> </span>pvc<span class="w"> </span>data<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.metadata.uid}'</span>
+luncur<span class="w"> </span>native-volume<span class="w"> </span>snapshot<span class="w"> </span>data<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--claim-uid<span class="o">=</span><span class="s2">"</span><span class="nv">$SOURCE_CLAIM_UID</span><span class="s2">"</span><span class="w"> </span>--name<span class="o">=</span>backup-001<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--snapshot-class<span class="o">=</span>retained-csi<span class="w"> </span>--confirm-quiesced
+<span class="c1"># Repeat with --apply after reviewing the dry-run. Keep writers stopped</span>
+<span class="c1"># through snapshot completion and check the snapshot controller status.</span>
+kubectl<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span><span class="nb">wait</span><span class="w"> </span>--for<span class="o">=</span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.readyToUse}'</span><span class="o">=</span><span class="nb">true</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>volumesnapshot/backup-001<span class="w"> </span>--timeout<span class="o">=</span>10m
+kubectl<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span>get<span class="w"> </span>volumesnapshot<span class="w"> </span>backup-001<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.metadata.uid}'</span>
+<span class="c1"># Create a NEW namespace-local filesystem PVC, never overwrite the original.</span>
+luncur<span class="w"> </span>native-volume<span class="w"> </span>restore<span class="w"> </span>backup-001<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>-n<span class="w"> </span>team-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--snapshot-uid<span class="o">=</span><span class="s2">"</span><span class="nv">$SNAPSHOT_UID</span><span class="s2">"</span><span class="w"> </span>--name<span class="o">=</span>data-restored<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--storage-class<span class="o">=</span>csi-storage<span class="w"> </span>--size<span class="o">=</span>10Gi<span class="w"> </span>--access-mode<span class="o">=</span>ReadWriteOnce
+<span class="c1"># Repeat with --apply after reviewing the dry-run.</span>
+</code></pre></div>
+<p>The snapshot command verifies the live source claim UID, bound CSI PV and
+reverse claim reference, filesystem mode, and Retain snapshot class/driver.
+The restore command checks both sides of the ready snapshot/content binding,
+UID, known restore size, retained policy, explicit filesystem
+<code>sourceVolumeMode</code>, and matching target StorageClass provisioner. A
+snapshot content with unspecified mode is intentionally rejected. No storage
+handles, Secret contents, or file contents are emitted. Both commands are
+create-only; server dry-run is default. They do not wait for provisioning,
+delete volumes/snapshots, adopt ownership, or start workloads. The caller
+must already have the required namespace-scoped PVC/VolumeSnapshot
+get/create permissions and read access to the relevant cluster-scoped
+PV, VolumeSnapshotClass, VolumeSnapshotContent and StorageClass. In
+particular, access to snapshot content is a trusted storage-administrator
+permission, not a normal team role. No default runtime RBAC changes.</p>
+<p>The snapshot/PVC reference is name-based in Kubernetes; UID and
+resourceVersion checks are point-in-time guards, not a transaction across
+objects. Keep sources/classes frozen and do not delete/recreate snapshots
+through provisioning. Confirm the new PVC is Bound (a
+WaitForFirstConsumer class may require an isolated test Pod), backed by a
+different PV, and verify application-level content and consistency before
+activation. Choose capacity and access mode supported by the CSI driver.
+This flow intentionally does not enable cross-namespace data sources:
+for migration to another namespace or cluster, use an independently
+authorized provider-level backup/import or provision a retained snapshot in
+the destination namespace through the storage administrator, then restore
+it there. Do not bind the same snapshot content to two snapshots.</p>
+<h3 id="real-csi-recovery-drill">Real CSI recovery drill<a class="headerlink" href="#real-csi-recovery-drill" title="Permanent link">&para;</a></h3>
+<p>Run only in an isolated staging cluster, against a snapshot-capable CSI
+driver and retained class. The opt-in test allocates a new restricted
+namespace, two filesystem volumes and a retained snapshot, writes a
+synthetic marker, snapshots the quiesced source, and checks the exact
+marker on a distinct restored PV. It does not touch pre-existing data.
+It leaves the drill namespace/volumes and retained snapshot for manual
+inspection and cleanup, even on failure; retained backend storage may
+incur cost. Supply a reviewed digest-pinned non-root shell image with
+<code>sh</code>, <code>cat</code> and <code>sync</code> (and CSI support for fsGroup), and an appropriate
+capacity. Never point this drill at production.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">KUBECONFIG</span><span class="o">=</span>/path/to/staging.kubeconfig<span class="w"> </span><span class="se">\</span>
+<span class="nv">LUNCUR_CSI_E2E</span><span class="o">=</span><span class="m">1</span><span class="w"> </span><span class="nv">LUNCUR_CSI_CONTEXT</span><span class="o">=</span>staging<span class="w"> </span><span class="se">\</span>
+<span class="nv">LUNCUR_CSI_STORAGE_CLASS</span><span class="o">=</span>csi-storage<span class="w"> </span><span class="nv">LUNCUR_CSI_SNAPSHOT_CLASS</span><span class="o">=</span>retained-csi<span class="w"> </span><span class="se">\</span>
+<span class="nv">LUNCUR_CSI_TEST_IMAGE</span><span class="o">=</span><span class="s2">"</span><span class="nv">$REVIEWED_TEST_IMAGE_DIGEST</span><span class="s2">"</span><span class="w"> </span><span class="nv">LUNCUR_CSI_SIZE</span><span class="o">=</span>1Gi<span class="w"> </span><span class="se">\</span>
+go<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-tags<span class="w"> </span>e2e<span class="w"> </span>./e2e<span class="w"> </span>-run<span class="w"> </span><span class="s1">'^TestNativeCSIRecovery$'</span><span class="w"> </span>-count<span class="o">=</span><span class="m">1</span><span class="w"> </span>-v<span class="w"> </span>-timeout<span class="w"> </span>15m
+</code></pre></div>
+<p>Collect the result together with driver/topology details, restore time and
+application-level checks. Clean up only the logged drill namespace and
+its retained storage after review, following the storage provider's
+retention/deletion procedures. Routine CI compiles this opt-in test but
+does not claim a successful CSI restore without an actual driver. This
+does not validate database PITR or regional/disaster recovery.</p>
+<h2 id="native-runtime-scope-and-production-readiness">Native runtime scope and production readiness<a class="headerlink" href="#native-runtime-scope-and-production-readiness" title="Permanent link">&para;</a></h2>
+<p>The native runtime is opt-in and does not have full parity with the existing
+VPS panel/CLI. The existing <code>luncur up</code> and <code>serve</code> continue to use the
+legacy SQLite path. Do not run them as independent replicas against the same
+database or advertise the experimental mode as an enterprise SLA.</p>
+<p>The native data model supports prebuilt-image web/worker applications,
+immutable digest Release promotion and rollback, Kubernetes rolling updates,
+HPA, optional Gateway API routes, restart-safe reconciliation and bounded
+observed status. Additional opt-in slices include the native Build pipeline
+(using an external BuildKit), tenant isolation, protected release promotion
+and external retention. The legacy dashboard provides the merged native view
+(status, logs, pods and resource usage). Kubernetes authentication, RBAC and
+admission remain authoritative.
+There is no native control-plane dependency on PostgreSQL, Redis or an
+object-storage endpoint. Provision stateful data services outside the control
+plane and pass their connection configuration through namespace-local Secrets.</p>
+<p>The architecture is intentionally conservative about tenant isolation: a
+dedicated pair of controller replicas per tenant, explicit namespace watches,
+and bounded work and SSE connections. Its cost grows with the number of
+tenant namespaces. Do not infer capacity for thousands of namespaces or
+concurrent users from process-level CI. Use workload-based sizing, controlled
+separate operator namespaces, quota, API-server limits and monitoring.</p>
+<h3 id="production-acceptance-checks">Production acceptance checks<a class="headerlink" href="#production-acceptance-checks" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Deploy Kubernetes itself with supported control-plane quorum and redundant
+  worker capacity. Verify node/zone failure, rolling upgrade, eviction and
+  recovery of the API server and etcd backup, not just Pod replacement.</li>
+<li>Test Pod Security, RBAC, quota, and real cross-tenant packet isolation
+  with your CNI. Configure least-privilege Gateway, DNS and image signature
+  policy. Validate OIDC mappings, login/expiry and group revocation using
+  production identity infrastructure.</li>
+<li>Verify external build, registry and network failure, backup restore,
+  encryption and audit/retention controls using real storage and receiver
+  credentials. Rehearse failure and recovery without losing original data.</li>
+<li>Load-test actual concurrent users, API reviews, rollout churn, watches,
+  Ingress/Gateway TLS and SSE reconnection with representative resource counts.
+  Observe p95/p99, process memory, API throttling, queue depth and errors.
+  Results from local/Kind regressions are not a production capacity promise.</li>
+</ul>
+<h3 id="application-disruption-and-gpu-compatibility">Application disruption and GPU compatibility<a class="headerlink" href="#application-disruption-and-gpu-compatibility" title="Permanent link">&para;</a></h3>
+<p>Multi-replica web/worker Applications automatically receive a UID-scoped
+PodDisruptionBudget with <code>maxUnavailable: 1</code>. The HPA minimum, if configured,
+determines the replica floor. The operator removes its owned budget before
+reducing the floor below two; it never adopts or deletes unrelated budgets.
+Upgrade the native operator Role (policy/v1 PodDisruptionBudget access)
+before running a binary with this feature, including generated tenant Roles.
+PDBs protect voluntary eviction, not node or zone failure.</p>
+<p>Set <code>spec.gpuCount</code> (1–64) to declare NVIDIA GPU requests and equal limits.
+The operator selects the legacy <code>nvidia</code> RuntimeClass and
+<code>luncur.dev/gpu=true</code> node label. The tenant generator defaults
+<code>requests.nvidia.com/gpu</code> to zero; an administrator may explicitly
+grant capacity via <code>native-tenant render --gpu-quota=N</code>.
+Install and validate the NVIDIA runtime, device plugin, labels and
+appropriate GPU image separately. No GPU hardware provisioning or
+multi-node training is implied. CI can validate rendered workloads and
+quotas without proving GPU execution on real hardware.</p>
+<h3 id="migrate-deliberately">Migrate deliberately<a class="headerlink" href="#migrate-deliberately" title="Permanent link">&para;</a></h3>
+<p>The standalone <a href="../native-migration/">legacy migration CLI</a> plans and stages
+supported Deployments in a distinct namespace, with a reviewed fingerprint,
+server-side dry-run and guarded activation/abandonment. The <code>luncur serve</code>
+runtime separately installs the Application CRD, deploys web/worker/cron apps
+to the native runtime by default and auto-migrates live legacy workloads in
+their existing namespace (startup plus a periodic sweep) with failure rollback.
+Successful migration removes the retired legacy Deployment/CronJob; rollback
+uses deploy history to update the native Application. Native web apps support
+canary/blue-green policies with weighted Gateway API/Seimbang or Traefik
+splitting. See the compatibility audit for remaining model/job and addon
+limits.</p>
+<p>Do not deploy a native controller to adopt existing legacy Deployments.
+Inventory current applications (including image digest, domains, environment
+references, volumes, build pipeline and data services), then create equivalent
+supported native Applications and Releases in a <strong>new</strong> reviewed namespace.
+Migrate secrets via the authorized secret-management workflow and copy data
+with application/database-specific export and restore, never by deleting the
+original PVC. Test the target deployment, routes, dependencies and rollback
+before changing traffic. Keep the legacy source intact until verified cutover
+and rollback windows have passed. Existing cron workloads, volumes, add-on
+management, advanced traffic rollout behavior, managed domain features and
+other legacy functions are not automatically migrated by these CRDs.
+Argo/GitOps tools can operate the native CRDs through the Kubernetes API.</p>
+<h2 id="metrics-and-observability">Metrics and observability<a class="headerlink" href="#metrics-and-observability" title="Permanent link">&para;</a></h2>
+<p>The operator and Build controller expose opt-in Prometheus metrics
+on <code>--metrics-address</code> without affecting reconciliation when the listener is
+unavailable. The sample manifests enable port 9090. See <a href="../native-observability/">native observability</a>
+for metric names, cardinality/security rules and optional ServiceMonitor/PrometheusRule resources.</p>
+<h2 id="optional-native-build-pipeline">Optional native build pipeline<a class="headerlink" href="#optional-native-build-pipeline" title="Permanent link">&para;</a></h2>
+<p>For Git-to-image builds with independently provisioned BuildKit, see <a href="../native-build/">native build pipeline</a>. The base operator remains build-independent.</p>
+<h2 id="native-dashboard">Native dashboard<a class="headerlink" href="#native-dashboard" title="Permanent link">&para;</a></h2>
+<p>The separate native dashboard process and its standalone deployment were
+removed. The legacy dashboard shows native Applications, logs, pods and
+resource usage; there is no separate migration UI.</p>
+<h3 id="automated-failover-verification">Automated failover verification<a class="headerlink" href="#automated-failover-verification" title="Permanent link">&para;</a></h3>
+<p>The Kind pull-request workflow builds the Luncur binary from the commit under
+test and installs the two-replica operator with its real namespace-scoped
+RBAC. The HA end-to-end scenario:</p>
+<ul>
+<li>Identifies the current leader via the coordination Lease, deletes its Pod,
+  writes a new desired replica count and waits for another live Pod to hold the
+  Lease and reconcile the write without replacing the application's Deployment.</li>
+<li>Rolls the operator Deployment and verifies another successful reconcile,
+  retaining the original application Deployment UID.</li>
+</ul>
+<p>The operator and build operator manifests each protect one replica from
+voluntary eviction with a PodDisruptionBudget. A PDB does not prevent
+involuntary Pod/node loss, guarantee a zero-downtime rollout or make a
+single-node Kubernetes control plane highly available. This CI test exercises
+process failover on a disposable cluster; validate control-plane quorum,
+worker/node failure, external identity, Gateway and storage failure separately
+on the production topology.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.suggest"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

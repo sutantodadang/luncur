@@ -1,0 +1,2104 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Empty VPS → running PaaS in under 2 minutes. One Go binary, SQLite, real Kubernetes underneath.">
+      
+      
+      
+        <link rel="canonical" href="https://sutantodadang.github.io/luncur/architecture/native-tenancy/">
+      
+      
+        <link rel="prev" href="../native-retention/">
+      
+      
+        <link rel="next" href="../../ai/assistant/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Tenant isolation - luncur</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="deep-orange" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#native-application-tenants-experimental" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="luncur" class="md-header__button md-logo" aria-label="luncur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            luncur
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Tenant isolation
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sutantodadang/luncur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sutantodadang/luncur
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="luncur" class="md-nav__button md-logo" aria-label="luncur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    luncur
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sutantodadang/luncur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sutantodadang/luncur
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support luncur
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/deploying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploying
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/apps-and-projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Apps & projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/domains-and-tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Domains & TLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/addons/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Addons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/volumes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Volumes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/backups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backups & restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/status-pages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Uptime & status pages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Template gallery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/insights/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost & right-sizing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native runtime (experimental)
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Native runtime (experimental)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-migration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Legacy migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-build/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-release-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Protected release gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-postgres/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PostgreSQL add-on
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-retention/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External retention
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenant isolation
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenant isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#provision-a-tenant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Provision a tenant
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-bundle-installs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the bundle installs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#network-and-trust-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Network and trust boundaries
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Network and trust boundaries">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#retain-a-legacy-database-or-addon-during-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Retain a legacy database or addon during migration
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verification-and-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verification and limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ai/assistant/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI assistant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Machine learning
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Machine learning
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/gpu-cloud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPU cloud
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/training/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Training
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/sweeps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sweeps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/pipelines/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipelines
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/model-serving/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model serving
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/audit/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Audit log
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/doctor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/node-maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Node maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/disaster-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Disaster recovery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/registry-gc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Registry GC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/raspberry-pi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Raspberry Pi & ARM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/eject-adopt/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Eject & adopt
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/uninstall/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Uninstall
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/design-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/settings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../nebius-smoke-test/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Nebius smoke test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#provision-a-tenant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Provision a tenant
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-the-bundle-installs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What the bundle installs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#network-and-trust-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Network and trust boundaries
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Network and trust boundaries">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#retain-a-legacy-database-or-addon-during-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Retain a legacy database or addon during migration
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#verification-and-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verification and limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="native-application-tenants-experimental">Native application tenants (experimental)<a class="headerlink" href="#native-application-tenants-experimental" title="Permanent link">&para;</a></h1>
+<p>The native runtime supports a <strong>namespace per trusted workload team</strong>. The
+<code>native-tenant render</code> command generates a reviewable Kubernetes-native tenant
+bundle, with no new service, database, custom tenancy CRD or cluster-wide RBAC.
+It does <strong>not</strong> contact the API server or create anything by itself. Use it for
+new application namespaces; it does not migrate the legacy Luncur panel,
+adopt an existing namespace, provision external infrastructure or configure
+the legacy dashboard's identity gateway.</p>
+<h2 id="provision-a-tenant">Provision a tenant<a class="headerlink" href="#provision-a-tenant" title="Permanent link">&para;</a></h2>
+<p>A cluster administrator installs the Application and Release CRDs once and
+creates a trusted operator namespace. It must not be available to application
+teams. For an existing native installation, reuse its CRDs and trusted
+operator namespace; do not reinstall or overwrite existing CRDs blindly.</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>apply<span class="w"> </span>-f<span class="w"> </span>deploy/native/application-crd.yaml<span class="w"> </span>-f<span class="w"> </span>deploy/native/release-crd.yaml
+kubectl<span class="w"> </span>create<span class="w"> </span>namespace<span class="w"> </span>luncur-native-system<span class="w"> </span>--dry-run<span class="o">=</span>client<span class="w"> </span>-o<span class="w"> </span>yaml<span class="w"> </span><span class="p">|</span><span class="w"> </span>kubectl<span class="w"> </span>apply<span class="w"> </span>-f<span class="w"> </span>-
+</code></pre></div>
+<p>Build and publish a Luncur image containing the native operator and tenant
+command. Pin the actual image digest in production. Verify DNS pods first:</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>kube-system<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-l<span class="w"> </span>k8s-app<span class="o">=</span>kube-dns
+luncur<span class="w"> </span>native-tenant<span class="w"> </span>render<span class="w"> </span>acme-prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--operator-image<span class="o">=</span>registry.example.com/luncur:your-approved-tag<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--viewer-group<span class="o">=</span>oidc:acme-viewers<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--writer-group<span class="o">=</span>oidc:acme-operators<span class="w"> </span>&gt;<span class="w"> </span>acme-prod.yaml
+</code></pre></div>
+<p>Review the namespace name, actual image, exact Kubernetes group mappings,
+quota, default resource sizes, network policy and operator resources before
+applying. The tenant must be new (not an existing production workload,
+shared infrastructure or system namespace). The operator namespace must
+already exist. The tenant name is a DNS label of at most 40 characters, so
+the per-tenant Deployment/ServiceAccount/Lease name remains short and distinct.
+The optional <code>--operator-namespace</code> selects another trusted existing namespace.
+No group binding is emitted unless the corresponding group is explicitly
+supplied; the sample group names are placeholders, not IdP configuration.</p>
+<div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>apply<span class="w"> </span>-f<span class="w"> </span>acme-prod.yaml
+kubectl<span class="w"> </span>-n<span class="w"> </span>luncur-native-system<span class="w"> </span>rollout<span class="w"> </span>status<span class="w"> </span>deployment/lnt-acme-prod
+kubectl<span class="w"> </span>-n<span class="w"> </span>acme-prod<span class="w"> </span>get<span class="w"> </span>resourcequota,limitrange,networkpolicy,role,rolebinding
+kubectl<span class="w"> </span>-n<span class="w"> </span>acme-prod<span class="w"> </span>get<span class="w"> </span>lapp<span class="w"> </span>-w
+</code></pre></div>
+<p>Check the actual resulting resources and permissions with <code>kubectl auth can-i</code>
+using test identities. The CLI does not create Application or Release objects.
+Use the existing <a href="../native-operator/">native operator</a> and
+<a href="../native-operator/#immutable-releases-and-promotion">release</a> workflow.
+Commit the reviewed desired-state manifests to GitOps if desired. Do not
+manage the mutable holder/renewal fields of the coordination Lease with
+GitOps; those fields belong to Kubernetes leader election. Do not run the
+default operator or a second independently elected controller against the
+same tenant namespace.</p>
+<h2 id="what-the-bundle-installs">What the bundle installs<a class="headerlink" href="#what-the-bundle-installs" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Default behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tenant namespace</td>
+<td>Pod Security admission restricted enforce, audit and warn; only administrators manage namespace labels.</td>
+</tr>
+<tr>
+<td>ResourceQuota</td>
+<td>Max 25 Applications, 200 Releases, 25 Deployments, 200 ReplicaSets, 25 HPAs, 25 Services, 50 Pods; no NodePort/LoadBalancer Services. Aggregate requests 4 CPU / 4 GiB and limits 20 CPU / 16 GiB.</td>
+</tr>
+<tr>
+<td>LimitRange</td>
+<td>Default container requests 50m CPU / 64 MiB and limits 500m CPU / 256 MiB; max 4 CPU / 4 GiB.</td>
+</tr>
+<tr>
+<td>Workload network</td>
+<td>Default-deny ingress and egress; namespace-local traffic plus explicitly selected DNS pods on TCP/UDP 53. No cross-tenant or Internet egress rule.</td>
+</tr>
+<tr>
+<td>Viewer</td>
+<td>Get/list/watch Applications, Releases and Deployments in the tenant; no mutations, Secret reads or logs.</td>
+</tr>
+<tr>
+<td>Trusted writer</td>
+<td>Viewer permissions plus create/update/patch/delete Applications and create/delete Releases; never write Release specs, Application status, native workloads or policies directly.</td>
+</tr>
+<tr>
+<td>Operator</td>
+<td>Two replicas, one dedicated ServiceAccount and precreated Lease per tenant, scoped Roles and RoleBindings (never ClusterRoles or wildcards). Controller reconciles only the named workload namespace.</td>
+</tr>
+<tr>
+<td>Availability</td>
+<td>Preferred distinct-node placement and PodDisruptionBudget with minAvailable 1. Existing Lease-based leader election. No guaranteed failover SLA.</td>
+</tr>
+<tr>
+<td>Observability</td>
+<td>Separate metrics listener on 9090, default-deny ingress for generated operator Pods; add a narrowly scoped monitoring ingress rule if needed.</td>
+</tr>
+</tbody>
+</table>
+<p>The quota and LimitRange are <strong>starting points</strong>, not performance guarantees.
+Edit the reviewed manifest to size the tenant for its actual workloads, HPA
+maximum and rolling update surge. Applications may be accepted while their
+Pods cannot be scheduled or admitted because of quota; monitor actual status
+and Kubernetes events. If an Application's explicit request exceeds the
+default corresponding limit, set both request and limit in its spec.
+Rollouts can need extra Pods/CPU/memory temporarily. Release retention still
+requires external archive/cleanup as in the operator guide.</p>
+<p>Each tenant operator uses the existing namespace-scoped reconciliation and
+lease contract. The lease is provisioned in the trusted namespace; its
+ServiceAccount only gets/updates that exact Lease and cannot create arbitrary
+Leases. If an administrator deletes the Lease, restore it before expecting
+leader election to recover. The operator cannot read Secret values via the API
+or update tenant quotas/policies. Per-tenant operator replicas have a cost
+(2 processes per tenant, each requesting 50m CPU and 64 MiB). This is a
+deliberate isolation choice, not a measured capacity recommendation for
+thousands of tenants.</p>
+<h2 id="network-and-trust-boundaries">Network and trust boundaries<a class="headerlink" href="#network-and-trust-boundaries" title="Permanent link">&para;</a></h2>
+<p>Check <a href="https://kubernetes.io/docs/concepts/security/multi-tenancy/">Kubernetes multi-tenancy</a>
+and <a href="https://kubernetes.io/docs/concepts/services-networking/network-policies/">NetworkPolicy</a>
+guidance. Kubernetes only enforces NetworkPolicy with a supporting CNI;
+the generated resources alone do not prove traffic isolation. Verify denial
+and intended connectivity with Pods in <strong>two independent tenant namespaces</strong>,
+including DNS, cross-tenant Services, external egress, and permitted ingress.
+Node-local traffic, host-network components, NAT, DNS and API server behavior
+vary with the cluster/CNI; apply any necessary network and node-level
+controls. DNS access is not a data-loss prevention mechanism.</p>
+<p>The default DNS peer selects CoreDNS pods in the exact <code>kube-system</code>
+namespace with <code>k8s-app=kube-dns</code>. If your DNS installation differs, pass
+<code>--dns-namespace</code>, <code>--dns-label-key</code> and <code>--dns-label-value</code>. NodeLocal DNS,
+host-network DNS or a different CNI may need a separate administrator-managed
+rule. Never replace the DNS rule with an unrestricted namespace or egress
+selector just to make resolution work.</p>
+<p>The default bundle is <strong>private</strong>, does not enable Gateway API routes, and
+blocks ordinary cross-namespace ingress. For a public application, configure
+the trusted Gateway, AllowedRoutes and hostname admission first. Opt into
+namespace-scoped HTTPRoute reconciliation and narrowly scoped data-plane
+ingress when rendering a <strong>new</strong> tenant:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>native-tenant<span class="w"> </span>render<span class="w"> </span>acme-native<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--operator-image<span class="o">=</span>registry.example.com/luncur@sha256:REVIEWED_DIGEST<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gateway<span class="w"> </span>--gateway-pod-namespace<span class="o">=</span>kube-system<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gateway-pod-label-key<span class="o">=</span>app.kubernetes.io/name<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gateway-pod-label-value<span class="o">=</span>traefik<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gateway-backend-port<span class="o">=</span><span class="m">8080</span>,8443<span class="w"> </span>&gt;<span class="w"> </span>acme-native.yaml
+</code></pre></div>
+<p>The namespace, label and ports above are examples; inspect the actual
+Gateway <strong>data-plane</strong> Pods and select only the exact required peers and
+application <strong>container</strong> ports (not necessarily Service ports). The
+renderer adds the operator's namespaced HTTPRoute get/list/watch/create/
+patch/delete permissions, the <code>--gateway</code> operator flag, an HTTPRoute
+quota, and ingress from those matching Gateway Pods on the explicit TCP
+ports to native-managed Pods. It creates no Gateway, GatewayClass, listener,
+Ingress, public Service, DNS record, certificate or route, and grants no
+direct Gateway or HTTPRoute access to team identities. On existing tenants
+review changes separately; do not overwrite live bundles blindly.
+The CNI and Gateway implementation must support the expected packet path
+and policy; host-networked data planes may need administrator review.
+Application writers can request routes via Application specs, so enforce
+allowed hostnames and Gateway listener namespace policies independently.
+Do not grant tenants permission to edit namespace labels, Roles, RoleBindings
+or NetworkPolicies. NetworkPolicy rules are additive: other policies in the
+namespace may widen network access. Existing policies/roles are not removed.</p>
+<h3 id="retain-a-legacy-database-or-addon-during-migration">Retain a legacy database or addon during migration<a class="headerlink" href="#retain-a-legacy-database-or-addon-during-migration" title="Permanent link">&para;</a></h3>
+<p>The legacy renderer uses a headless <code>addon-NAME</code> Service with its exact
+<code>app.kubernetes.io/managed-by=luncur</code> and <code>luncur.dev/addon=NAME</code> selectors.
+Existing injected URLs name the addon and its legacy namespace. Do not
+disable tenant default-deny or permit all traffic to the legacy namespace.
+After staging the target Application (before activation), retrieve the
+reviewed Application UID and addon Service UID, then render a policy:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>native-tenant<span class="w"> </span>legacy-dependency<span class="w"> </span>web<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--uid<span class="o">=</span>REVIEWED_APPLICATION_UID<span class="w"> </span>--legacy-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--service<span class="o">=</span>addon-db<span class="w"> </span>--service-uid<span class="o">=</span>REVIEWED_SERVICE_UID<span class="w"> </span>--port<span class="o">=</span><span class="m">5432</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>&gt;<span class="w"> </span>web-db-egress.yaml
+<span class="c1"># Review the YAML and re-render against current identities before creating.</span>
+kubectl<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>create<span class="w"> </span>--dry-run<span class="o">=</span>server<span class="w"> </span>-f<span class="w"> </span>web-db-egress.yaml
+kubectl<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>create<span class="w"> </span>-f<span class="w"> </span>web-db-egress.yaml
+</code></pre></div>
+<p>The renderer reads only the two namespaces, Application and standard
+legacy-managed headless Service using the caller's permission; it never
+reads Secrets, queries data, changes the legacy namespace or writes any
+resource. It refuses selectorless/ExternalName Services, replacement UIDs,
+nonstandard selectors, and named or translated ports. It emits one egress
+rule from the exact native Application UID to the exact dependency namespace
+and legacy addon selector on one TCP port. Its owner reference is the
+native Application, so garbage collection can remove the policy with it.
+The recorded Service UID/resourceVersion and namespace UIDs are review
+evidence, not a live constraint enforced by NetworkPolicy; re-review and
+remove obsolete policies before deleting/replacing either dependency.
+The tool deliberately does <strong>not</strong> add ingress policies to the addon:
+an ingress policy on an otherwise unisolated legacy workload could break
+production clients. Review existing dependency ingress policy with its
+administrator and verify actual DNS, TCP and authenticated application
+connectivity in staging. This preserves access to a retained database,
+not database migration, backup verification or removal of legacy ownership.</p>
+<p>A writer can deploy arbitrary code and select Secret references within its
+own namespace. Treat that writer as trusted for <strong>all workload data in that
+namespace</strong>, even if direct Secret API reads are denied. Use distinct
+namespaces and narrowly scoped identities for separate trust boundaries,
+image signature and registry allowlist admission, trusted image pull
+credentials, encrypted secrets, and stronger runtime/node/cluster isolation
+for mutually untrusted tenants. Namespace separation is not a sandbox for
+arbitrary malicious code. Pod Security, RBAC and quota do not replace a
+tenant-specific admission policy or image verification.</p>
+<p>Builds are not installed by this command. Keep builds in a separate
+restricted namespace with independent registry/BuildKit credentials and
+quotas; see <a href="../native-build/">native build</a>. The generated viewer/writer
+roles cover the application-only dashboard watch scope; build readers need
+separately scoped permissions. Do not expose the legacy dashboard publicly
+before its OIDC/TLS and RBAC controls are configured and verified.</p>
+<h2 id="verification-and-limitations">Verification and limitations<a class="headerlink" href="#verification-and-limitations" title="Permanent link">&para;</a></h2>
+<p>Unit tests cover deterministic YAML, validation, quota, NetworkPolicy scope,
+RBAC and independent controller identities. The Kind E2E suite validates
+generated objects, real Kubernetes authorization, quota admission, LimitRange
+defaulting and restricted Pod Security admission in disposable namespaces.
+It does not prove network packet isolation (depends on the CNI), production
+OIDC behavior, two-replica controller failover, or throughput under load.
+Use real two-tenant connectivity and failover tests before production use.
+The original native runtime and legacy Luncur installation remain unchanged.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.suggest"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

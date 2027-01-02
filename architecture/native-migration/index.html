@@ -1,0 +1,2641 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Empty VPS → running PaaS in under 2 minutes. One Go binary, SQLite, real Kubernetes underneath.">
+      
+      
+      
+        <link rel="canonical" href="https://sutantodadang.github.io/luncur/architecture/native-migration/">
+      
+      
+        <link rel="prev" href="../native-operator/">
+      
+      
+        <link rel="next" href="../native-build/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
+    
+    
+      
+        <title>Legacy migration - luncur</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="deep-orange" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#legacy-to-native-migration-experimental" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="luncur" class="md-header__button md-logo" aria-label="luncur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            luncur
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Legacy migration
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+    
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/sutantodadang/luncur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sutantodadang/luncur
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="luncur" class="md-nav__button md-logo" aria-label="luncur" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    luncur
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/sutantodadang/luncur" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    sutantodadang/luncur
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../support/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Support luncur
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/deploying/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Deploying
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/apps-and-projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Apps & projects
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/domains-and-tls/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Domains & TLS
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/addons/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Addons
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/volumes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Volumes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/backups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Backups & restore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/status-pages/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Uptime & status pages
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Template gallery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/insights/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Cost & right-sizing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Native runtime (experimental)
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Native runtime (experimental)
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-operator/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operator
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Legacy migration
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Legacy migration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#compatibility-audit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compatibility audit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inventory-the-legacy-metadata-before-cutover" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inventory the legacy metadata before cutover
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run-a-reviewed-one-shot-workload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run a reviewed one-shot workload
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prepare-native-on-the-existing-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prepare native on the existing cluster
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites-and-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prerequisites and boundaries
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plan-and-stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plan and stage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#copy-referenced-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copy referenced configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-workload-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled workload migration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-pvc-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing PVC migration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#activate-and-cut-over" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Activate and cut over
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Activate and cut over">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verify-the-native-routing-and-backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify the native routing and backend
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#abandon-staging-or-roll-back-production" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Abandon staging or roll back production
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#public-gateway-route-cutover" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Public Gateway route cutover
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#release-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Release gates
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Release gates">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#legacy-dashboard-upgrade-readiness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Legacy dashboard upgrade readiness
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-build/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-release-policy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Protected release gate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-postgres/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    PostgreSQL add-on
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-observability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Observability
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-retention/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    External retention
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../native-tenancy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Tenant isolation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ai/assistant/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    AI assistant
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Machine learning
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Machine learning
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/gpu-cloud/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    GPU cloud
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/training/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Training
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/sweeps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sweeps
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/pipelines/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipelines
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../ml/model-serving/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Model serving
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Operations
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Operations
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/audit/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Audit log
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/doctor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Doctor
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/node-maintenance/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Node maintenance
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/disaster-recovery/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Disaster recovery
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/registry-gc/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Registry GC
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/raspberry-pi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Raspberry Pi & ARM
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/eject-adopt/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Eject & adopt
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/uninstall/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Uninstall
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/build-pipeline/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Build pipeline
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/design-notes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Design notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/settings/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Settings
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../nebius-smoke-test/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Nebius smoke test
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#compatibility-audit" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Compatibility audit
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#inventory-the-legacy-metadata-before-cutover" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inventory the legacy metadata before cutover
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#run-a-reviewed-one-shot-workload" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Run a reviewed one-shot workload
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prepare-native-on-the-existing-cluster" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prepare native on the existing cluster
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites-and-boundaries" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Prerequisites and boundaries
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#plan-and-stage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Plan and stage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#copy-referenced-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Copy referenced configuration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-workload-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled workload migration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#existing-pvc-migration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Existing PVC migration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#activate-and-cut-over" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Activate and cut over
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Activate and cut over">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verify-the-native-routing-and-backend" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Verify the native routing and backend
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#abandon-staging-or-roll-back-production" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Abandon staging or roll back production
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#public-gateway-route-cutover" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Public Gateway route cutover
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#release-gates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Release gates
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Release gates">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#legacy-dashboard-upgrade-readiness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Legacy dashboard upgrade readiness
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="legacy-to-native-migration-experimental">Legacy to native migration (experimental)<a class="headerlink" href="#legacy-to-native-migration-experimental" title="Permanent link">&para;</a></h1>
+<p>The CLI remains a manual, reviewable workflow for one supported Deployment or
+CronJob at a time and for offline inventory. Normal server deploys use the
+native runtime for web, worker and cron apps when the Application CRD is
+available. The server migrates live legacy workloads automatically on startup
+and on a periodic background sweep, with failure rollback; successful
+migrations delete the retired legacy Deployment/CronJob and roll back through
+deployment history updating the native Application. Native web apps support
+canary/blue-green policies when weighted traffic splitting is available
+(Gateway API/Seimbang or Traefik CRDs). Model and job workloads remain on the
+legacy renderer because the native Application schema does not represent them.
+The legacy dashboard no longer exposes migration planning/action UI.</p>
+<h2 id="compatibility-audit">Compatibility audit<a class="headerlink" href="#compatibility-audit" title="Permanent link">&para;</a></h2>
+<p>The source of truth for this migration is the actual legacy Deployment and
+its related Kubernetes resources, not the potentially outdated SQL model.
+The legacy configuration (including saved-but-unreleased env changes and
+deployment history) must also be inventoried with the legacy owner before
+cutover. The plan is intentionally conservative.</p>
+<table>
+<thead>
+<tr>
+<th>Legacy capability</th>
+<th>Native support / migration handling</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Web/worker Deployment and single TCP Service</td>
+<td>Supported: digest pin, replicas, CPU/memory, standard probes, service port, bounded preStop sleep and standard soft topology spread.</td>
+</tr>
+<tr>
+<td>Environment / image pull secrets</td>
+<td>Same-name target references can be created with <code>copy-config</code> or independently provisioned; data and type are checked in memory. No values or hashes of values are printed or written. Inline env and optional/interleaved envFrom are blocked.</td>
+</tr>
+<tr>
+<td>CPU HPA</td>
+<td>Standard CPU utilization only. Stage without HPA; reviewed bounds restored only by explicit activation.</td>
+</tr>
+<tr>
+<td>Public domain, ingress, HTTPS/TLS, Gateway and internal DNS</td>
+<td>Native Gateway API route cutover exists for supported legacy Ingress shapes after the target is Ready. Legacy Ingress, DNS and TLS are never modified; review Gateway listeners, TLS, DNS dependencies and NetworkPolicy before switching public traffic.</td>
+</tr>
+<tr>
+<td>Health path, preStop, topology spread</td>
+<td>Native now supports the legacy standard shapes. Custom probes/lifecycle/placement are blocked. Restricted security differs from legacy baseline; test image and policy compatibility.</td>
+</tr>
+<tr>
+<td>Persistent volume / addon data</td>
+<td>Native existing-PVC mounts; explicit same-name restored filesystem claims with distinct PVs and verified capacity can be staged. Final restore confirmation is required on activation. Opt-in retained CSI snapshot and same-namespace new PVC restore commands are available; cross-namespace/cluster snapshot import, database-specific backups and data verification remain administrator responsibilities.</td>
+</tr>
+<tr>
+<td>Cron, ad-hoc Job, model/GPU and training</td>
+<td>Standard legacy CronJob schedules can be explicitly migrated; standard NVIDIA GPU requests and legacy placement are supported; ad-hoc Jobs can be explicitly created from a reviewed Release using the manual Job CLI. Automatic legacy Job conversion, model-specific command/env, and distributed training remain unsupported.</td>
+</tr>
+<tr>
+<td>Arbitrary YAML overrides, service accounts, additional ports/container args, custom sidecars</td>
+<td>Unsupported configurations fail closed.</td>
+</tr>
+<tr>
+<td>Application PDB, priority classes, quotas, project environments and preview</td>
+<td>Native namespace quotas/RBAC and controller PDBs exist; standard app PDB is automatically recreated for replica floors of at least two; custom or overlapping PDBs block migration. Priority and project/environment mapping remain manual.</td>
+</tr>
+<tr>
+<td>Builds, pipelines, git push, webhooks and release history</td>
+<td>Native Build/Release primitives exist; legacy trigger/config/history conversion is manual. Protected tenants can stage using an independently published matching Release.</td>
+</tr>
+<tr>
+<td>Backup schedules, notifications, uptime, metrics, status pages, audit history, AI/MCP, templates and addons</td>
+<td>Not yet feature-equivalent in native mode. Keep legacy available until alternatives or explicit migration paths exist.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="inventory-the-legacy-metadata-before-cutover">Inventory the legacy metadata before cutover<a class="headerlink" href="#inventory-the-legacy-metadata-before-cutover" title="Permanent link">&para;</a></h2>
+<p>The legacy database can contain applications that have not produced a
+Deployment yet, saved environment settings that were never released,
+preview environments, project quotas and history. Inventory these from
+a <strong>consistent standalone SQLite backup</strong> before planning the live objects:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Create the standalone backup using SQLite's online backup API or an</span>
+<span class="c1"># equivalent application-consistent offline procedure. Never read the live DB.</span>
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>inventory<span class="w"> </span>--database-snapshot<span class="o">=</span>legacy-backup.db<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--include-deployments<span class="w"> </span>--max-records<span class="o">=</span><span class="m">10000</span><span class="w"> </span>&gt;<span class="w"> </span>legacy-inventory.json
+</code></pre></div>
+<p>This read-only command opens the backup with immutable/read-only semantics,
+rejects WAL/journal sidecars and refuses incomplete or oversized output.
+Reports contain project/environment identities and namespace mappings,
+quota and dependency counts, applications (including undeployed ones),
+saved capacity/scaling and suspension metadata (not arbitrary configuration),
+review flags and optional bounded deployment history with digest hashes.
+It does not export environment keys or values, credentials, Git URLs,
+raw image references, log paths, actor identities, arbitrary override
+content or audit payloads. Keep the original backup encrypted for
+historical retention and recovery.</p>
+<p>The report is not an import or permission grant. Review per-environment
+target namespaces, identity groups, quotas, saved configuration, build
+and release history, and dependent services with their owners. Separate
+environments change isolation and project-wide quota semantics; allocate
+the intended capacity explicitly. Use the live cluster plan for each app.
+A report with no review flags is not proof of migration readiness.</p>
+<h2 id="run-a-reviewed-one-shot-workload">Run a reviewed one-shot workload<a class="headerlink" href="#run-a-reviewed-one-shot-workload" title="Permanent link">&para;</a></h2>
+<p>Ad-hoc Jobs do not need a Luncur scheduler or another control plane database.
+Publish a digest-pinned Release, review the namespace and configuration
+references, and use the explicit Job runner:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># First, use server-side dry-run (default).</span>
+luncur<span class="w"> </span>native-job<span class="w"> </span>run<span class="w"> </span>version-a<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>--namespace<span class="o">=</span>team-a<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--release-uid<span class="o">=</span>REVIEWED_RELEASE_UID<span class="w"> </span>--name<span class="o">=</span>import-20270101-001<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--configmap<span class="o">=</span>import-config<span class="w"> </span>--secret<span class="o">=</span>import-credentials<span class="w"> </span>--deadline<span class="o">=</span><span class="m">1800</span>
+<span class="c1"># Add --apply only after reviewing the exact run.</span>
+</code></pre></div>
+<p>The command creates a single exclusive Job name, with zero retry budget,
+a bounded active deadline and finished Job TTL. Kubernetes handles status,
+logs, scheduling and cleanup. Check <code>kubectl get job</code>, <code>kubectl describe job</code>
+and <code>kubectl logs job/NAME</code> in the same context/namespace. Export logs and
+audit events independently before TTL cleanup; do not reuse run names.
+A deadline or zero retry budget is <strong>not</strong> an exactly-once execution
+guarantee; workloads must be idempotent.</p>
+<p>The caller must already be a trusted Job launcher, with Release read and Job
+create permissions. Ordinary Application writers, Release publishers and
+the native operator are <strong>not</strong> granted Job creation by this CLI. In protected
+namespaces keep direct Job creation restricted to trusted operators and use
+namespace admission policy for any independent Job automation; direct Job
+creation is not governed by the Application/Release approval webhook.
+The runner never retrieves Secret values or uses a service account token.
+Use a non-root compatible workload image. One-shot jobs may use NVIDIA
+GPU capacity but not PVC mounts or arbitrary command/argument overrides.
+This does not replay legacy Job runs or import old triggers.</p>
+<h2 id="prepare-native-on-the-existing-cluster">Prepare native on the existing cluster<a class="headerlink" href="#prepare-native-on-the-existing-cluster" title="Permanent link">&para;</a></h2>
+<p>A permanent upgrade does <strong>not</strong> require another VPS or another Kubernetes
+cluster. Native workloads are staged in a separate restricted namespace on
+the same cluster; the legacy runtime stays available until every dependency
+has a verified migration and rollback path. On an existing legacy VPS, do not
+use the disposable trial installer, uninstall K3s, overwrite the old binary,
+or run the legacy upgrade command with an experimental build.</p>
+<ol>
+<li>Take verified application-consistent backups of the legacy SQLite database,
+   configuration/sealer key, PVCs, addons and external databases; preserve
+   image digests, DNS/TLS and routing configuration. Record the actual cluster
+   context and available capacity. Rehearse on a restored staging cluster first.</li>
+<li>Obtain the reviewed native image and matching CLI from the Native trial
+   artifact (or build both from the same reviewed commit). Verify the archive
+   checksum, bundled checksums and binary version before use. On single-node
+   K3s import the exact image with <code>sudo k3s ctr images import image.tar</code>.
+   On multi-node clusters publish a trusted digest-pinned image to a registry
+   accessible to all nodes instead.</li>
+<li>For the <strong>first</strong> native tenant on a single-node legacy VPS, use the
+   bundle's separate guarded preparation script, not <code>install.sh</code>. Use the
+   actual legacy application namespace and a new native tenant name. After
+   verifying and importing the bundle, first produce a read-only plan:</li>
+</ol>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>bash<span class="w"> </span>prepare-migration.sh<span class="w"> </span>plan<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--kubeconfig<span class="w"> </span>/etc/rancher/k3s/k3s.yaml<span class="w"> </span>--context<span class="w"> </span>default<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--source-namespace<span class="w"> </span>luncur-acme<span class="w"> </span>--target-namespace<span class="w"> </span>acme-native<span class="w"> </span>&gt;<span class="w"> </span>prepare-plan.txt
+</code></pre></div>
+<p>Review all proposed CRDs, namespaces, quotas, policies, RBAC and
+   operator image; obtain the 64-character <code>planID=</code> value from the file.
+   The same arguments must be used for apply, with the reviewed plan ID:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>bash<span class="w"> </span>prepare-migration.sh<span class="w"> </span>apply<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--kubeconfig<span class="w"> </span>/etc/rancher/k3s/k3s.yaml<span class="w"> </span>--context<span class="w"> </span>default<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--source-namespace<span class="w"> </span>luncur-acme<span class="w"> </span>--target-namespace<span class="w"> </span>acme-native<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-id<span class="w"> </span>REVIEWED_PLAN_ID
+</code></pre></div>
+<p>Review the actual context and prepare
+   staging before production. For a public Gateway-enabled tenant, include
+   the same explicit <code>--gateway</code> and data-plane namespace/label/backend port
+   flags on <strong>both</strong> calls, as described in <a href="../native-tenancy/">tenant provisioning</a>.
+   The operator image is local-only, so it must have been imported into the
+   single eligible node. The fingerprint binds cluster/source identity,
+   node, commit, source workload names and proposed manifests; it does not
+   replace the per-application migration plan. The script refuses existing
+   native CRDs or destination namespaces, applies only create operations,
+   preflights admission in phases, waits for the operator rollout, and
+   never stops, restarts or modifies a legacy workload. It does not roll
+   back a partial preparation automatically; inspect new native resources
+   after any failure. Do not delete shared CRDs to retry.</p>
+<p>For multi-node clusters or a cluster with existing native CRDs, review
+   the current schemas and trusted operator namespace independently, use
+   a digest-pinned registry image and <a href="../native-tenancy/">tenant provisioning</a>
+   to render an additional tenant. Never overwrite shared CRDs or deploy
+   two independently elected operators against one namespace.
+   A version candidate tag also runs the Native trial workflow for the same
+   commit, so the bundle's standalone CLI and local operator image match the
+   candidate server installed through Settings → Update. Confirm <code>COMMIT</code>
+   against the reviewed tag commit before using it; the matching bundle still
+   does not authorize cutover.
+4. Run the bundled binary directly (<code>./luncur migrate native ...</code>), using
+   explicit source/target namespace and context, first for an audited low-risk
+   application. The existing panel and its data are not overwritten. The
+   legacy dashboard app page shows native status, logs, pods and resource
+   usage; it has no migration action page.</p>
+<p>Only proceed to the following cutover steps after documentation, the live plan,
+dependency connectivity, data restoration and actual target capacity have been
+reviewed. This is an incremental migration, not an automatic production upgrade.</p>
+<h2 id="prerequisites-and-boundaries">Prerequisites and boundaries<a class="headerlink" href="#prerequisites-and-boundaries" title="Permanent link">&para;</a></h2>
+<ul>
+<li>Use the <strong>same cluster</strong> with explicitly selected Kubernetes context. This
+  command is not a multi-cluster migration. Select one source Deployment
+  labelled as legacy Luncur managed and a separate, existing destination
+  namespace with restricted Pod Security and its native controller installed.</li>
+<li>The caller needs read access to the two namespaces, source Deployment,
+  Services, HPAs, PodDisruptionBudgets, Pods, referenced Secrets/ConfigMaps in both namespaces and
+  destination native resources, including Release read access when using
+  <code>--release</code>. Mutations require create/patch/delete access to
+  the destination Application only. Keep these migration privileges separate
+  from ordinary team access. No cluster-admin credential is manufactured.</li>
+<li>Review and provision target configuration and registry credentials through
+  your authorized secret-management system. No Secret or ConfigMap is copied
+  automatically. Both sets must match, and identity/version changes invalidate
+  approval. Do not put Secret values in a plan file or console logs.</li>
+<li>Verify the source image digest in the registry and among the running Pods.
+  If the source Deployment uses a tag, supply a verified digest for the same
+  image repository with <code>--image</code>. The tool checks shape and repository, not
+  actual digest provenance or image security.</li>
+<li>Freeze conflicting changes during each step. A Kubernetes GET/POST across
+  distinct objects is not a transaction. Keep legacy intact and take independent
+  verified backups. In particular, preserve staged-but-unreleased settings and
+  database/volume data outside this tool.</li>
+<li>A protected-release admission policy may reject direct images. Use the
+  established separate publisher/approver workflow for that tenant; this
+  migration must not bypass admission policies. Have the authorized publisher
+  create an immutable target Release with the exact verified source digest.
+  Use the exclusive approver's credentials, with explicit read-only source
+  and destination inventory permissions, for plan/apply/activate. Supply
+  <code>--release=&lt;name&gt;</code> on <strong>both</strong> plan and apply. If the source still uses a
+  mutable tag, supply an independently verified <code>--image</code> as well. The
+  reviewed Application selects the Release by name and UID instead of a
+  direct image. A deleted/recreated, terminating or digest-mismatched Release
+  blocks apply/activation. Migration never publishes, modifies or deletes
+  Releases, and Kubernetes still authorizes every mutation.</li>
+</ul>
+<h2 id="plan-and-stage">Plan and stage<a class="headerlink" href="#plan-and-stage" title="Permanent link">&para;</a></h2>
+<p>Use the updated native CRD and controller before staging. Review the returned
+JSON with your administrator, including blockers and warnings. Preserve the
+plan file privately for activation; it includes infrastructure identities and
+reference names, not values. A nonzero exit code for blockers is intentional.</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>plan<span class="w"> </span>web<span class="w"> </span>--source-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>&gt;<span class="w"> </span>migration-plan.json
+
+<span class="c1"># Review migration-plan.json and obtain its exact planID.</span>
+<span class="nv">PLAN_ID</span><span class="o">=</span><span class="k">$(</span>jq<span class="w"> </span>-r<span class="w"> </span>.planID<span class="w"> </span>migration-plan.json<span class="k">)</span>
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>apply<span class="w"> </span>web<span class="w"> </span>--source-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>--plan-id<span class="o">=</span><span class="s2">"</span><span class="nv">$PLAN_ID</span><span class="s2">"</span><span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>apply<span class="w"> </span>web<span class="w"> </span>--source-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>--plan-id<span class="o">=</span><span class="s2">"</span><span class="nv">$PLAN_ID</span><span class="s2">"</span>
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>status<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod
+</code></pre></div>
+<p>To review every legacy-managed Deployment and CronJob in a source namespace
+without writing anything, run a read-only batch plan:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>plan<span class="w"> </span>--all<span class="w"> </span>--source-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>&gt;<span class="w"> </span>migration-plans.json
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>status<span class="w"> </span>--all<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod
+</code></pre></div>
+<p>The batch output contains one independently fingerprinted plan per application,
+sorted by name and bounded to 100 workloads. <code>--all</code> rejects per-application
+overrides (<code>--image</code>, <code>--release</code>, <code>--workload-kind</code>); plan those applications
+individually. A name shared by a legacy Deployment and CronJob is blocked
+instead of selecting one. Review every blocker and warning before applying.
+<code>status --all</code> lists only migration-owned Applications in the target namespace
+and still shows each application's staged state separately.</p>
+<p>After reviewing the batch file, preflight all plans and stage every Application
+in one command:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>apply<span class="w"> </span>--all<span class="w"> </span>--plan-file<span class="o">=</span>migration-plans.json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>apply<span class="w"> </span>--all<span class="w"> </span>--plan-file<span class="o">=</span>migration-plans.json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod
+</code></pre></div>
+<p>Batch apply runs server-side dry-run admission for every plan before creating
+any object. A failed preflight writes nothing. During the create loop a later
+failure stops remaining writes and reports already-staged items, which can be
+removed with batch rollback using the same plan file:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>rollback<span class="w"> </span>--all<span class="w"> </span>--plan-file<span class="o">=</span>migration-plans.json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>rollback<span class="w"> </span>--all<span class="w"> </span>--plan-file<span class="o">=</span>migration-plans.json<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod
+</code></pre></div>
+<p>Batch rollback checks every live Application against the reviewed plan ID and
+untouched staged state before deleting anything; it never removes activated
+Applications, legacy resources or copied configuration.</p>
+<h2 id="copy-referenced-configuration">Copy referenced configuration<a class="headerlink" href="#copy-referenced-configuration" title="Permanent link">&para;</a></h2>
+<p><code>copy-config</code> copies only the ConfigMaps and Secrets directly referenced by the
+supported legacy workload's envFrom and imagePullSecrets into the restricted
+target namespace. It is create-only and idempotent: identical target objects are
+reported unchanged, differing targets are refused, and configuration values are
+never printed. Delete manually provisioned/created target objects yourself;
+migration rollback does not remove them.</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>copy-config<span class="w"> </span>web<span class="w"> </span>--source-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>copy-config<span class="w"> </span>web<span class="w"> </span>--source-namespace<span class="o">=</span>luncur-acme<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod
+</code></pre></div>
+<p>Use the same <code>--image</code> argument for plan and apply when pinning an image.
+<code>plan</code> is read-only; apply re-reads live state and refuses a changed or blocked
+fingerprint. Apply always performs actual server-side dry-run admission before
+creating the Application, and uses create-only semantics. The result is a
+private Service for web workloads and a zero-replica Deployment, or a suspended
+CronJob for scheduled workloads. No route,
+HPA, application Pod, PVC, Secret, or ConfigMap is created by the migration
+command. Native controller owns generated children; it never adopts unrelated
+objects. A custom admission webhook is trusted Kubernetes infrastructure; if it
+changes the proposed spec, the migration refuses to continue. Inspect any
+unexpected mutation immediately.</p>
+<h2 id="scheduled-workload-migration">Scheduled workload migration<a class="headerlink" href="#scheduled-workload-migration" title="Permanent link">&para;</a></h2>
+<p>For a legacy standard numeric five-field CronJob, use the same commands with
+<code>--workload-kind=cron</code> on <strong>plan and apply</strong>. The target Application is
+staged with <code>cron.suspended: true</code>, not a Deployment. No Job runs during
+staging. Schedule, image, supported resources, environment references and
+time zone are preserved; the native CronJob uses Forbid concurrency, a bounded
+missed-run deadline (60 seconds if the legacy value was absent), bounded
+history and two retries. Custom JobTemplate settings and volumes are blocked. Standard NVIDIA GPU shape is supported when the runtime and quota are independently provisioned. Prior Job history is never copied.</p>
+<p>Before activation, suspend the source through its legacy owner and wait for
+all legacy scheduled/manual Jobs and non-terminal Pods to finish. Activation
+checks the source CronJob identity/suspend state and active Jobs/Pods, then
+unsuspends only the untouched target with the reviewed schedule. Kubernetes
+owns actual scheduling. A schedule marked Ready means configured, <strong>not</strong>
+that any particular execution succeeded. Freeze source triggers and check
+missed-run policy and duplicate-sensitive operations before cutover.
+Initially suspended source schedules remain suspended; enable manually after
+review. CronJob activation/abandonment is separate from migration of actual
+external data or job outputs.</p>
+<h2 id="existing-pvc-migration">Existing PVC migration<a class="headerlink" href="#existing-pvc-migration" title="Permanent link">&para;</a></h2>
+<p>The <a href="../native-operator/#recover-csi-filesystem-volumes">native CSI recovery procedure</a>
+can request a retained snapshot and restore a <strong>new</strong> PVC in the same
+namespace. For this cross-namespace legacy migration, the storage
+administrator must independently provision a snapshot in the target namespace
+or restore using the provider/application backup tools. The migration planner
+continues to require distinct bound PVs and explicit restore confirmation.</p>
+<p>Volume data is never copied, resized, deleted or adopted by Luncur. Back up
+source data independently (CSI snapshots or database/application-specific
+backup), restore it into a <strong>different</strong> bound filesystem PVC with the same
+name in the target namespace, and verify the restore. Luncur checks claim/PV
+identity, capacity, access mode and explicit supported volume mounts. Native
+writable mounts allow only one replica without an HPA and use Recreate to
+avoid overlapping writers; read-only multi-replica mounts need compatible
+RWX/ROX storage. ConfigMap/Secret/hostPath/raw block or custom subPath volumes
+are not migrated by this command.</p>
+<p>Include <code>--restored-volumes</code> on <strong>both</strong> plan and apply for this procedure.
+After source quiescence, verify final application-consistent data sync on the
+same target claim and add <code>--confirm-volume-restore</code> to activate (including
+dry-run). Never use the flag as a substitute for checking the data. If the
+claim identity or spec/resourceVersion changes, discard the staging plan and
+review a fresh one. Kubernetes metadata cannot prove content integrity;
+production backups, restore drills, encryption and storage failover must be
+validated separately. Rollback/GC never owns the independently provisioned
+PVCs.</p>
+<h2 id="activate-and-cut-over">Activate and cut over<a class="headerlink" href="#activate-and-cut-over" title="Permanent link">&para;</a></h2>
+<p>Activation is deliberately <strong>not</strong> zero-downtime automated routing migration.
+It prevents duplicate legacy and native workers by requiring the legacy owner
+to disable any HPA, scale to zero, and wait for all old Pods to disappear.
+Freeze deploy/webhook/scale operations for the source. Recheck backups and
+prepare a traffic switch/rollback window separately. Do not delete the source.</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># First, through legacy Luncur, disable autoscaling and stop the source.</span>
+<span class="c1"># Verify the intended source is stopped and the original data is intact.</span>
+<span class="c1"># Use the exact target UID returned by status.</span>
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>activate<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>activate<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span>
+</code></pre></div>
+<p>The activation checks the original plan fingerprint, unchanged configuration,
+source/target identities and matching workload settings. Deployments require
+zero source replicas, absent source HPA and no source Pods; scheduled
+workloads require a suspended source and no active Jobs/Pods. It restores the
+reviewed replica count and HPA through a UID/resourceVersion-guarded patch,
+without public routing. Verify actual Ready/available replicas, image health,
+service dependencies, access policy, and source-to-target data integrity
+before separately switching Gateway/DNS/TLS. Cross-object checks are not
+transactional; external controllers or operators must not restart the source.
+For retained legacy database/addon connections, a default-deny tenant may
+need explicit egress before activation. Use the
+<a href="../native-tenancy/#retain-a-legacy-database-or-addon-during-migration">reviewed legacy dependency policy</a>
+for standard legacy headless addon Services. Review DNS and existing
+connection URLs, dependency ingress, credentials and actual application
+connectivity without exposing the addon or loosening tenant-wide policy.
+This does not move the addon or its data; leave its lifecycle controlled
+by the existing owner until database migration is validated.</p>
+<p>Applications whose reviewed desired count was zero can remain staged; manually
+review and change desired state if activation is later needed.</p>
+<h3 id="verify-the-native-routing-and-backend">Verify the native routing and backend<a class="headerlink" href="#verify-the-native-routing-and-backend" title="Permanent link">&para;</a></h3>
+<p>After configuring the reviewed Gateway route (and deliberately resolving
+legacy route conflicts), validate the live route before declaring cutover
+healthy:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>native-route<span class="w"> </span>verify<span class="w"> </span>web<span class="w"> </span>--context<span class="o">=</span>staging<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span>--https-path<span class="o">=</span>/health
+</code></pre></div>
+<p>This is a read-only acceptance check, not a route switch. It checks the
+Application UID/current Ready generation, its owned ready Deployment and
+declared image, matching Service and simple HTTPRoute, the Gateway's current
+Accepted/Programmed status, Accepted/ResolvedRefs reported by the matching
+GatewayClass controller, and enough distinct ready nonterminating Pod
+endpoints in owned EndpointSlices. It fails closed on route drift, stale
+conditions, unexpected ownership, missing endpoints, or incomplete lists.
+The caller needs read access to these resources, including the shared
+Gateway/GatewayClass, but no new operator permission is granted.</p>
+<p>Optional <code>--https-path</code> performs an HTTPS GET to each declared hostname
+from the caller's network with normal certificate validation, bounded
+timeouts and no redirect following; only 2xx counts as success. It neither
+reads response bodies nor sends credentials. A successful result is a
+point-in-time control-plane and reachability check, not proof of route
+uniqueness, destination identity, all regional paths, or transaction/data
+integrity. Verify that old Ingress/HTTPRoute resources, DNS, TLS listener
+authorization, and real business flows target the intended destination;
+run rollback and load drills before release.</p>
+<h2 id="abandon-staging-or-roll-back-production">Abandon staging or roll back production<a class="headerlink" href="#abandon-staging-or-roll-back-production" title="Permanent link">&para;</a></h2>
+<p>Before activation, undo an untouched staging Application using its explicit
+UID:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>rollback<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span>
+</code></pre></div>
+<p>Rollback is create-only migration abandonment, not an automatic recovery from
+an active production cutover. It rejects edited, activated, renamed/recreated
+or mismatched objects. UID and resourceVersion preconditions guard against
+concurrent edits; foreground garbage collection may remove only owned native
+children. Target configuration and legacy objects remain. Do not use this
+command as data rollback.</p>
+<p>After activation, remove/switch traffic deliberately, freeze native and legacy
+deployments/triggers, and withdraw any migration-managed route using the route
+rollback below. The new guarded rollback commands restore only the reviewed
+inactive Application spec (zero replicas/no HPA, or suspended CronJob) and
+then inspect actual native resources. They require the reviewed original plan
+and UID, never write the legacy source, and retain the Application, Release,
+PVCs and configuration.</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Preview first (server-side admission; defaults to dry-run).</span>
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>deactivate<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span>
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>deactivate<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span>--apply
+
+<span class="c1"># Retry only the read-only check until it succeeds.</span>
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>verify-drained<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span>
+</code></pre></div>
+<p>Deactivation rejects changed active settings, route/spec drift and mismatched
+plan or identities; edited targets require manual recovery. Changing desired
+state does <strong>not</strong> prove drain. Verify-drained checks the
+native controller's current suspended generation, checks no matching
+autoscaler/HTTPRoute, verifies the owned zero-replica Deployment and its
+ReplicaSets/Pods or suspended CronJob and terminal Jobs/Pods, and rereads the
+Application revision. It fails closed on incomplete lists or read errors.
+It is a point-in-time observation, not a transaction or a proof that unrelated
+controllers, external traffic or independently submitted Jobs are stopped.
+The caller needs read permissions on these resources, and patch permission for
+the explicitly reviewed Application; no additional operator privilege is
+granted. An activated-then-deactivated Application cannot be mistaken for
+untouched staging or silently reactivated.</p>
+<p>Only after verifying source identity, independent traffic/trigger shutdown,
+and reconciling any writes and external state, restore legacy traffic/workload
+through its owner. Test recovery before enabling production writes. Never
+restart both stateful consumers at once.</p>
+<h2 id="public-gateway-route-cutover">Public Gateway route cutover<a class="headerlink" href="#public-gateway-route-cutover" title="Permanent link">&para;</a></h2>
+<p>After the activated target Application reports Ready, attach an explicitly
+reviewed native Gateway route derived from the supported legacy Ingress shape:</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>route<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gateway<span class="o">=</span>public<span class="w"> </span>--gateway-namespace<span class="o">=</span>gateway-system<span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>route<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--gateway<span class="o">=</span>public<span class="w"> </span>--gateway-namespace<span class="o">=</span>gateway-system
+</code></pre></div>
+<p>Route cutover verifies reviewed plan identity, live namespaces, target Ready
+status, an unchanged target spec, the supported legacy Ingress shape (one rule
+per host, <code>/</code> Prefix to the legacy app Service on port 80, at most 16 hosts),
+and an existing live target Gateway. It patches <code>spec.route</code> with UID and
+resourceVersion preconditions after server-side dry-run admission and records
+the route digest. It does not modify legacy Ingress, DNS, TLS or Gateway
+listeners. Verify route acceptance and switch public traffic deliberately.
+Remove only a migration-recorded route (refuses edited routes and other drift):</p>
+<div class="highlight"><pre><span></span><code>luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>route<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span>--remove<span class="w"> </span>--dry-run
+
+luncur<span class="w"> </span>migrate<span class="w"> </span>native<span class="w"> </span>route<span class="w"> </span>web<span class="w"> </span>-n<span class="w"> </span>acme-native<span class="w"> </span>--context<span class="o">=</span>prod<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--plan-file<span class="o">=</span>migration-plan.json<span class="w"> </span>--uid<span class="o">=</span><span class="s2">"</span><span class="nv">$TARGET_UID</span><span class="s2">"</span><span class="w"> </span>--remove
+</code></pre></div>
+<h2 id="release-gates">Release gates<a class="headerlink" href="#release-gates" title="Permanent link">&para;</a></h2>
+<ul>
+<li>[ ] Feature gaps in this audit resolved or explicitly supported by compatible
+  alternatives with an upgrade path.</li>
+<li>[ ] Representative legacy workloads migrated in an isolated staging cluster,
+  including configuration drift, restricted image compatibility, routing, TLS,
+  data restore and rollback.</li>
+<li>[ ] Native HA and node/zone failure, resource quotas/network isolation,
+  external retention and realistic multi-user/churn load tested on the target
+  topology. Record isolated staging results for
+  <a href="../native-operator/#real-csi-recovery-drill">CSI snapshot restore</a>,
+  <a href="../native-postgres/#real-base-backup-and-point-in-time-recovery-drill">PostgreSQL and object-store PITR</a>,
+  <a href="../native-operator/#verify-restored-external-release-artifacts">external Release artifact verification</a>.
+  Preserve commit/image digests, topology, actual timings, error budgets,
+  test scope and raw evidence privately. A compiled/skipped opt-in test or
+  successful schema check is <strong>not</strong> a passing infrastructure drill.</li>
+<li>[ ] Legacy installer/database remains supported through the transition;
+  model/job workloads and addons still use the legacy renderer.</li>
+</ul>
+<h3 id="legacy-dashboard-upgrade-readiness">Legacy dashboard upgrade readiness<a class="headerlink" href="#legacy-dashboard-upgrade-readiness" title="Permanent link">&para;</a></h3>
+<p>A compatibility server version can be installed through the existing settings
+update form by entering its published image tag. A release candidate (for
+example, <code>vX.Y.Z-rc.1</code>, with actual numeric version components) is published as
+a prerelease without updating the stable <code>:latest</code> aliases. The normal CLI
+latest-release lookup continues to select a stable release.</p>
+<p>Server startup installs the Application CRD when needed, starts native
+controllers for managed namespaces and migrates live legacy web/worker/cron
+workloads automatically; a periodic sweep catches legacy workloads that appear
+later. Per-app migration validates the native Application and restores the
+legacy replica count if native readiness fails. Successful migration removes
+the retired legacy Deployment/CronJob; rollback uses deploy history and native
+Application updates. Use the
+offline <code>luncur migrate native inventory</code> command with a consistent SQLite
+backup for metadata review. Migrated and native apps show native phase/replica
+status, logs, pods and resource usage in the legacy app list, sidebar tree and
+app page. Do not expose the legacy dashboard publicly before OIDC/TLS and RBAC
+are configured and verified.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "content.code.copy", "search.suggest"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
