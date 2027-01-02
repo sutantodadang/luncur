@@ -55,6 +55,9 @@ func (s *server) runtimeTargets(ctx context.Context) (out map[string]nativemigra
 	defer cancel()
 	statuses, err := svc.ListRuntimeStatuses(cctx)
 	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return map[string]nativemigration.Status{}, nil
+		}
 		return nil, err
 	}
 	out = make(map[string]nativemigration.Status, len(statuses))
