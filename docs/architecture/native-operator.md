@@ -356,8 +356,8 @@ HPA, optional Gateway API routes, restart-safe reconciliation and bounded
 observed status. Additional opt-in slices include the native Build pipeline
 (using an external BuildKit), tenant isolation, protected release promotion
 and external retention. The legacy dashboard provides the merged native view
-(status, logs, pods, resource usage and migration actions). Kubernetes
-authentication, RBAC and admission remain authoritative.
+(status, logs, pods and resource usage). Kubernetes authentication, RBAC and
+admission remain authoritative.
 There is no native control-plane dependency on PostgreSQL, Redis or an
 object-storage endpoint. Provision stateful data services outside the control
 plane and pass their connection configuration through namespace-local Secrets.
@@ -408,10 +408,13 @@ quotas without proving GPU execution on real hardware.
 
 ### Migrate deliberately
 
-The opt-in [legacy migration workflow](native-migration.md) plans and stages
+The standalone [legacy migration CLI](native-migration.md) plans and stages
 supported Deployments in a distinct namespace, with a reviewed fingerprint,
-server-side dry-run and guarded activation/abandonment. It does not convert
-legacy state or switch traffic automatically. See its compatibility audit.
+server-side dry-run and guarded activation/abandonment. The `luncur serve`
+runtime separately installs the Application CRD, deploys web/worker/cron apps
+to the native runtime by default and auto-migrates live legacy workloads in
+their existing namespace with failure rollback. See the compatibility audit
+for remaining model/job and addon limits.
 
 
 Do not deploy a native controller to adopt existing legacy Deployments.
@@ -441,8 +444,8 @@ For Git-to-image builds with independently provisioned BuildKit, see [native bui
 ## Native dashboard
 
 The separate native dashboard process and its standalone deployment were
-removed. Use the legacy dashboard's migration views for native Applications,
-routes, logs, pods and resource usage.
+removed. The legacy dashboard shows native Applications, logs, pods and
+resource usage; there is no separate migration UI.
 
 ### Automated failover verification
 

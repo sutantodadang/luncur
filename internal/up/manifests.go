@@ -103,7 +103,9 @@ func LuncurClusterRole() *rbacv1.ClusterRole {
 			rule([]string{"networking.k8s.io"}, []string{"ingresses", "networkpolicies"}, full...),
 			rule([]string{"gateway.networking.k8s.io"}, []string{"gateways", "httproutes"}, full...),
 			rule([]string{"luncur.dev"}, []string{"applications"}, full...),
+			rule([]string{"luncur.dev"}, []string{"applications/status"}, "get", "update", "patch"),
 			rule([]string{"luncur.dev"}, []string{"releases"}, read...),
+			rule([]string{"apiextensions.k8s.io"}, []string{"customresourcedefinitions"}, manage...),
 			// Seimbang receives only get/list/watch on Secrets through a
 			// namespaced RoleBinding created at environment provisioning.
 			rule([]string{"rbac.authorization.k8s.io"}, []string{"roles", "rolebindings"}, full...),

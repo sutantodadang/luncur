@@ -459,6 +459,34 @@ func (s Service) ListStatuses(ctx context.Context) ([]Status, error) {
 	return out, nil
 }
 
+// ListRuntimeStatuses lists every Application carrying a legacy source
+// annotation, regardless of which controller manages it. The operator
+// dashboard uses it for migrated and native-native-default workloads.
+func (s Service) ListRuntimeStatuses(ctx context.Context) ([]Status, error) {
+	list, err := s.Dynamic.Resource(native.ApplicationGVR).List(ctx, metav1.ListOptions{Limit: 500})
+	if err != nil {
+		return nil, err
+	}
+	if list.GetContinue() != "" {
+		return nil, fmt.Errorf("too many Applications to list; narrow the review")
+	}
+	out := make([]Status, 0, len(list.Items))
+	for i := range list.Items {
+		a := &list.Items[i]
+		if a.GetAnnotations()[annotationSource] == "" {
+			continue
+		}
+		out = append(out, status(a))
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Namespace != out[j].Namespace {
+			return out[i].Namespace < out[j].Namespace
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
 func targetValid(namespace, name string) error {
 	// Use the same namespace/name policy as Plan; a dummy distinct source
 	// avoids granting these commands broader scope.

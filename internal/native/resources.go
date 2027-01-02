@@ -84,6 +84,8 @@ type Spec struct {
 	ServicePort      int32         `json:"servicePort,omitempty"`
 	HealthPath       string        `json:"healthPath,omitempty"`
 	PreStopSleep     int32         `json:"preStopSleepSeconds,omitempty"`
+	DeployStamp      string        `json:"deployStamp,omitempty"`
+	SecurityProfile  string        `json:"securityProfile,omitempty"`
 	GPUCount         int32         `json:"gpuCount,omitempty"`
 	Spread           bool          `json:"spread,omitempty"`
 	Replicas         *int32        `json:"replicas,omitempty"`
@@ -163,6 +165,12 @@ func validateSpec(s Spec, name string, hasImage, routes bool) (Spec, error) {
 	}
 	if s.ReleaseRef != nil && !s.ReleaseRef.valid() {
 		return s, fmt.Errorf("releaseRef requires a valid name and UID")
+	}
+	if s.DeployStamp != "" && (len(s.DeployStamp) > 128 || strings.ContainsAny(s.DeployStamp, " \t\r\n")) {
+		return s, fmt.Errorf("deployStamp must be a non-whitespace token up to 128 characters")
+	}
+	if s.SecurityProfile != "" && s.SecurityProfile != "restricted" && s.SecurityProfile != "baseline" {
+		return s, fmt.Errorf("securityProfile must be restricted or baseline")
 	}
 	if s.Kind == "web" && (s.Port < 1 || s.Port > 65535) {
 		return s, fmt.Errorf("web applications require port 1–65535")
@@ -299,7 +307,7 @@ func ownedBy(obj, app *unstructured.Unstructured) bool {
 }
 
 func labels(app *unstructured.Unstructured) map[string]any {
-	return map[string]any{uidLabel: string(app.GetUID()), managedLabel: manager}
+	return map[string]any{uidLabel: string(app.GetUID()), managedLabel: manager, "app.kubernetes.io/name": app.GetName()}
 }
 
 func stringsMap(m map[string]string) map[string]any {
@@ -322,7 +330,13 @@ func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 		}
 		res["limits"].(map[string]any)[GPUResource] = fmt.Sprint(s.GPUCount)
 	}
-	container := map[string]any{"name": "app", "image": s.Image, "resources": res, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}}
+	containerSecurity := map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}
+	podSecurity := map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}
+	if s.SecurityProfile == "baseline" {
+		containerSecurity = map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"NET_RAW"}}}
+		podSecurity = map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}}
+	}
+	container := map[string]any{"name": "app", "image": s.Image, "resources": res, "securityContext": containerSecurity}
 	if s.Kind == "web" {
 		container["ports"] = []any{map[string]any{"name": "http", "containerPort": int64(s.Port)}}
 		container["readinessProbe"] = map[string]any{"tcpSocket": map[string]any{"port": "http"}, "periodSeconds": int64(5), "failureThreshold": int64(3)}
@@ -348,7 +362,7 @@ func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 	if len(env) > 0 {
 		container["envFrom"] = env
 	}
-	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}, "containers": []any{container}}
+	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": podSecurity, "containers": []any{container}}
 	if s.GPUCount > 0 {
 		pod["runtimeClassName"] = GPURuntimeClass
 		pod["nodeSelector"] = map[string]any{GPUNodeLabel: "true"}
@@ -381,7 +395,11 @@ func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 
 func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
 	pod := renderPodSpec(s, labels(app))
-	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": map[string]any{"labels": labels(app)}, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
+	templateMeta := map[string]any{"labels": labels(app)}
+	if s.DeployStamp != "" {
+		templateMeta["annotations"] = map[string]any{"luncur.dev/deploy": s.DeployStamp}
+	}
+	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": templateMeta, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
 	if len(s.VolumeMounts) > 0 {
 		spec["strategy"] = map[string]any{"type": "Recreate"}
 	}

@@ -166,6 +166,7 @@ func NewWithBackend(d Deps) (http.Handler, *PushBackend, func(ctx context.Contex
 	s := newServer(d)
 	start := func(ctx context.Context) {
 		s.StartCerts(ctx)
+		go s.StartNativeRuntime(ctx)
 		go s.StartBackups(ctx)
 		go s.StartPreviewReaper(ctx)
 		go s.StartFailedPodGC(ctx)

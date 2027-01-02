@@ -47,6 +47,13 @@ func (s *server) afterApply(ctx context.Context, p store.Project, env store.Envi
 		s.markDeployLive(ctx, p, env, a, d)
 		return
 	}
+	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+		targetNS, targetName, _ := s.nativeTargetFor(ctx, env, a)
+		if st, err := s.nativeApplicationState(ctx, targetNS, targetName); err == nil && st.exists {
+			go s.watchNativeRollout(p, env, a, d)
+			return
+		}
+	}
 	if _, err := s.kube.RolloutStatus(ctx, env.Namespace, s.rolloutTarget(a, d)); errors.Is(err, kube.ErrNoDeployment) {
 		// Nothing to watch (e.g. a clientset that doesn't see the applied
 		// objects): keep the pre-gate behavior rather than hang.
