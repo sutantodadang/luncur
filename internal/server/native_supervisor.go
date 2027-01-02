@@ -254,23 +254,36 @@ func (s *server) standaloneOwnedNamespace(ctx context.Context, namespace string)
 	if cs == nil {
 		return false
 	}
-	deps, err := cs.AppsV1().Deployments("luncur-native-system").List(ctx, metav1.ListOptions{Limit: 100})
-	if err != nil {
-		return false
-	}
-	for _, dep := range deps.Items {
-		for _, c := range dep.Spec.Template.Spec.Containers {
-			for i, arg := range c.Args {
-				if arg == "--namespace="+namespace {
-					return true
-				}
-				if arg == "--namespace" && i+1 < len(c.Args) && c.Args[i+1] == namespace {
-					return true
+	continueToken := ""
+	for page := 0; page < 100; page++ {
+		opts := metav1.ListOptions{Limit: 100}
+		if page > 0 {
+			opts.Continue = continueToken
+		}
+		deps, err := cs.AppsV1().Deployments("luncur-native-system").List(ctx, opts)
+		if err != nil {
+			log.Printf("native supervisor: list standalone operators: %v", err)
+			return false
+		}
+		for _, dep := range deps.Items {
+			for _, c := range dep.Spec.Template.Spec.Containers {
+				for i, arg := range c.Args {
+					if arg == "--namespace="+namespace {
+						return true
+					}
+					if arg == "--namespace" && i+1 < len(c.Args) && c.Args[i+1] == namespace {
+						return true
+					}
 				}
 			}
 		}
+		continueToken = deps.GetContinue()
+		if continueToken == "" {
+			return false
+		}
 	}
-	return false
+	log.Printf("native supervisor: standalone operator inventory exceeded bounded pages")
+	return true
 }
 
 type nativeSupervisorState struct {
@@ -355,9 +368,13 @@ func (s *server) superviseNative(ctx context.Context, namespace string) error {
 			return err
 		}
 		s.nativeMu.Lock()
-		state.synced = true
+		state.synced = false
 		s.nativeMu.Unlock()
-		err = c.Run(ctx)
+		err = c.RunWithReady(ctx, func() {
+			s.nativeMu.Lock()
+			state.synced = true
+			s.nativeMu.Unlock()
+		})
 		s.nativeMu.Lock()
 		state.synced = false
 		s.nativeMu.Unlock()

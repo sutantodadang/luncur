@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/sutantodadang/luncur/internal/nativemigration"
@@ -41,10 +42,16 @@ func nativeStatusClass(phase string) string { return uiNativeStatus(phase) }
 func (s *server) runtimeTargets(ctx context.Context) (out map[string]nativemigration.Status, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			// Fake dynamic clients may not register the Application list kind.
 			log.Printf("runtime targets unavailable: %v", r)
-			out = map[string]nativemigration.Status{}
-			err = nil
+			if strings.Contains(fmt.Sprint(r), "you must register resource to list kind") {
+				// Minimal fake dynamic clients used by legacy tests do not
+				// register the optional Application list kind.
+				out = map[string]nativemigration.Status{}
+				err = nil
+				return
+			}
+			out = nil
+			err = fmt.Errorf("runtime targets unavailable: %v", r)
 		}
 	}()
 	svc, ok := s.nativeMigrationService()

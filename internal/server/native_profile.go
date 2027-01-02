@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"html/template"
 	"net/http"
+	"strings"
 
 	applicationsrepositories "github.com/sutantodadang/luncur/internal/applications/repositories"
 	applicationsrouters "github.com/sutantodadang/luncur/internal/applications/routers"
@@ -14,8 +16,16 @@ import (
 	historyrouters "github.com/sutantodadang/luncur/internal/history/routers"
 	historyservices "github.com/sutantodadang/luncur/internal/history/services"
 	"github.com/sutantodadang/luncur/internal/kube"
+	"github.com/sutantodadang/luncur/internal/metrics"
+	"github.com/sutantodadang/luncur/internal/native"
+	staticuirouters "github.com/sutantodadang/luncur/internal/staticui/routers"
 	uiliverouters "github.com/sutantodadang/luncur/internal/uilive/routers"
 	uiliveservices "github.com/sutantodadang/luncur/internal/uilive/services"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/dynamic/dynamicinformer"
+	"k8s.io/client-go/tools/cache"
 )
 
 type NativeScope struct {
@@ -31,6 +41,9 @@ type NativeDeps struct {
 	Scopes        []NativeScope
 	Subscriptions uiliveservices.SubscriptionService
 	History       historyservices.HistoryService
+	Registry      *metrics.Registry
+	Health        *NativeHealth
+	Context       context.Context
 	Version       string
 	ExternalIP    string
 }
@@ -40,6 +53,137 @@ type nativeRequestKey struct{}
 func nativeRequest(ctx context.Context) *http.Request {
 	r, _ := ctx.Value(nativeRequestKey{}).(*http.Request)
 	return r
+}
+
+// scopedAccessService enforces the administrator-configured namespace scope
+// before delegating to the caller-bound Kubernetes authorization service.
+type scopedAccessService struct {
+	base   authservices.AccessService
+	scopes map[string]NativeScope
+}
+
+func (s *scopedAccessService) Authorize(ctx context.Context, r *http.Request, scope authservices.Scope) (dynamic.Interface, error) {
+	configured, ok := s.scopes[scope.Namespace]
+	if !ok {
+		return nil, authservices.ErrForbidden
+	}
+	if len(configured.Kinds) > 0 && scope.Resource != "" && !scopeAllowsResource(configured.Kinds, scope.Resource) {
+		return nil, authservices.ErrForbidden
+	}
+	return s.base.Authorize(ctx, r, scope)
+}
+
+func scopeAllowsResource(kinds []string, resource string) bool {
+	resource = strings.ToLower(resource)
+	singular := strings.TrimSuffix(resource, "s")
+	for _, kind := range kinds {
+		k := strings.ToLower(strings.TrimSpace(kind))
+		if k == "*" || k == resource || k == singular {
+			return true
+		}
+	}
+	return false
+}
+
+type publishingRepository struct {
+	applicationsrepositories.Repository
+	publish func(namespace string)
+}
+
+func (r *publishingRepository) Change(ctx context.Context, req applicationsrepositories.ChangeRequest) (*unstructured.Unstructured, error) {
+	obj, err := r.Repository.Change(ctx, req)
+	if err == nil && r.publish != nil {
+		r.publish(req.Scope.Namespace)
+	}
+	return obj, err
+}
+
+type nativeUIApp struct {
+	Name               string
+	UID                string
+	ResourceVersion    string
+	Generation         int64
+	ObservedGeneration int64
+	Image              string
+	Kind               string
+	Phase              string
+	Desired            int64
+	Available          int64
+	Stale              bool
+	Conditions         string
+}
+
+type nativeUIScope struct {
+	Project     string
+	Environment string
+	Namespace   string
+	Apps        []nativeUIApp
+	Error       string
+}
+
+var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>luncur native dashboard</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem("luncur-theme") || "dark";</script>
+<link rel="stylesheet" href="/ui/static/app.css?v={{.AssetHash}}">
+<link rel="stylesheet" href="/ui/static/responsive.css?v={{.AssetHash}}">
+</head>
+<body class="bg-bg text-ink min-h-screen antialiased font-sans">
+<main id="page-content" class="mx-auto max-w-6xl p-4 md:p-8">
+  <header class="mb-6 flex flex-wrap items-baseline justify-between gap-2">
+    <h1 class="text-2xl font-semibold text-inkhi">luncur<span class="text-signal">_</span> <span class="text-base font-normal text-muted">native dashboard</span></h1>
+    <p class="font-mono text-xs text-muted">stateless profile · Kubernetes authoritative</p>
+  </header>
+  {{range .Scopes}}
+  <section class="mb-6 rounded border border-line bg-panel p-4" data-scope="{{.Namespace}}">
+    <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+      <h2 class="text-lg font-semibold text-inkhi">{{.Project}} / {{.Environment}}</h2>
+      <span class="font-mono text-xs text-muted">{{.Namespace}}</span>
+    </div>
+    {{if .Error}}<p class="rounded border border-warn/40 bg-warn/10 p-3 text-sm text-warn">{{.Error}}</p>{{else if .Apps}}
+    <div class="table-scroll overflow-x-auto">
+    <table class="w-full text-left text-sm">
+      <thead><tr class="border-b border-line text-xs uppercase text-muted"><th class="p-2">Application</th><th class="p-2">Phase</th><th class="p-2">Ready</th><th class="p-2">Generation</th><th class="p-2">Image</th><th class="p-2">UID</th></tr></thead>
+      <tbody>
+      {{range .Apps}}
+      <tr class="border-b border-line/60" data-app="{{.Name}}">
+        <td class="p-2 font-medium text-inkhi">{{.Name}}</td>
+        <td class="p-2"><span class="status-pill status-{{if eq .Phase "Ready"}}live{{else if eq .Phase "Failed"}}failed{{else}}deploying{{end}}">{{if .Phase}}{{.Phase}}{{else}}Unknown{{end}}</span>{{if .Stale}} <span class="text-xs text-warn">stale</span>{{end}}</td>
+        <td class="p-2 font-mono">{{.Available}}/{{.Desired}}</td>
+        <td class="p-2 font-mono">{{.ObservedGeneration}}/{{.Generation}}</td>
+        <td class="p-2 font-mono break-all">{{.Image}}</td>
+        <td class="p-2 font-mono text-xs text-muted break-all">{{.UID}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+    </div>
+    {{else}}
+    <p class="text-sm text-muted">No native Applications in scope. Create or inspect them with kubectl.</p>
+    {{end}}
+  </section>
+  {{end}}
+  <footer class="mt-8 font-mono text-xs text-muted">Legacy-only extensions require compatibility mode. Write actions use scoped conditional Kubernetes requests.</footer>
+</main>
+</body>
+</html>
+`))
+
+func writeNativeAuthError(w http.ResponseWriter, err error) {
+	status := http.StatusServiceUnavailable
+	msg := "authorization unavailable"
+	switch {
+	case errors.Is(err, authservices.ErrUnauthenticated):
+		status, msg = http.StatusUnauthorized, "authentication required"
+	case errors.Is(err, authservices.ErrForbidden):
+		status, msg = http.StatusForbidden, "forbidden"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	w.Write([]byte(`<!doctype html><html><head><meta charset="utf-8"><title>luncur</title><link rel="stylesheet" href="/ui/static/app.css"></head><body class="bg-bg text-ink p-8"><h1 class="text-xl font-semibold">` + template.HTMLEscapeString(msg) + `</h1><p class="mt-2 text-sm text-muted">Use a Kubernetes bearer credential authorized for this native scope.</p></body></html>`))
 }
 
 // NewNativeHandler serves the stateless native dashboard profile without a
@@ -52,52 +196,201 @@ func NewNativeHandler(d NativeDeps) (http.Handler, error) {
 			d.Access = authservices.NewKubernetesAccessService(nil)
 		}
 	}
+	scopeMap := map[string]NativeScope{}
+	for _, s := range d.Scopes {
+		if s.Namespace != "" {
+			if s.Project == "" {
+				s.Project = s.Namespace
+			}
+			if s.Environment == "" {
+				s.Environment = "default"
+			}
+			scopeMap[s.Namespace] = s
+		}
+	}
+	access := &scopedAccessService{base: d.Access, scopes: scopeMap}
 	if d.Subscriptions == nil {
 		d.Subscriptions = uiliveservices.NewSubscriptionService()
 	}
+	publish, _ := d.Subscriptions.(interface{ Publish(namespace, kind string) })
+	reg := d.Registry
+	if reg == nil {
+		reg = metrics.NewRegistry()
+	}
+	streams := metrics.NewStreams(reg)
+	health := d.Health
+	if health == nil {
+		health = NewNativeHealth()
+	}
 	allowed := map[string]bool{}
-	for _, s := range d.Scopes {
-		if s.Namespace != "" {
-			allowed[s.Namespace] = true
-		}
+	for ns := range scopeMap {
+		allowed[ns] = true
 	}
 	appService := applicationsservices.NewNativeApplicationService(func(ctx context.Context, scope authservices.Scope) (applicationsrepositories.Repository, error) {
-		if len(allowed) > 0 && !allowed[scope.Namespace] {
+		if !allowed[scope.Namespace] {
 			return nil, authservices.ErrForbidden
 		}
 		r := nativeRequest(ctx)
 		if r == nil {
 			return nil, authservices.ErrUnauthenticated
 		}
-		dyn, err := d.Access.Authorize(ctx, r, scope)
+		dyn, err := access.Authorize(ctx, r, scope)
 		if err != nil {
 			return nil, err
 		}
-		return &applicationsrepositories.KubernetesRepository{Client: dyn}, nil
+		repo := &applicationsrepositories.KubernetesRepository{Client: dyn}
+		if publish != nil {
+			return &publishingRepository{Repository: repo, publish: func(namespace string) { publish.Publish(namespace, "invalidate") }}, nil
+		}
+		return repo, nil
 	})
+
+	// Feed namespace-scoped invalidations from the shared Kubernetes watch.
+	ctx := d.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if publish != nil && d.Kube != nil {
+		if _, dyn := d.Kube.Clients(); dyn != nil {
+			for ns := range allowed {
+				ns := ns
+				go func() {
+					defer func() { _ = recover() }()
+					factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, ns, nil)
+					inf := factory.ForResource(native.ApplicationGVR).Informer()
+					handler := func(any) { publish.Publish(ns, "invalidate") }
+					_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+						AddFunc: func(obj any) { handler(obj) },
+						UpdateFunc: func(old, new any) {
+							oldU, ok1 := old.(metav1.Object)
+							newU, ok2 := new.(metav1.Object)
+							if !ok1 || !ok2 || oldU.GetResourceVersion() != newU.GetResourceVersion() {
+								handler(new)
+							}
+						},
+						DeleteFunc: func(obj any) { handler(obj) },
+					})
+					factory.Start(ctx.Done())
+					if cache.WaitForCacheSync(ctx.Done(), inf.HasSynced) {
+						health.SetCacheSynced(true)
+					} else {
+						health.SetCacheSynced(false)
+					}
+				}()
+			}
+			go func() {
+				<-ctx.Done()
+				health.BeginDrain()
+			}()
+		}
+	}
+
 	mux := http.NewServeMux()
+	mux.Handle("GET /livez", health.Handler())
+	mux.Handle("GET /readyz", health.Handler())
+	mux.Handle("GET /startupz", health.Handler())
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok","profile":"native"}`))
 	})
-	authrouters.RegisterNativeAccessRoutes(mux, authrouters.NativeAccessDependencies{Access: d.Access})
-	applicationsrouters.RegisterRoutes(mux, applicationsrouters.Dependencies{Service: appService, Access: d.Access})
-	uiliverouters.RegisterEventsRoutes(mux, uiliverouters.EventsDependencies{Subscriptions: d.Subscriptions, Access: d.Access})
-	if d.History != nil {
-		historyrouters.RegisterRoutes(mux, historyrouters.Dependencies{Service: d.History, Access: d.Access})
-	}
+	mux.Handle("GET /metrics", reg.Handler())
+	authrouters.RegisterNativeAccessRoutes(mux, authrouters.NativeAccessDependencies{Access: access})
+	applicationsrouters.RegisterRoutes(mux, applicationsrouters.Dependencies{Service: appService, Access: access})
+	uiliverouters.RegisterEventsRoutes(mux, uiliverouters.EventsDependencies{Subscriptions: d.Subscriptions, Access: access, Streams: streams})
+	// Always register the scoped routes so an unconfigured provider returns an
+	// explicit disabled response instead of an indistinguishable 404.
+	historyrouters.RegisterRoutes(mux, historyrouters.Dependencies{Service: d.History, Access: access})
+	staticuirouters.NewRouter(staticuirouters.Dependencies{Service: defaultUIStatic}).RegisterRoutes(mux)
+
 	mux.HandleFunc("GET /ui/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		scopes := make([]NativeScope, 0, len(d.Scopes))
+		seen := map[string]bool{}
+		for _, s := range d.Scopes {
+			if s.Namespace != "" && !seen[s.Namespace] {
+				seen[s.Namespace] = true
+				scopes = append(scopes, s)
+			}
+		}
+		if len(scopes) == 0 {
+			writeNativeAuthError(w, authservices.ErrForbidden)
+			return
+		}
+		var viewScopes []nativeUIScope
+		var firstErr error
+		allowedAny := false
+		for _, sc := range scopes {
+			scope := authservices.Scope{Namespace: sc.Namespace, Group: native.Group, Resource: "applications", Verb: "list"}
+			if _, err := access.Authorize(r.Context(), r, scope); err != nil {
+				firstErr = err
+				if errors.Is(err, authservices.ErrUnauthenticated) || errors.Is(err, authservices.ErrUnavailable) {
+					writeNativeAuthError(w, err)
+					return
+				}
+				continue
+			}
+			allowedAny = true
+			project, env := sc.Project, sc.Environment
+			if project == "" {
+				project = sc.Namespace
+			}
+			if env == "" {
+				env = "default"
+			}
+			uiScope := nativeUIScope{Project: project, Environment: env, Namespace: sc.Namespace}
+			page, err := appService.List(r.Context(), scope, "", 200)
+			if err != nil {
+				if errors.Is(err, authservices.ErrUnauthenticated) || errors.Is(err, authservices.ErrUnavailable) {
+					writeNativeAuthError(w, err)
+					return
+				}
+				if !errors.Is(err, authservices.ErrForbidden) {
+					uiScope.Error = "Unable to read Applications in this scope."
+				}
+				viewScopes = append(viewScopes, uiScope)
+				continue
+			}
+			for _, a := range page.Items {
+				var cond []string
+				for _, raw := range a.Conditions {
+					if m, ok := raw.(map[string]any); ok {
+						if reason, _ := m["reason"].(string); reason != "" {
+							if msg, _ := m["message"].(string); msg != "" {
+								cond = append(cond, reason+": "+msg)
+							} else {
+								cond = append(cond, reason)
+							}
+						}
+					}
+				}
+				uiScope.Apps = append(uiScope.Apps, nativeUIApp{
+					Name: a.Name, UID: a.UID, ResourceVersion: a.ResourceVersion,
+					Generation: a.Generation, ObservedGeneration: a.ObservedGeneration,
+					Image: a.Image, Kind: a.Kind, Phase: a.Phase,
+					Desired: a.DesiredReplicas, Available: a.AvailableReplicas,
+					Stale: a.Stale, Conditions: strings.Join(cond, "; "),
+				})
+			}
+			viewScopes = append(viewScopes, uiScope)
+		}
+		if !allowedAny {
+			if firstErr == nil {
+				firstErr = authservices.ErrForbidden
+			}
+			writeNativeAuthError(w, firstErr)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"profile": "native",
-			"scopes":  d.Scopes,
-			"notice":  "Native profile: use the scoped API or kubectl; legacy-only extensions are unavailable.",
-		})
+		_ = nativeUITemplate.Execute(w, struct {
+			Scopes    []nativeUIScope
+			AssetHash string
+		}{Scopes: viewScopes, AssetHash: staticHash()})
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), nativeRequestKey{}, r)))
-	}), nil
+	})
+	return metrics.ObserveHTTP(reg, handler), nil
 }

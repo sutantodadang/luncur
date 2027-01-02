@@ -55,7 +55,7 @@ func runStartupKubeOperation(timeout time.Duration, operation func(context.Conte
 
 func serveCmd() *cobra.Command {
 	var dbPath, listen, bootstrap, kubeconfig, secretKeyFile, externalIP string
-	var profile, scopeConfig string
+	var profile, scopeConfig, metricsAddr string
 	var auditExportURL string
 	var dataDir, builderImage, registryHost string
 	var sshListen, sshHostKeyFile string
@@ -72,7 +72,10 @@ func serveCmd() *cobra.Command {
 				return fmt.Errorf("--profile must be compat or native")
 			}
 			if profile == "native" {
-				return runNativeProfileServe(cmd.Context(), listen, kubeconfig, scopeConfig, version, externalIP)
+				if metricsAddr == "" {
+					return runNativeProfileServe(cmd.Context(), listen, kubeconfig, scopeConfig, version, externalIP)
+				}
+				return runNativeProfileServeWithMetrics(cmd.Context(), listen, kubeconfig, scopeConfig, version, externalIP, metricsAddr)
 			}
 			var auditExporter auditservices.AuditExporter
 			if auditExportURL != "" {
@@ -271,6 +274,7 @@ func serveCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&profile, "profile", "compat", "server profile: compat (SQLite dashboard) or native (stateless native dashboard)")
 	cmd.Flags().StringVar(&scopeConfig, "scope-config", "", "native profile scope mapping YAML/JSON file")
+	cmd.Flags().StringVar(&metricsAddr, "metrics-address", "", "Optional private Prometheus metrics listen address (native profile)")
 	cmd.Flags().StringVar(&dbPath, "db", "luncur.db", "path to SQLite database")
 	cmd.Flags().StringVar(&listen, "listen", ":8080", "listen address")
 	cmd.Flags().StringVar(&bootstrap, "bootstrap-admin", "",

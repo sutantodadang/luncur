@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sutantodadang/luncur/internal/kube"
+	"github.com/sutantodadang/luncur/internal/metrics"
 	"github.com/sutantodadang/luncur/internal/server"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/yaml"
@@ -42,6 +43,10 @@ func loadNativeScopes(path string) ([]server.NativeScope, error) {
 // opening SQLite, loading the sealer, enabling SSH push, starting certificates,
 // backups, migration or embedded controllers.
 func runNativeProfileServe(ctx context.Context, listen, kubeconfig, scopeConfig, version, externalIP string) error {
+	return runNativeProfileServeWithMetrics(ctx, listen, kubeconfig, scopeConfig, version, externalIP, "")
+}
+
+func runNativeProfileServeWithMetrics(ctx context.Context, listen, kubeconfig, scopeConfig, version, externalIP, metricsAddr string) error {
 	scopes, err := loadNativeScopes(scopeConfig)
 	if err != nil {
 		return err
@@ -57,16 +62,27 @@ func runNativeProfileServe(ctx context.Context, listen, kubeconfig, scopeConfig,
 	if err != nil {
 		return fmt.Errorf("native profile kubernetes client: %w", err)
 	}
+	reg := metrics.NewRegistry()
+	if cfg := kc.RestConfig(); cfg != nil {
+		metrics.InstrumentRestConfig(cfg, reg)
+	}
 	handler, err := server.NewNativeHandler(server.NativeDeps{
-		Kube: kc, Scopes: scopes, Version: version, ExternalIP: externalIP,
+		Kube: kc, Scopes: scopes, Registry: reg, Version: version, ExternalIP: externalIP,
 	})
 	if err != nil {
 		return err
 	}
+	if metricsAddr != "" {
+		go func() {
+			if err := metrics.Serve(ctx, metricsAddr, reg.Handler()); err != nil && ctx.Err() == nil {
+				log.Printf("native panel metrics listener: %v", err)
+			}
+		}()
+	}
 	srv := &http.Server{
 		Addr: listen, Handler: handler,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 30 * time.Second, IdleTimeout: 120 * time.Second,
+		WriteTimeout: 0, IdleTimeout: 120 * time.Second,
 	}
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

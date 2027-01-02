@@ -28,7 +28,7 @@ func NewNativeApplicationService(factory RepositoryFactory) *NativeApplicationSe
 func viewOf(obj *unstructured.Unstructured) View {
 	v := View{
 		Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: string(obj.GetUID()),
-		Generation: obj.GetGeneration(),
+		ResourceVersion: obj.GetResourceVersion(), Generation: obj.GetGeneration(),
 	}
 	image, _, _ := unstructured.NestedString(obj.Object, "spec", "image")
 	v.Image = image
@@ -105,6 +105,9 @@ func (s *NativeApplicationService) Change(ctx context.Context, c Change) (View, 
 	if c.Scope.Namespace == "" {
 		return View{}, fmt.Errorf("%w: namespace required", ErrInvalid)
 	}
+	if c.Operation != "create" && (c.UID == "" || c.ResourceVersion == "") {
+		return View{}, fmt.Errorf("%w: uid and resourceVersion preconditions are required", ErrInvalid)
+	}
 	r, err := s.repo(ctx, c.Scope)
 	if err != nil {
 		return View{}, err
@@ -123,7 +126,7 @@ func (s *NativeApplicationService) Change(ctx context.Context, c Change) (View, 
 		return View{}, err
 	}
 	if c.Operation == "delete" {
-		return View{Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: string(obj.GetUID())}, nil
+		return View{Namespace: obj.GetNamespace(), Name: obj.GetName(), UID: string(obj.GetUID()), ResourceVersion: obj.GetResourceVersion()}, nil
 	}
 	return viewOf(obj), nil
 }

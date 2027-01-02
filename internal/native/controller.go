@@ -60,6 +60,16 @@ func NewWithMetrics(client dynamic.Interface, namespace string, routes bool, wor
 }
 
 func (c *Controller) Run(ctx context.Context) error {
+	return c.run(ctx, nil)
+}
+
+// RunWithReady runs the controller and calls ready only after every informer
+// cache has synced and workers are about to start.
+func (c *Controller) RunWithReady(ctx context.Context, ready func()) error {
+	return c.run(ctx, ready)
+}
+
+func (c *Controller) run(ctx context.Context, ready func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer c.queue.ShutDown()
@@ -132,6 +142,9 @@ func (c *Controller) Run(ctx context.Context) error {
 		return fmt.Errorf("native controller: informer sync failed")
 	}
 	c.m.InformerSynced(time.Since(syncStart))
+	if ready != nil {
+		ready()
+	}
 	var wg sync.WaitGroup
 	for i := 0; i < c.workers; i++ {
 		wg.Add(1)

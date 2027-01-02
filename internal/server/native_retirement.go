@@ -4,14 +4,17 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/sutantodadang/luncur/internal/nativemigration"
 	"github.com/sutantodadang/luncur/internal/store"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 )
 
 // retirementEligible is a necessary ownership/readiness filter. Callers must
@@ -124,19 +127,187 @@ func restoreAliasService(ctx context.Context, s *server, namespace, name string,
 	return nil
 }
 
-func (s *server) hasVerifiedRoute(ctx context.Context, namespace, name string) bool {
+type retirementTarget struct {
+	kind string
+	name string
+	uid  types.UID
+	rv   string
+}
+
+func (s *server) verifiedHTTPRoute(ctx context.Context, namespace, name, serviceName string, servicePort int32, serviceUID types.UID) error {
 	_, dyn := s.kube.Clients()
 	if dyn == nil {
+		return fmt.Errorf("dynamic kubernetes client unavailable")
+	}
+	routes := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+	route, err := dyn.Resource(routes).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if route.GetUID() == "" || route.GetDeletionTimestamp() != nil || route.GetGeneration() <= 0 {
+		return fmt.Errorf("HTTPRoute is not persisted or is terminating")
+	}
+	parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
+	if len(parents) == 0 {
+		return fmt.Errorf("HTTPRoute has no expected Gateway parent")
+	}
+	statusParents, _, _ := unstructured.NestedSlice(route.Object, "status", "parents")
+	parentProof := func(ref map[string]any) bool {
+		pns, _ := ref["namespace"].(string)
+		if pns == "" {
+			pns = namespace
+		}
+		pname, _ := ref["name"].(string)
+		if pname == "" {
+			return false
+		}
+		for _, raw := range statusParents {
+			p, _ := raw.(map[string]any)
+			if p == nil {
+				continue
+			}
+			pr, _ := p["parentRef"].(map[string]any)
+			rns, _ := pr["namespace"].(string)
+			if rns == "" {
+				rns = namespace
+			}
+			if pr["name"] != pname || rns != pns {
+				continue
+			}
+			accepted, resolved := false, false
+			list, _, _ := unstructured.NestedSlice(p, "conditions")
+			for _, cr := range list {
+				c, _ := cr.(map[string]any)
+				if c == nil || c["status"] != "True" {
+					continue
+				}
+				gen, _, _ := unstructured.NestedInt64(c, "observedGeneration")
+				if gen != route.GetGeneration() {
+					continue
+				}
+				switch c["type"] {
+				case "Accepted":
+					accepted = true
+				case "ResolvedRefs":
+					resolved = true
+				}
+			}
+			if accepted && resolved {
+				return true
+			}
+		}
 		return false
 	}
-	ingresses := schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
-	httproutes := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
-	for _, gvr := range []schema.GroupVersionResource{ingresses, httproutes} {
-		if obj, err := dyn.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil && obj != nil {
-			return true
+	for _, raw := range parents {
+		ref, _ := raw.(map[string]any)
+		if !parentProof(ref) {
+			return fmt.Errorf("HTTPRoute parent is not currently Accepted and ResolvedRefs")
 		}
 	}
-	return false
+	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+	if len(rules) == 0 {
+		return fmt.Errorf("HTTPRoute has no backend rule")
+	}
+	targetFound := false
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		refs, _, _ := unstructured.NestedSlice(rule, "backendRefs")
+		if len(refs) == 0 {
+			return fmt.Errorf("HTTPRoute rule has no backend")
+		}
+		for _, br := range refs {
+			ref, _ := br.(map[string]any)
+			if ref == nil || ref["name"] != serviceName {
+				return fmt.Errorf("HTTPRoute backend does not target the application Service")
+			}
+			if kind, _ := ref["kind"].(string); kind != "" && kind != "Service" {
+				return fmt.Errorf("HTTPRoute backend is not a Service")
+			}
+			if ns, _ := ref["namespace"].(string); ns != "" && ns != namespace {
+				return fmt.Errorf("HTTPRoute backend is outside the application namespace")
+			}
+			if servicePort > 0 {
+				port, _, _ := unstructured.NestedInt64(ref, "port")
+				if port != int64(servicePort) {
+					return fmt.Errorf("HTTPRoute backend port does not match the application Service")
+				}
+			}
+			targetFound = true
+		}
+	}
+	if !targetFound {
+		return fmt.Errorf("HTTPRoute does not target the application Service")
+	}
+	// EndpointSlice ownership and ready target proof must match the live Service UID.
+	slicesGVR := schema.GroupVersionResource{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}
+	slices, err := dyn.Resource(slicesGVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: "kubernetes.io/service-name=" + serviceName, Limit: 500})
+	if err != nil {
+		return fmt.Errorf("list EndpointSlices: %w", err)
+	}
+	if slices.GetContinue() != "" || len(slices.Items) > 500 {
+		return fmt.Errorf("EndpointSlice inventory exceeds readiness limit")
+	}
+	ready := 0
+	for i := range slices.Items {
+		slice := &slices.Items[i]
+		if slice.GetDeletionTimestamp() != nil {
+			continue
+		}
+		ownerOK := false
+		for _, ref := range slice.GetOwnerReferences() {
+			if ref.APIVersion == "v1" && ref.Kind == "Service" && ref.Name == serviceName && ref.UID == serviceUID {
+				ownerOK = true
+				break
+			}
+		}
+		if !ownerOK {
+			return fmt.Errorf("EndpointSlice has unexpected Service ownership")
+		}
+		eps, _, _ := unstructured.NestedSlice(slice.Object, "endpoints")
+		for _, raw := range eps {
+			ep, _ := raw.(map[string]any)
+			cond, _ := ep["conditions"].(map[string]any)
+			target, _ := ep["targetRef"].(map[string]any)
+			addresses, _, _ := unstructured.NestedStringSlice(ep, "addresses")
+			if cond["ready"] == true && cond["terminating"] != true && cond["serving"] != false &&
+				target["kind"] == "Pod" && target["namespace"] == namespace && len(addresses) > 0 && target["uid"] != "" && target["uid"] != nil {
+				ready++
+			}
+		}
+	}
+	if ready == 0 {
+		return fmt.Errorf("HTTPRoute has no ready EndpointSlice target")
+	}
+	return nil
+}
+
+func (s *server) hasVerifiedRoute(ctx context.Context, namespace, name string, servicePort int32, serviceUID types.UID) error {
+	_, dyn := s.kube.Clients()
+	if dyn == nil {
+		return fmt.Errorf("dynamic kubernetes client unavailable")
+	}
+	if err := s.verifiedHTTPRoute(ctx, namespace, name, name, servicePort, serviceUID); err != nil {
+		return err
+	}
+	ingresses := schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
+	_, ingErr := dyn.Resource(ingresses).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	hasIngress := ingErr == nil
+	if ingErr != nil && !apierrors.IsNotFound(ingErr) {
+		return ingErr
+	}
+	routes := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+	_, routeErr := dyn.Resource(routes).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	hasRoute := routeErr == nil
+	if routeErr != nil && !apierrors.IsNotFound(routeErr) {
+		return routeErr
+	}
+	if !hasIngress && !hasRoute {
+		return fmt.Errorf("public route is not verified")
+	}
+	return nil
 }
 
 func (s *server) nativePodsReady(ctx context.Context, namespace, uid string) bool {
@@ -155,41 +326,44 @@ func (s *server) nativePodsReady(ctx context.Context, namespace, uid string) boo
 	return false
 }
 
-func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a store.App, st nativemigration.Status) error {
+func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a store.App, st nativemigration.Status) ([]retirementTarget, error) {
 	if !retirementEligible(st) {
-		return fmt.Errorf("status is not retirement eligible")
+		return nil, fmt.Errorf("status is not retirement eligible")
 	}
 	if st.Namespace != env.Namespace || st.Name != a.Name {
-		return fmt.Errorf("native target is not the same owned namespace")
+		return nil, fmt.Errorf("native target is not the same owned namespace")
 	}
 	obj, err := s.nativeApplication(ctx, env.Namespace, a.Name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if string(obj.GetUID()) != st.UID || obj.GetDeletionTimestamp() != nil {
-		return fmt.Errorf("native target identity or lifecycle changed")
+		return nil, fmt.Errorf("native target identity or lifecycle changed")
 	}
 	if obj.GetLabels()["app.kubernetes.io/managed-by"] != "luncur" || obj.GetAnnotations()[nativeSourceAnnotation] != env.Namespace+"/"+a.Name {
-		return fmt.Errorf("native target ownership changed")
+		return nil, fmt.Errorf("native target ownership changed")
 	}
 	if obj.GetGeneration() != st.Generation {
-		return fmt.Errorf("native target generation changed")
+		return nil, fmt.Errorf("native target generation changed")
 	}
-	cs, _ := s.kube.Clients()
+	cs, dyn := s.kube.Clients()
 	if cs == nil {
-		return fmt.Errorf("kubernetes typed client unavailable")
+		return nil, fmt.Errorf("kubernetes typed client unavailable")
 	}
+	var proof []retirementTarget
 	hasDeployment := false
-	if _, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
+	if dep, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
 		hasDeployment = true
+		proof = append(proof, retirementTarget{kind: "Deployment", name: dep.Name, uid: dep.UID, rv: dep.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {
-		return err
+		return nil, err
 	}
 	hasCron := false
-	if _, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
+	if cj, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
 		hasCron = true
+		proof = append(proof, retirementTarget{kind: "CronJob", name: cj.Name, uid: cj.UID, rv: cj.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {
-		return err
+		return nil, err
 	}
 	kind := a.Kind
 	if kind == "" {
@@ -198,39 +372,43 @@ func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a 
 	switch kind {
 	case "cron":
 		if !hasCron {
-			return fmt.Errorf("legacy CronJob missing")
+			return nil, fmt.Errorf("legacy CronJob missing")
 		}
 		nativeCron, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, "native-"+a.Name, metav1.GetOptions{})
 		if err != nil {
-			return fmt.Errorf("native schedule not found: %w", err)
+			return nil, fmt.Errorf("native schedule not found: %w", err)
 		}
 		legacy, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if legacy.Spec.Suspend == nil || !*legacy.Spec.Suspend || nativeCron.Spec.Schedule != legacy.Spec.Schedule {
-			return fmt.Errorf("cron schedule transition is not verified")
+			return nil, fmt.Errorf("cron schedule transition is not verified")
 		}
 	case "worker":
 		if !hasDeployment {
-			return fmt.Errorf("legacy Deployment missing")
+			return nil, fmt.Errorf("legacy Deployment missing")
 		}
 		if !s.nativePodsReady(ctx, env.Namespace, st.UID) {
-			return fmt.Errorf("native worker has no ready pod")
+			return nil, fmt.Errorf("native worker has no ready pod")
 		}
 	default:
 		if !hasDeployment {
-			return fmt.Errorf("legacy Deployment missing")
+			return nil, fmt.Errorf("legacy Deployment missing")
 		}
 		svc, err := cs.CoreV1().Services(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
 		if err != nil {
-			return fmt.Errorf("alias Service missing: %w", err)
+			return nil, fmt.Errorf("alias Service missing: %w", err)
 		}
 		if svc.Spec.Selector["luncur.dev/application-uid"] != st.UID {
-			return fmt.Errorf("alias Service selector still points elsewhere")
+			return nil, fmt.Errorf("alias Service selector still points elsewhere")
 		}
-		eps, err := cs.CoreV1().Endpoints(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
+		port := int32(0)
+		if len(svc.Spec.Ports) > 0 {
+			port = svc.Spec.Ports[0].Port
+		}
 		ready := false
+		eps, err := cs.CoreV1().Endpoints(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
 		if err == nil {
 			for _, subset := range eps.Subsets {
 				if len(subset.Addresses) > 0 {
@@ -243,106 +421,167 @@ func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a 
 			ready = s.nativePodsReady(ctx, env.Namespace, st.UID)
 		}
 		if !ready {
-			return fmt.Errorf("alias Service has no ready endpoint")
+			return nil, fmt.Errorf("alias Service has no ready endpoint")
 		}
-		if !a.Internal && !s.hasVerifiedRoute(ctx, env.Namespace, a.Name) {
-			return fmt.Errorf("public route is not verified")
+		if !a.Internal {
+			if err := s.hasVerifiedRoute(ctx, env.Namespace, a.Name, port, svc.UID); err != nil {
+				return nil, fmt.Errorf("public route is not verified: %w", err)
+			}
 		}
 	}
-	return nil
+	// Capture optional children and source tracks once, before cutover effects.
+	if dep, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, canaryName(a.Name), metav1.GetOptions{}); err == nil {
+		proof = append(proof, retirementTarget{kind: "Deployment", name: dep.Name, uid: dep.UID, rv: dep.ResourceVersion})
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	if hpa, err := cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
+		proof = append(proof, retirementTarget{kind: "HorizontalPodAutoscaler", name: hpa.Name, uid: hpa.UID, rv: hpa.ResourceVersion})
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	if pdb, err := cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
+		proof = append(proof, retirementTarget{kind: "PodDisruptionBudget", name: pdb.Name, uid: pdb.UID, rv: pdb.ResourceVersion})
+	} else if !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	if dyn != nil {
+		for _, item := range []struct {
+			kind, name string
+			gvr        schema.GroupVersionResource
+		}{
+			{"IngressRoute", splitName(a.Name) + "-web", schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}},
+			{"IngressRoute", splitName(a.Name) + "-websecure", schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}},
+			{"TraefikService", splitName(a.Name), schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "traefikservices"}},
+		} {
+			obj, err := dyn.Resource(item.gvr).Namespace(env.Namespace).Get(ctx, item.name, metav1.GetOptions{})
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			proof = append(proof, retirementTarget{kind: item.kind, name: item.name, uid: obj.GetUID(), rv: obj.GetResourceVersion()})
+		}
+	}
+	return proof, nil
+}
+
+func (s *server) retirementCurrentIdentity(ctx context.Context, cs kubernetes.Interface, namespace string, target retirementTarget) (types.UID, string, error) {
+	switch target.kind {
+	case "Deployment":
+		o, err := cs.AppsV1().Deployments(namespace).Get(ctx, target.name, metav1.GetOptions{})
+		if err != nil {
+			return "", "", err
+		}
+		return o.UID, o.ResourceVersion, nil
+	case "CronJob":
+		o, err := cs.BatchV1().CronJobs(namespace).Get(ctx, target.name, metav1.GetOptions{})
+		if err != nil {
+			return "", "", err
+		}
+		return o.UID, o.ResourceVersion, nil
+	case "HorizontalPodAutoscaler":
+		o, err := cs.AutoscalingV2().HorizontalPodAutoscalers(namespace).Get(ctx, target.name, metav1.GetOptions{})
+		if err != nil {
+			return "", "", err
+		}
+		return o.UID, o.ResourceVersion, nil
+	case "PodDisruptionBudget":
+		o, err := cs.PolicyV1().PodDisruptionBudgets(namespace).Get(ctx, target.name, metav1.GetOptions{})
+		if err != nil {
+			return "", "", err
+		}
+		return o.UID, o.ResourceVersion, nil
+	case "IngressRoute", "TraefikService":
+		_, dyn := s.kube.Clients()
+		if dyn == nil {
+			return "", "", fmt.Errorf("dynamic client unavailable")
+		}
+		gvr := schema.GroupVersionResource{Group: "traefik.io", Version: "v1alpha1", Resource: "ingressroutes"}
+		if target.kind == "TraefikService" {
+			gvr.Resource = "traefikservices"
+		}
+		o, err := dyn.Resource(gvr).Namespace(namespace).Get(ctx, target.name, metav1.GetOptions{})
+		if err != nil {
+			return "", "", err
+		}
+		return o.GetUID(), o.GetResourceVersion(), nil
+	default:
+		return "", "", fmt.Errorf("unsupported target kind %s", target.kind)
+	}
 }
 
 // retireLegacyWorkload removes the old Deployment/CronJob/HPA/PDB only after
 // the native cutover is verified. Failure leaves the source intact for the
 // next sweep and reports pending cleanup.
-func (s *server) retireLegacyWorkload(ctx context.Context, env store.Environment, a store.App) {
+func (s *server) retireLegacyWorkload(ctx context.Context, env store.Environment, a store.App) error {
 	if s.kube == nil {
-		return
+		return nil
 	}
 	targets, err := s.runtimeTargets(ctx)
 	if err != nil {
 		log.Printf("native retire %s/%s: pending cleanup: target lookup unavailable: %v", env.Namespace, a.Name, err)
-		return
+		return fmt.Errorf("pending cleanup: target lookup unavailable: %w", err)
 	}
 	st, ok := targets[env.Namespace+"/"+a.Name]
 	if !ok {
-		return
+		return nil
 	}
-	if err := s.verifyRetirement(ctx, env, a, st); err != nil {
+	proof, err := s.verifyRetirement(ctx, env, a, st)
+	if err != nil {
 		log.Printf("native retire %s/%s: pending cleanup: %v", env.Namespace, a.Name, err)
-		return
+		return fmt.Errorf("pending cleanup: %w", err)
 	}
 	cs, _ := s.kube.Clients()
 	if cs == nil {
-		return
+		return fmt.Errorf("pending cleanup: kubernetes typed client unavailable")
 	}
-	deleteTyped := func(kind, name string, getUID func() (string, string, error), del func(metav1.DeleteOptions) error) {
-		uid, rv, err := getUID()
-		if apierrors.IsNotFound(err) {
-			return
+	var errs []string
+	for _, target := range proof {
+		if target.uid == "" || target.rv == "" {
+			errs = append(errs, fmt.Sprintf("%s/%s missing captured identity", target.kind, target.name))
+			continue
 		}
-		if err != nil {
-			log.Printf("native retire %s/%s %s/%s: %v", env.Namespace, a.Name, kind, name, err)
-			return
+		// Re-read before each delete and stop on any ownership or version
+		// drift. The delete precondition remains bound to the identity captured
+		// before cutover, never to the replacement just observed.
+		curUID, curRV, getErr := s.retirementCurrentIdentity(ctx, cs, env.Namespace, target)
+		if apierrors.IsNotFound(getErr) {
+			continue
 		}
-		err = del(metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: ptrUID(uid), ResourceVersion: ptrString(rv)}})
-		if err != nil && !apierrors.IsNotFound(err) {
-			log.Printf("native retire %s/%s %s/%s: %v", env.Namespace, a.Name, kind, name, err)
+		if getErr != nil {
+			errs = append(errs, fmt.Sprintf("%s/%s: %v", target.kind, target.name, getErr))
+			continue
+		}
+		if curUID != target.uid || curRV != target.rv {
+			errs = append(errs, fmt.Sprintf("%s/%s identity or version changed", target.kind, target.name))
+			continue
+		}
+		opts := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &target.uid, ResourceVersion: &target.rv}}
+		var delErr error
+		switch target.kind {
+		case "Deployment":
+			delErr = cs.AppsV1().Deployments(env.Namespace).Delete(ctx, target.name, opts)
+		case "CronJob":
+			delErr = cs.BatchV1().CronJobs(env.Namespace).Delete(ctx, target.name, opts)
+		case "HorizontalPodAutoscaler":
+			delErr = cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Delete(ctx, target.name, opts)
+		case "PodDisruptionBudget":
+			delErr = cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Delete(ctx, target.name, opts)
+		case "IngressRoute", "TraefikService":
+			delErr = s.kube.DeleteObjectIfUnchanged(ctx, env.Namespace, target.kind, target.name, target.uid, target.rv)
+		default:
+			delErr = fmt.Errorf("unsupported target kind %s", target.kind)
+		}
+		if delErr != nil && !apierrors.IsNotFound(delErr) {
+			errs = append(errs, fmt.Sprintf("%s/%s: %v", target.kind, target.name, delErr))
 		}
 	}
-	deleteTyped("Deployment", a.Name, func() (string, string, error) {
-		o, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
-		if err != nil {
-			return "", "", err
-		}
-		return string(o.UID), o.ResourceVersion, nil
-	}, func(o metav1.DeleteOptions) error {
-		return cs.AppsV1().Deployments(env.Namespace).Delete(ctx, a.Name, o)
-	})
-	deleteTyped("Deployment", canaryName(a.Name), func() (string, string, error) {
-		o, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, canaryName(a.Name), metav1.GetOptions{})
-		if err != nil {
-			return "", "", err
-		}
-		return string(o.UID), o.ResourceVersion, nil
-	}, func(o metav1.DeleteOptions) error {
-		return cs.AppsV1().Deployments(env.Namespace).Delete(ctx, canaryName(a.Name), o)
-	})
-	deleteTyped("CronJob", a.Name, func() (string, string, error) {
-		o, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
-		if err != nil {
-			return "", "", err
-		}
-		return string(o.UID), o.ResourceVersion, nil
-	}, func(o metav1.DeleteOptions) error {
-		return cs.BatchV1().CronJobs(env.Namespace).Delete(ctx, a.Name, o)
-	})
-	deleteTyped("HPA", a.Name, func() (string, string, error) {
-		o, err := cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
-		if err != nil {
-			return "", "", err
-		}
-		return string(o.UID), o.ResourceVersion, nil
-	}, func(o metav1.DeleteOptions) error {
-		return cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Delete(ctx, a.Name, o)
-	})
-	deleteTyped("PDB", a.Name, func() (string, string, error) {
-		o, err := cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
-		if err != nil {
-			return "", "", err
-		}
-		return string(o.UID), o.ResourceVersion, nil
-	}, func(o metav1.DeleteOptions) error {
-		return cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Delete(ctx, a.Name, o)
-	})
-	_ = s.kube.DeleteObject(ctx, env.Namespace, "IngressRoute", splitName(a.Name)+"-web")
-	_ = s.kube.DeleteObject(ctx, env.Namespace, "IngressRoute", splitName(a.Name)+"-websecure")
-	_ = s.kube.DeleteObject(ctx, env.Namespace, "TraefikService", splitName(a.Name))
+	if len(errs) > 0 {
+		msg := strings.Join(errs, "; ")
+		log.Printf("native retire %s/%s: pending cleanup: %s", env.Namespace, a.Name, msg)
+		return fmt.Errorf("pending cleanup: %s", msg)
+	}
+	return nil
 }
-
-func ptrUID(uid string) *types.UID {
-	u := types.UID(uid)
-	return &u
-}
-
-func ptrString(v string) *string { return &v }

@@ -12,6 +12,7 @@ type View struct {
 	Namespace          string `json:"namespace"`
 	Name               string `json:"name"`
 	UID                string `json:"uid"`
+	ResourceVersion    string `json:"resourceVersion,omitempty"`
 	Image              string `json:"image,omitempty"`
 	Kind               string `json:"kind,omitempty"`
 	Generation         int64  `json:"generation"`

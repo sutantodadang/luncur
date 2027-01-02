@@ -6,9 +6,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/sutantodadang/luncur/internal/history/repositories"
@@ -22,6 +25,16 @@ type ScopedHistoryService struct {
 	Now       func() time.Time
 	// Disabled returns explicit disabled/unavailable instead of guessing.
 	Disabled bool
+	// ResolveDigest optionally returns the reviewed sha256 digest for the
+	// referenced artifact. Artifact providers may also implement the optional
+	// DigestProvider interface below.
+	ResolveDigest func(ctx context.Context, ref native.ReleaseRef, artifact string) (string, error)
+}
+
+// DigestProvider is an optional repository capability. When present, Stream
+// verifies bytes against the referenced sha256 before writing to the caller.
+type DigestProvider interface {
+	Digest(ctx context.Context, release, artifact string) (string, error)
 }
 
 type cursor struct {
@@ -123,10 +136,44 @@ func (s *ScopedHistoryService) Stream(ctx context.Context, ref native.ReleaseRef
 	if s.Disabled || s.Artifacts == nil {
 		return ErrDisabled
 	}
-	if ref.Name == "" || ref.UID == "" || uri == "" {
+	if ref.Name == "" || ref.UID == "" || uri == "" || dst == nil {
 		return fmt.Errorf("%w: release reference and artifact required", ErrInvalid)
 	}
-	if err := s.Artifacts.Fetch(ctx, ref.Name, uri, dst); err != nil {
+	expected := ""
+	if s.ResolveDigest != nil {
+		digest, err := s.ResolveDigest(ctx, ref, uri)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+		expected = strings.ToLower(strings.TrimPrefix(digest, "sha256:"))
+	} else if provider, ok := s.Artifacts.(DigestProvider); ok {
+		digest, err := provider.Digest(ctx, ref.Name, uri)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+		expected = strings.ToLower(strings.TrimPrefix(digest, "sha256:"))
+	}
+	tmp, err := os.CreateTemp("", "luncur-artifact-*")
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+	hash := sha256.New()
+	if err := s.Artifacts.Fetch(ctx, ref.Name, uri, io.MultiWriter(tmp, hash)); err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if expected != "" {
+		if hex.EncodeToString(hash.Sum(nil)) != expected {
+			return fmt.Errorf("%w: artifact checksum mismatch", ErrUnavailable)
+		}
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if _, err := io.Copy(dst, tmp); err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	return nil

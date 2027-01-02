@@ -197,16 +197,16 @@ func TestRetireLegacyWorkloadDeletesOldResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.cs.AppsV1().Deployments(f.env.Namespace).Create(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web-canary", Namespace: f.env.Namespace}}, metav1.CreateOptions{}); err != nil {
+	if _, err := f.cs.AppsV1().Deployments(f.env.Namespace).Create(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web-canary", Namespace: f.env.Namespace, UID: "legacy-canary-uid", ResourceVersion: "1"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.cs.BatchV1().CronJobs(f.env.Namespace).Create(t.Context(), &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace}}, metav1.CreateOptions{}); err != nil {
+	if _, err := f.cs.BatchV1().CronJobs(f.env.Namespace).Create(t.Context(), &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace, UID: "legacy-uid", ResourceVersion: "1"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.cs.AutoscalingV2().HorizontalPodAutoscalers(f.env.Namespace).Create(t.Context(), &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace}}, metav1.CreateOptions{}); err != nil {
+	if _, err := f.cs.AutoscalingV2().HorizontalPodAutoscalers(f.env.Namespace).Create(t.Context(), &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace, UID: "legacy-uid", ResourceVersion: "1"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.cs.PolicyV1().PodDisruptionBudgets(f.env.Namespace).Create(t.Context(), &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace}}, metav1.CreateOptions{}); err != nil {
+	if _, err := f.cs.PolicyV1().PodDisruptionBudgets(f.env.Namespace).Create(t.Context(), &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace, UID: "legacy-uid", ResourceVersion: "1"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	seedEligibleNative(t, f)

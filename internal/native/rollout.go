@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -142,14 +143,21 @@ func (c *Controller) removeCandidateChild(ctx context.Context, resource string, 
 	r := c.resource(gvr)
 	name := candidateName(app)
 	obj, err := r.Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
+	if apierrors.IsNotFound(err) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if !ownedBy(obj, app) {
-		return nil
+		return fmt.Errorf("refusing to remove unowned candidate %s %s", gvr.Resource, name)
 	}
 	uid, rv := obj.GetUID(), obj.GetResourceVersion()
-	return r.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+	err = r.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
 }
 
 // reconcileRollout drives optional progressive delivery from the Application
@@ -181,6 +189,8 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	var stableDep *unstructured.Unstructured
 	if existing, e := c.resource(deploymentGVR).Get(ctx, childName(app), metav1.GetOptions{}); e == nil {
 		stableDep = existing
+	} else if !apierrors.IsNotFound(e) {
+		return state{}, e
 	}
 	if len(ro) == 0 || rolloutString(ro, "candidateImage") != spec.Image || rolloutString(ro, "strategy") != strategy {
 		stableImage := spec.Image
@@ -190,7 +200,7 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 			}
 		}
 		ro = map[string]any{
-			"strategy": strategy, "step": int64(0), "weight": int64(steps[0]),
+			"strategy": strategy, "step": int64(0), "weight": int64(0),
 			"phase": "Progressing", "stableImage": stableImage, "candidateImage": spec.Image,
 			"startedAt": nowText, "updatedAt": nowText,
 		}
@@ -207,7 +217,6 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	if strategy == "bluegreen" && spec.Rollout.KeepSeconds > 0 && spec.Rollout.IntervalSeconds == 0 {
 		interval = time.Duration(spec.Rollout.KeepSeconds) * time.Second
 	}
-	steps = spec.Rollout.Steps
 	step := rolloutInt(ro, "step")
 	if step < 0 {
 		step = 0
@@ -215,35 +224,13 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	if step >= len(steps) {
 		step = len(steps) - 1
 	}
-	weight := steps[step]
-	if len(steps) == 0 {
-		weight = 100
-	}
 	ro["step"] = int64(step)
-	ro["weight"] = int64(weight)
 	decision := rolloutString(ro, "decision")
 	if spec.Rollout.Decision != "" {
 		decision = spec.Rollout.Decision
 	}
 	if ann := app.GetAnnotations()["luncur.dev/rollout-decision"]; ann != "" {
 		decision = ann
-	}
-	abort := func(reason string) (state, error) {
-		if c.routes && spec.Route != nil {
-			if _, e := c.apply(ctx, routeGVR, app, renderRoute(app, spec)); e != nil {
-				return state{}, e
-			}
-		}
-		_ = c.removeCandidateChild(ctx, "deployment", app)
-		_ = c.removeCandidateChild(ctx, "service", app)
-		ro["phase"] = "Aborted"
-		ro["decision"] = "abort"
-		ro["updatedAt"] = nowText
-		ro["message"] = reason
-		return state{phase: "Ready", reason: "RolloutAborted", message: reason, desired: spec.replicas(), ready: spec.replicas(), image: stableImage, rollout: ro}, nil
-	}
-	if decision == "abort" && rolloutString(ro, "phase") != "Done" && rolloutString(ro, "phase") != "Aborted" {
-		return abort("rollout aborted by request")
 	}
 
 	stableSpec := spec
@@ -262,14 +249,86 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	if _, err := c.apply(ctx, serviceGVR, app, renderService(app, spec)); err != nil {
 		return state{}, err
 	}
-	// An interrupted promotion may already have changed the live stable
-	// Deployment. Detect that effect before deciding to roll back to old image.
-	promoting := rolloutString(ro, "decision") == "promote" || rolloutString(ro, "phase") == "Promoting" || deploymentImage(stableDep) == candidateImage
-	if decision == "promote" && !promoting {
-		promoting = true
-		ro["decision"] = "promote"
+	cleanupCandidates := func() error {
+		var errs []error
+		if err := c.removeCandidateChild(ctx, "deployment", app); err != nil {
+			errs = append(errs, err)
+		}
+		if err := c.removeCandidateChild(ctx, "service", app); err != nil {
+			errs = append(errs, err)
+		}
+		if len(errs) > 0 {
+			return fmt.Errorf("candidate cleanup pending: %v", errs)
+		}
+		return nil
 	}
-	if promoting {
+	restoreStableRoute := func() error {
+		if !c.routes || spec.Route == nil {
+			return nil
+		}
+		routeObj, err := c.apply(ctx, routeGVR, app, renderRoute(app, spec))
+		if err != nil {
+			return err
+		}
+		refs, found, _ := unstructured.NestedSlice(routeObj.Object, "spec", "rules")
+		if !found || len(refs) != 1 {
+			return fmt.Errorf("stable route is not restored")
+		}
+		rule, _ := refs[0].(map[string]any)
+		backends, _ := rule["backendRefs"].([]any)
+		if len(backends) != 1 {
+			return fmt.Errorf("stable route still has multiple backends")
+		}
+		backend, _ := backends[0].(map[string]any)
+		if backend["name"] != childName(app) {
+			return fmt.Errorf("stable route does not target the stable service")
+		}
+		return nil
+	}
+
+	// Aborted is terminal for one rollout identity. Reconciles must not
+	// recreate the candidate or report the stable workload as newly Ready.
+	if rolloutString(ro, "phase") == "Aborted" {
+		if err := restoreStableRoute(); err != nil {
+			return state{}, err
+		}
+		if err := cleanupCandidates(); err != nil {
+			return state{}, err
+		}
+		st := deploymentState(stableDep, stableSpec)
+		st.rollout = ro
+		return st, nil
+	}
+	if rolloutString(ro, "phase") == "Done" {
+		if err := restoreStableRoute(); err != nil {
+			return state{}, err
+		}
+		if err := cleanupCandidates(); err != nil {
+			return state{}, err
+		}
+		st := deploymentState(stableDep, stableSpec)
+		st.rollout = ro
+		return st, nil
+	}
+
+	if decision == "abort" && rolloutString(ro, "phase") != "Done" && rolloutString(ro, "phase") != "Aborted" {
+		if err := restoreStableRoute(); err != nil {
+			return state{}, err
+		}
+		if err := cleanupCandidates(); err != nil {
+			return state{}, err
+		}
+		ro["phase"] = "Aborted"
+		ro["decision"] = "abort"
+		ro["weight"] = int64(0)
+		ro["updatedAt"] = nowText
+		ro["message"] = "rollout aborted by request"
+		st := deploymentState(stableDep, stableSpec)
+		st.rollout = ro
+		return st, nil
+	}
+
+	completePromotion := func() (state, error) {
 		ro["phase"] = "Promoting"
 		if deploymentImage(stableDep) != candidateImage {
 			stableSpec.Image = candidateImage
@@ -280,22 +339,33 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 		}
 		st := deploymentState(stableDep, stableSpec)
 		if st.phase != "Ready" {
-			st.rollout = ro
 			ro["updatedAt"] = nowText
+			st.rollout = ro
 			return st, nil
 		}
-		if c.routes && spec.Route != nil {
-			if _, err := c.apply(ctx, routeGVR, app, renderRoute(app, spec)); err != nil {
-				return state{}, err
-			}
+		if err := restoreStableRoute(); err != nil {
+			ro["updatedAt"] = nowText
+			st.rollout = ro
+			return st, nil
 		}
-		_ = c.removeCandidateChild(ctx, "deployment", app)
-		_ = c.removeCandidateChild(ctx, "service", app)
+		if err := cleanupCandidates(); err != nil {
+			ro["updatedAt"] = nowText
+			return state{}, err
+		}
 		ro["phase"] = "Done"
+		ro["decision"] = "promote"
 		ro["stableImage"] = candidateImage
 		ro["weight"] = int64(100)
 		ro["updatedAt"] = nowText
 		return state{phase: "Ready", reason: "RolloutComplete", message: "Progressive rollout completed", desired: st.desired, ready: st.ready, image: candidateImage, rollout: ro}, nil
+	}
+
+	promoting := decision == "promote" || rolloutString(ro, "decision") == "promote" || rolloutString(ro, "phase") == "Promoting" || deploymentImage(stableDep) == candidateImage
+	if decision == "promote" {
+		ro["decision"] = "promote"
+	}
+	if promoting {
+		return completePromotion()
 	}
 
 	candidateSpec := spec
@@ -311,16 +381,33 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	if _, err := c.apply(ctx, serviceGVR, app, renderCandidateService(app, candidateSpec)); err != nil {
 		return state{}, err
 	}
+	curWeight := rolloutInt(ro, "weight")
+	if curWeight < 0 {
+		curWeight = 0
+	}
 	var routeObj *unstructured.Unstructured
 	if c.routes && spec.Route != nil {
-		routeObj, err = c.apply(ctx, routeGVR, app, renderWeightedRoute(app, spec, weight))
+		routeObj, err = c.apply(ctx, routeGVR, app, renderWeightedRoute(app, spec, curWeight))
 		if err != nil {
 			return state{}, err
 		}
 	}
 	candState := deploymentState(candDep, candidateSpec)
 	if candState.phase == "Failed" {
-		return abort("candidate rollout failed")
+		if err := restoreStableRoute(); err != nil {
+			return state{}, err
+		}
+		if err := cleanupCandidates(); err != nil {
+			return state{}, err
+		}
+		ro["phase"] = "Aborted"
+		ro["decision"] = "abort"
+		ro["weight"] = int64(0)
+		ro["updatedAt"] = nowText
+		ro["message"] = "candidate rollout failed"
+		st := deploymentState(stableDep, stableSpec)
+		st.rollout = ro
+		return st, nil
 	}
 	routeOK := routeObjReady(routeObj, spec.Route)
 	if candState.phase != "Ready" || !routeOK {
@@ -334,6 +421,37 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	}
 	updatedAt := rolloutString(ro, "updatedAt")
 	last, _ := time.Parse(time.RFC3339, updatedAt)
+	if curWeight == 0 {
+		// Open traffic only after the candidate is ready and its route is accepted.
+		if interval > 0 {
+			if c.routes && spec.Route != nil {
+				if _, err := c.apply(ctx, routeGVR, app, renderWeightedRoute(app, spec, steps[step])); err != nil {
+					return state{}, err
+				}
+			}
+			ro["weight"] = int64(steps[step])
+			ro["updatedAt"] = nowText
+			ro["phase"] = "Progressing"
+			return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", steps[step]), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
+		}
+		if step+1 < len(steps) {
+			step++
+		}
+		if c.routes && spec.Route != nil {
+			if _, err := c.apply(ctx, routeGVR, app, renderWeightedRoute(app, spec, steps[step])); err != nil {
+				return state{}, err
+			}
+		}
+		ro["step"] = int64(step)
+		ro["weight"] = int64(steps[step])
+		ro["updatedAt"] = nowText
+		if step+1 < len(steps) {
+			ro["phase"] = "Progressing"
+			return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", steps[step]), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
+		}
+		ro["decision"] = "promote"
+		return completePromotion()
+	}
 	if last.IsZero() || now.Sub(last) >= interval {
 		if step+1 < len(steps) {
 			step++
@@ -345,43 +463,12 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 					return state{}, err
 				}
 			}
+			ro["phase"] = "Progressing"
 			return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", steps[step]), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
 		}
 		ro["decision"] = "promote"
-		ro["phase"] = "Promoting"
-		ro["updatedAt"] = nowText
-		stableDep, err = c.apply(ctx, deploymentGVR, app, renderDeployment(app, func() Spec {
-			sp := spec
-			sp.Image = candidateImage
-			sp.Rollout = nil
-			return sp
-		}()))
-		if err != nil {
-			return state{}, err
-		}
-		st := deploymentState(stableDep, func() Spec {
-			sp := spec
-			sp.Image = candidateImage
-			sp.Rollout = nil
-			return sp
-		}())
-		if st.phase != "Ready" {
-			st.rollout = ro
-			return st, nil
-		}
-		if c.routes && spec.Route != nil {
-			if _, err := c.apply(ctx, routeGVR, app, renderRoute(app, spec)); err != nil {
-				return state{}, err
-			}
-		}
-		_ = c.removeCandidateChild(ctx, "deployment", app)
-		_ = c.removeCandidateChild(ctx, "service", app)
-		ro["phase"] = "Done"
-		ro["stableImage"] = candidateImage
-		ro["weight"] = int64(100)
-		ro["updatedAt"] = nowText
-		return state{phase: "Ready", reason: "RolloutComplete", message: "Progressive rollout completed", desired: st.desired, ready: st.ready, image: candidateImage, rollout: ro}, nil
+		return completePromotion()
 	}
 	ro["phase"] = "Progressing"
-	return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", weight), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
+	return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", curWeight), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
 }

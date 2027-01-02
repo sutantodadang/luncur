@@ -317,6 +317,29 @@ func nativeSpecMap(spec native.Spec) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// omitempty cannot distinguish an omitted list from an explicitly empty
+	// list. Keep nil as omission (preserve GitOps-owned values) and encode
+	// non-nil empty slices as requests to clear the field.
+	keep := func(key string, values []string) {
+		if values == nil {
+			return
+		}
+		out := make([]any, 0, len(values))
+		for _, v := range values {
+			out = append(out, v)
+		}
+		raw[key] = out
+	}
+	keep("configMapRefs", spec.ConfigMapRefs)
+	keep("secretRefs", spec.SecretRefs)
+	keep("imagePullSecrets", spec.ImagePullSecrets)
+	if spec.VolumeMounts != nil {
+		mounts := make([]any, 0, len(spec.VolumeMounts))
+		for _, m := range spec.VolumeMounts {
+			mounts = append(mounts, map[string]any{"name": m.Name, "claimName": m.ClaimName, "mountPath": m.MountPath, "readOnly": m.ReadOnly})
+		}
+		raw["volumeMounts"] = mounts
+	}
 	return raw, nil
 }
 
@@ -377,19 +400,21 @@ func (s *server) upsertNativeApplicationWithSource(ctx context.Context, namespac
 		if manager != "luncur" && manager != "luncur-native-migration" {
 			return nil, fmt.Errorf("application %s/%s has an unrecognized manager", namespace, name)
 		}
-		updateSpec := make(map[string]any, len(specMap))
-		for k, v := range specMap {
-			updateSpec[k] = v
-		}
+		// Field-specific optimistic update: only fields present in the new
+		// desired spec are changed. Omitted fields stay with their existing
+		// owner (GitOps, another controller or a previous render).
+		updateSpec := map[string]any{}
 		if existingSpec, _, _ := unstructured.NestedMap(existing.Object, "spec"); existingSpec != nil {
 			if _, ok := existingSpec["releaseRef"]; ok {
 				return nil, fmt.Errorf("application %s/%s uses a protected release; publish a new release instead", namespace, name)
 			}
-			if route, ok := existingSpec["route"]; ok {
-				if _, has := updateSpec["route"]; !has {
-					updateSpec["route"] = route
-				}
+			for k, v := range existingSpec {
+				updateSpec[k] = v
 			}
+		}
+		delete(updateSpec, "releaseRef")
+		for k, v := range specMap {
+			updateSpec[k] = v
 		}
 		updated := existing.DeepCopy()
 		labels := updated.GetLabels()
@@ -576,7 +601,7 @@ func (s *server) applyNativeApp(ctx context.Context, p store.Project, env store.
 					return
 				}
 			}
-			s.retireLegacyWorkload(bg, env, a)
+			_ = s.retireLegacyWorkload(bg, env, a)
 		}()
 	}
 	return nil
@@ -965,7 +990,7 @@ func (s *server) migrateLegacyAppToNative(ctx context.Context, p store.Project, 
 	if err := s.applyNativeRoutes(ctx, env, res); err != nil {
 		return rollback(nativeUID, aliasChanged, err)
 	}
-	s.retireLegacyWorkload(ctx, env, a)
+	_ = s.retireLegacyWorkload(ctx, env, a)
 	return nil
 }
 
@@ -1069,7 +1094,7 @@ func (s *server) watchNativeRollout(p store.Project, env store.Environment, a st
 							}
 						}
 					}
-					s.retireLegacyWorkload(ctx, env, a)
+					_ = s.retireLegacyWorkload(ctx, env, a)
 					s.gateDone(ctx, p, env, a, d)
 					return
 				}

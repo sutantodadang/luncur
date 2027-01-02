@@ -44,8 +44,24 @@ func (r *S3ArtifactRepository) Fetch(ctx context.Context, release, artifact stri
 	if limit <= 0 {
 		limit = 64 << 20
 	}
-	_, err = io.Copy(dst, io.LimitReader(resp.Body, limit+1))
-	return err
+	if resp.ContentLength > limit {
+		return fmt.Errorf("artifact exceeds size limit")
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return err
+	}
+	if n == limit {
+		var probe [1]byte
+		read, readErr := resp.Body.Read(probe[:])
+		if read > 0 {
+			return fmt.Errorf("artifact exceeds size limit")
+		}
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+	}
+	return nil
 }
 
 func VerifyArtifact(data []byte, wantSHA string) error {

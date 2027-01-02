@@ -8,12 +8,14 @@ import (
 	"time"
 
 	authservices "github.com/sutantodadang/luncur/internal/auth/services"
+	"github.com/sutantodadang/luncur/internal/metrics"
 	uiliveservices "github.com/sutantodadang/luncur/internal/uilive/services"
 )
 
 type EventsDependencies struct {
 	Subscriptions uiliveservices.SubscriptionService
 	Access        authservices.AccessService
+	Streams       *metrics.Streams
 }
 
 func RegisterEventsRoutes(mux *http.ServeMux, deps EventsDependencies) {
@@ -55,6 +57,10 @@ func RegisterEventsRoutes(mux *http.ServeMux, deps EventsDependencies) {
 		if !ok {
 			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 			return
+		}
+		if deps.Streams != nil {
+			closeStream := deps.Streams.Open("events")
+			defer closeStream()
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-store")
