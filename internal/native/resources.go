@@ -307,7 +307,7 @@ func ownedBy(obj, app *unstructured.Unstructured) bool {
 }
 
 func labels(app *unstructured.Unstructured) map[string]any {
-	return map[string]any{uidLabel: string(app.GetUID()), managedLabel: manager}
+	return map[string]any{uidLabel: string(app.GetUID()), managedLabel: manager, "app.kubernetes.io/name": app.GetName()}
 }
 
 func stringsMap(m map[string]string) map[string]any {

@@ -78,5 +78,13 @@ func (a *KubeMetricsAdapter) AppMetrics(ctx context.Context, namespace, app stri
 }
 
 func (a *KubeMetricsAdapter) DeploymentStatus(ctx context.Context, namespace, name string) (int64, int64, error) {
-	return a.client.DeploymentStatus(ctx, namespace, name)
+	ready, desired, err := a.client.DeploymentStatus(ctx, namespace, name)
+	if err == nil && (ready > 0 || desired > 0) {
+		return ready, desired, nil
+	}
+	nready, ndesired, nerr := a.client.DeploymentStatus(ctx, namespace, "native-"+name)
+	if nerr == nil && (nready > 0 || ndesired > 0) {
+		return nready, ndesired, nil
+	}
+	return ready, desired, err
 }
