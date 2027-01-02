@@ -135,6 +135,24 @@
   // edited card (or main content) and restore scroll for that specific XHR
   // (never a poll).
   const mutations = new WeakMap();
+  const submitForms = new WeakMap();
+  function disableSubmit(form, on) {
+    if (!form) return;
+    form.dataset.submitting = on ? '1' : '';
+    form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach(btn => {
+      if (on) {
+        if (!btn.disabled) {
+          btn.dataset.autoDisabled = '1';
+          btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
+        }
+      } else if (btn.dataset.autoDisabled === '1') {
+        delete btn.dataset.autoDisabled;
+        btn.disabled = false;
+        btn.removeAttribute('aria-busy');
+      }
+    });
+  }
   function pageIdentity(doc, url) {
     const tab = doc.querySelector('.tab-link.active')?.getAttribute('href') || '';
     const app = doc.querySelector('#tab-content')?.dataset.appId;
@@ -150,6 +168,15 @@
     if (isBackground(e.detail)) return;
     requests.add(e.detail.xhr);
     cancel();
+    const submitForm = e.detail.elt?.closest?.('form');
+    if (submitForm && submitForm.dataset.submitting === '1') {
+      e.preventDefault();
+      return;
+    }
+    if (submitForm) {
+      submitForms.set(e.detail.xhr, submitForm);
+      disableSubmit(submitForm, true);
+    }
     if (e.detail.boosted && e.detail.requestConfig?.verb === 'post') {
       mutations.set(e.detail.xhr, {
         identity: pageIdentity(document, location),
@@ -197,6 +224,11 @@
   // when it was removed by the swap. Set.delete is intentionally idempotent.
   for (const name of ['htmx:afterRequest', 'htmx:sendError', 'htmx:responseError', 'htmx:timeout', 'htmx:sendAbort']) {
     document.body.addEventListener(name, e => {
+      const submitForm = submitForms.get(e.detail.xhr);
+      if (submitForm) {
+        submitForms.delete(e.detail.xhr);
+        disableSubmit(submitForm, false);
+      }
       if (requests.delete(e.detail.xhr)) schedule();
     });
   }

@@ -316,11 +316,16 @@ func (s *server) handleGetApp(w http.ResponseWriter, r *http.Request, u store.Us
 // caller must have already confirmed kube is configured.
 func (s *server) destroyApp(ctx context.Context, p store.Project, env store.Environment, a store.App) error {
 	if !a.Ejected {
-		s.deleteNativeApplication(ctx, env.Namespace, a.Name)
-		if statuses := s.nativeMigrationStatuses(ctx); statuses != nil {
-			if st, ok := statuses[env.Namespace+"/"+a.Name]; ok && st.Namespace != env.Namespace {
-				s.deleteNativeApplication(ctx, st.Namespace, st.Name)
+		statuses, err := s.runtimeTargets(ctx)
+		if err != nil {
+			return fmt.Errorf("native target lookup unavailable: %w", err)
+		}
+		if st, ok := statuses[env.Namespace+"/"+a.Name]; ok {
+			if err := s.deleteNativeApplication(ctx, st.Namespace, st.Name); err != nil {
+				return fmt.Errorf("delete native application: %w", err)
 			}
+		} else if err := s.deleteNativeApplication(ctx, env.Namespace, a.Name); err != nil {
+			return fmt.Errorf("delete native application: %w", err)
 		}
 		if s.usesSeimbangGateway() {
 			if err := s.kube.DeleteGatewayObjects(ctx, env.Namespace, a.Name); err != nil && !kube.IsNotFound(err) {

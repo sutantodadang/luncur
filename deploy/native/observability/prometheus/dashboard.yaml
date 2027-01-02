@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: luncur-native-dashboard
+  namespace: luncur-system
+  labels:
+    grafana_dashboard: "1"
+data:
+  luncur-native.json: |
+    {"title":"Luncur native runtime","uid":"luncur-native","schemaVersion":39,"version":1,"panels":[{"type":"timeseries","title":"HTTP requests","targets":[{"expr":"sum(rate(luncur_http_requests_total[5m])) by (route_class)"}]},{"type":"timeseries","title":"Active streams","targets":[{"expr":"sum(luncur_streams_active) by (kind)"}]},{"type":"timeseries","title":"Reconcile results","targets":[{"expr":"sum(rate(luncur_reconcile_total[5m])) by (controller,result)"}]}]}

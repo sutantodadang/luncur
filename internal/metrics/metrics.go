@@ -40,15 +40,6 @@ func NewRegistry() *Registry {
 	return &Registry{families: make(map[string]family), started: time.Now()}
 }
 
-func (r *Registry) register(f family) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.families[f.name()]; exists {
-		panic("metrics: duplicate metric family " + f.name())
-	}
-	r.families[f.name()] = f
-}
-
 // Counter is a monotonically increasing value.
 type Counter struct{ v atomic.Uint64 }
 
@@ -283,32 +274,58 @@ func writeHistogram(w *bytes.Buffer, name string, bounds []float64, h *Histogram
 	fmt.Fprintf(w, "%s_count%s %d\n", name, labels(labelNames, labelValues), total)
 }
 
-// Counter registers an unlabeled counter.
+func (r *Registry) getOrRegister(name string, makeFamily func() family) family {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing, ok := r.families[name]; ok {
+		return existing
+	}
+	f := makeFamily()
+	r.families[name] = f
+	return f
+}
+
+// Counter registers an unlabeled counter. Re-registering the same family
+// returns the existing instance so shared registries stay healthy.
 func (r *Registry) Counter(name, help string) *Counter {
-	c := &Counter{}
-	r.register(counterFamily{n: name, h: help, v: c})
-	return c
+	f := r.getOrRegister(name, func() family { return counterFamily{n: name, h: help, v: &Counter{}} })
+	if cf, ok := f.(counterFamily); ok {
+		return cf.v
+	}
+	panic("metrics: metric name " + name + " already registered with another type")
 }
 
 // CounterVec registers a labeled counter family.
 func (r *Registry) CounterVec(name, help string, labelNames ...string) *CounterVec {
-	v := &CounterVec{n: name, h: help, names: labelNames, m: make(map[string]*Counter)}
-	r.register(v)
-	return v
+	makeFamily := func() family {
+		return &CounterVec{n: name, h: help, names: labelNames, m: make(map[string]*Counter)}
+	}
+	f := r.getOrRegister(name, makeFamily)
+	if v, ok := f.(*CounterVec); ok {
+		return v
+	}
+	panic("metrics: metric name " + name + " already registered with another type")
 }
 
 // Gauge registers an unlabeled gauge.
 func (r *Registry) Gauge(name, help string) *Gauge {
-	g := &Gauge{}
-	r.register(gaugeFamily{n: name, h: help, v: g})
-	return g
+	f := r.getOrRegister(name, func() family { return gaugeFamily{n: name, h: help, v: &Gauge{}} })
+	if gf, ok := f.(gaugeFamily); ok {
+		return gf.v
+	}
+	panic("metrics: metric name " + name + " already registered with another type")
 }
 
 // GaugeVec registers a labeled gauge family.
 func (r *Registry) GaugeVec(name, help string, labelNames ...string) *GaugeVec {
-	v := &GaugeVec{n: name, h: help, names: labelNames, m: make(map[string]*Gauge)}
-	r.register(v)
-	return v
+	makeFamily := func() family {
+		return &GaugeVec{n: name, h: help, names: labelNames, m: make(map[string]*Gauge)}
+	}
+	f := r.getOrRegister(name, makeFamily)
+	if v, ok := f.(*GaugeVec); ok {
+		return v
+	}
+	panic("metrics: metric name " + name + " already registered with another type")
 }
 
 // Histogram registers an unlabeled histogram. Nil bounds use DefaultBuckets.
@@ -316,9 +333,13 @@ func (r *Registry) Histogram(name, help string, bounds []float64) *Histogram {
 	if bounds == nil {
 		bounds = DefaultBuckets
 	}
-	h := newHistogram(bounds)
-	r.register(histogramFamily{n: name, h: help, bounds: bounds, v: h})
-	return h
+	f := r.getOrRegister(name, func() family {
+		return histogramFamily{n: name, h: help, bounds: bounds, v: newHistogram(bounds)}
+	})
+	if hf, ok := f.(histogramFamily); ok {
+		return hf.v
+	}
+	panic("metrics: metric name " + name + " already registered with another type")
 }
 
 // HistogramVec registers a labeled histogram family. Nil bounds use DefaultBuckets.
@@ -326,9 +347,14 @@ func (r *Registry) HistogramVec(name, help string, bounds []float64, labelNames 
 	if bounds == nil {
 		bounds = DefaultBuckets
 	}
-	v := &HistogramVec{n: name, h: help, names: labelNames, bounds: bounds, m: make(map[string]*Histogram)}
-	r.register(v)
-	return v
+	makeFamily := func() family {
+		return &HistogramVec{n: name, h: help, names: labelNames, bounds: bounds, m: make(map[string]*Histogram)}
+	}
+	f := r.getOrRegister(name, makeFamily)
+	if v, ok := f.(*HistogramVec); ok {
+		return v
+	}
+	panic("metrics: metric name " + name + " already registered with another type")
 }
 
 // Handler renders the registry plus runtime and process metrics.

@@ -14,6 +14,18 @@
 
 {{template "rollout-live" .}}
 
+{{if not .App.Ejected}}
+<div class="card mb-6" id="app-deploy-card" data-mutation-section>
+<h2>Deploy image</h2>
+<form method="post" action="/ui/projects/{{.Project.Name}}/apps/{{.App.Name}}/deploy-image" hx-boost="true" class="flex flex-wrap items-end gap-2">
+  <input type="hidden" name="_csrf" value="{{.CSRF}}">
+  <label class="flex flex-1 flex-col gap-1 text-xs text-mut">image reference<input class="input min-w-48 font-mono text-xs" name="image" placeholder="nginx:alpine" required autocomplete="off"></label>
+  <button type="submit" class="btn">deploy image</button>
+</form>
+<div class="cli-echo">$ <b>luncur deploy {{.App.Name}} --image &lt;ref&gt;</b></div>
+</div>
+{{end}}
+
 <div class="card mb-6">
 <h2>Deploy history</h2>
 {{template "deploy-history-live" .}}

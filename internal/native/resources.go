@@ -75,6 +75,14 @@ type CronSpec struct {
 	StartingDeadlineSeconds int64  `json:"startingDeadlineSeconds,omitempty"`
 }
 
+type RolloutSpec struct {
+	Strategy        string `json:"strategy,omitempty"`
+	Steps           []int  `json:"steps,omitempty"`
+	IntervalSeconds int32  `json:"intervalSeconds,omitempty"`
+	KeepSeconds     int32  `json:"keepSeconds,omitempty"`
+	Decision        string `json:"decision,omitempty"`
+}
+
 type Spec struct {
 	Image            string        `json:"image,omitempty"`
 	ReleaseRef       *ReleaseRef   `json:"releaseRef,omitempty"`
@@ -86,6 +94,7 @@ type Spec struct {
 	PreStopSleep     int32         `json:"preStopSleepSeconds,omitempty"`
 	DeployStamp      string        `json:"deployStamp,omitempty"`
 	SecurityProfile  string        `json:"securityProfile,omitempty"`
+	Rollout          *RolloutSpec  `json:"rollout,omitempty"`
 	GPUCount         int32         `json:"gpuCount,omitempty"`
 	Spread           bool          `json:"spread,omitempty"`
 	Replicas         *int32        `json:"replicas,omitempty"`
@@ -184,8 +193,32 @@ func validateSpec(s Spec, name string, hasImage, routes bool) (Spec, error) {
 	if s.PreStopSleep < 0 || s.PreStopSleep > 25 {
 		return s, fmt.Errorf("preStopSleepSeconds must be between 0 and 25")
 	}
-	if s.Kind != "web" && (s.Port != 0 || s.Route != nil || s.ServicePort != 0 || s.HealthPath != "" || s.PreStopSleep != 0) {
+	if s.Kind != "web" && (s.Port != 0 || s.Route != nil || s.ServicePort != 0 || s.HealthPath != "" || s.PreStopSleep != 0 || s.Rollout != nil) {
 		return s, fmt.Errorf("non-web applications cannot specify web-only fields")
+	}
+	if r := s.Rollout; r != nil {
+		if r.Strategy != "canary" && r.Strategy != "bluegreen" {
+			return s, fmt.Errorf("rollout strategy must be canary or bluegreen")
+		}
+		if len(r.Steps) == 0 || len(r.Steps) > 10 {
+			return s, fmt.Errorf("rollout needs 1-10 steps")
+		}
+		last := 0
+		for _, step := range r.Steps {
+			if step <= last || step > 100 {
+				return s, fmt.Errorf("rollout steps must be increasing values in 1..100")
+			}
+			last = step
+		}
+		if r.IntervalSeconds < 0 || r.IntervalSeconds > 86400 || r.KeepSeconds < 0 || r.KeepSeconds > 86400 {
+			return s, fmt.Errorf("rollout durations are out of range")
+		}
+		if r.Decision != "" && r.Decision != "promote" && r.Decision != "abort" {
+			return s, fmt.Errorf("rollout decision must be promote or abort")
+		}
+		if s.Kind == "web" && s.Route == nil && len(r.Steps) > 1 {
+			return s, fmt.Errorf("multi-step rollout requires a route")
+		}
 	}
 	if s.GPUCount < 0 || s.GPUCount > MaxGPUCount {
 		return s, fmt.Errorf("gpuCount must be between 0 and %d", MaxGPUCount)
