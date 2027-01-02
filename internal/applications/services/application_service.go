@@ -1,3 +1,4 @@
+// Package services implements native application orchestration.
 package services
 
 import (

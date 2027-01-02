@@ -1,3 +1,4 @@
+// Package repositories defines storage contracts for native applications.
 package repositories
 
 import (

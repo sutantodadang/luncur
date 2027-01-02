@@ -34,10 +34,3 @@ func (id objectIdentity) deleteOptions() (metav1.DeleteOptions, error) {
 	rv := id.RV
 	return metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}}, nil
 }
-
-func (id objectIdentity) validate() error {
-	if id.Namespace == "" || id.Name == "" || id.UID == "" || id.RV == "" {
-		return fmt.Errorf("object identity requires namespace, name, uid and resourceVersion")
-	}
-	return nil
-}

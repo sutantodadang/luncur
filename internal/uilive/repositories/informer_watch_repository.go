@@ -1,3 +1,4 @@
+// Package repositories defines bounded UI watch invalidation contracts.
 package repositories
 
 import (

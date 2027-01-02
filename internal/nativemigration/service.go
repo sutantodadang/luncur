@@ -459,16 +459,16 @@ func (s Service) listAllApplications(ctx context.Context) ([]unstructured.Unstru
 				break
 			}
 			if err != nil {
-				return nil, fmt.Errorf("list Applications: %w", err)
+				return nil, fmt.Errorf("list applications: %w", err)
 			}
 			if list == nil {
-				return nil, fmt.Errorf("list Applications returned no page")
+				return nil, fmt.Errorf("list applications returned no page")
 			}
 			pageRV := list.GetResourceVersion()
 			if rv == "" && pageRV != "" {
 				rv = pageRV
 			} else if rv != "" && pageRV != "" && pageRV != rv {
-				return nil, fmt.Errorf("Application list snapshot changed across pages")
+				return nil, fmt.Errorf("application list snapshot changed across pages")
 			}
 			out = append(out, list.Items...)
 			next := list.GetContinue()
@@ -476,7 +476,7 @@ func (s Service) listAllApplications(ctx context.Context) ([]unstructured.Unstru
 				return out, nil
 			}
 			if next == cursor || seen[next] {
-				return nil, fmt.Errorf("Application list cursor did not advance")
+				return nil, fmt.Errorf("application list cursor did not advance")
 			}
 			seen[next] = true
 			cursor = next
@@ -488,10 +488,10 @@ func (s Service) listAllApplications(ctx context.Context) ([]unstructured.Unstru
 			continue
 		}
 		if expired {
-			return nil, fmt.Errorf("Application list cursor expired")
+			return nil, fmt.Errorf("application list cursor expired")
 		}
 	}
-	return nil, fmt.Errorf("Application list could not be read")
+	return nil, fmt.Errorf("application list could not be read")
 }
 
 // ListStatuses lists migration-managed Applications across namespaces for a

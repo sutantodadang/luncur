@@ -378,10 +378,3 @@ func (s *server) superviseNative(ctx context.Context, namespace string) error {
 		}
 	}
 }
-
-func (s *server) nativeNamespaceSynced(namespace string) bool {
-	s.nativeMu.Lock()
-	defer s.nativeMu.Unlock()
-	state, ok := s.nativeSupervisors[namespace]
-	return ok && state.synced
-}

@@ -1,3 +1,4 @@
+// Package routers registers native application HTTP routes.
 package routers
 
 import (

@@ -49,11 +49,11 @@ func (r *KubernetesIdentityRepository) Client(ctx context.Context, rq *http.Requ
 	cfg.Password = ""
 	cfg.ExecProvider = nil
 	cfg.AuthProvider = nil
-	if cfg.TLSClientConfig.CertData != nil {
-		cfg.TLSClientConfig.CertData = nil
-		cfg.TLSClientConfig.KeyData = nil
-		cfg.TLSClientConfig.CertFile = ""
-		cfg.TLSClientConfig.KeyFile = ""
+	if cfg.CertData != nil {
+		cfg.CertData = nil
+		cfg.KeyData = nil
+		cfg.CertFile = ""
+		cfg.KeyFile = ""
 	}
 	return dynamic.NewForConfig(cfg)
 }

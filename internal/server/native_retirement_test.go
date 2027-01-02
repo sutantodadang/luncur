@@ -38,9 +38,9 @@ func seedEligibleNative(t *testing.T, f *nativeTestFixture) {
 	}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.cs.CoreV1().Endpoints(f.env.Namespace).Create(t.Context(), &corev1.Endpoints{
-		ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: f.env.Namespace},
-		Subsets:    []corev1.EndpointSubset{{Addresses: []corev1.EndpointAddress{{IP: "10.0.0.10"}}}},
+	if _, err := f.cs.CoreV1().Pods(f.env.Namespace).Create(t.Context(), &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "native-web-1", Namespace: f.env.Namespace, Labels: map[string]string{"luncur.dev/application-uid": uid}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 	}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}

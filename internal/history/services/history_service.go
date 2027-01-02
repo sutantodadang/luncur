@@ -1,3 +1,4 @@
+// Package services defines history and artifact service contracts.
 package services
 
 import (

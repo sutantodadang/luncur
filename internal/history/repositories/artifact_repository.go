@@ -1,3 +1,4 @@
+// Package repositories defines history and artifact storage contracts.
 package repositories
 
 import (

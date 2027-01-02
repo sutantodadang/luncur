@@ -1,3 +1,4 @@
+// Package routers registers scoped native history endpoints.
 package routers
 
 import (

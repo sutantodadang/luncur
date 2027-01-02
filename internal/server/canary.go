@@ -623,7 +623,9 @@ func (s *server) previousLiveImage(appID int64, deploymentID string) string {
 // app's Ingress → stable), then the canary track.
 func (s *server) cleanupCanary(ctx context.Context, p store.Project, env store.Environment, a store.App, stableImage string) {
 	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
-		s.deleteNativeApplication(ctx, env.Namespace, canaryName(a.Name))
+		if err := s.deleteNativeApplication(ctx, env.Namespace, canaryName(a.Name)); err != nil && !kube.IsNotFound(err) {
+			log.Printf("canary cleanup %s: delete native Application: %v", a.Name, err)
+		}
 	}
 	if s.usesSeimbangGateway() {
 		if stableImage == "" {
