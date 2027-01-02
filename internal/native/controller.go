@@ -246,7 +246,12 @@ func (c *Controller) reconcile(ctx context.Context, name string) error {
 		}
 		spec.Image = image
 	}
-	st, err := c.reconcileChildren(ctx, app, spec)
+	var st state
+	if spec.Rollout != nil && spec.Kind != "cron" {
+		st, err = c.reconcileRollout(ctx, app)
+	} else {
+		st, err = c.reconcileChildren(ctx, app, spec)
+	}
 	if errors.Is(err, errRemovalPending) {
 		return errors.Join(err, c.setStatus(ctx, app, state{phase: "Progressing", reason: "RemovalPending", message: "Waiting for previously managed resource to be removed"}.resolved(spec)))
 	}

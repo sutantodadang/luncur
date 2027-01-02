@@ -2,6 +2,8 @@ package native
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -11,24 +13,378 @@ import (
 // Application declares one. Ordinary Deployments use Kubernetes rolling
 // updates directly and do not carry extra state.
 type RolloutState struct {
-	Strategy     string `json:"strategy,omitempty"`
-	Step         int    `json:"step,omitempty"`
-	Weight       int    `json:"weight,omitempty"`
-	StableUID    string `json:"stableUID,omitempty"`
-	CandidateUID string `json:"candidateUID,omitempty"`
+	Strategy       string `json:"strategy,omitempty"`
+	Step           int    `json:"step,omitempty"`
+	Weight         int    `json:"weight,omitempty"`
+	Phase          string `json:"phase,omitempty"`
+	Decision       string `json:"decision,omitempty"`
+	StableUID      string `json:"stableUID,omitempty"`
+	CandidateUID   string `json:"candidateUID,omitempty"`
+	StableImage    string `json:"stableImage,omitempty"`
+	CandidateImage string `json:"candidateImage,omitempty"`
+	StartedAt      string `json:"startedAt,omitempty"`
+	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 
-// reconcileRollout is the controller entry point for optional progressive
-// rollout status reconciliation. Default Applications keep the existing
-// Deployment rolling behavior.
+func candidateName(app *unstructured.Unstructured) string { return "cand-" + app.GetName() }
+
+func candidateLabels(app *unstructured.Unstructured) map[string]any {
+	return map[string]any{
+		uidLabel:                 string(app.GetUID()) + "-candidate",
+		managedLabel:             manager,
+		"app.kubernetes.io/name": app.GetName(),
+		"luncur.dev/rollout":     "candidate",
+	}
+}
+
+func candidateChild(app *unstructured.Unstructured, apiVersion, kind string, spec map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": apiVersion, "kind": kind,
+		"metadata": map[string]any{
+			"name": candidateName(app), "namespace": app.GetNamespace(),
+			"labels":          candidateLabels(app),
+			"ownerReferences": []any{map[string]any{"apiVersion": APIVersion, "kind": Kind, "name": app.GetName(), "uid": string(app.GetUID()), "controller": true}},
+		},
+		"spec": spec,
+	}}
+}
+
+func renderCandidateDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	pod := renderPodSpec(s, candidateLabels(app))
+	return candidateChild(app, "apps/v1", "Deployment", map[string]any{
+		"replicas": int64(1),
+		"selector": map[string]any{"matchLabels": candidateLabels(app)},
+		"template": map[string]any{"metadata": map[string]any{"labels": candidateLabels(app)}, "spec": pod},
+		"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}},
+	})
+}
+
+func renderCandidateService(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
+	return candidateChild(app, "v1", "Service", map[string]any{
+		"type": "ClusterIP", "selector": candidateLabels(app),
+		"ports": []any{map[string]any{"name": "http", "port": int64(s.servicePort()), "targetPort": "http", "protocol": "TCP"}},
+	})
+}
+
+func renderWeightedRoute(app *unstructured.Unstructured, s Spec, weight int) *unstructured.Unstructured {
+	parent := map[string]any{"name": s.Route.GatewayName, "group": "gateway.networking.k8s.io", "kind": "Gateway"}
+	if s.Route.GatewayNamespace != "" {
+		parent["namespace"] = s.Route.GatewayNamespace
+	}
+	hosts := []any{}
+	for _, host := range s.Route.Hostnames {
+		hosts = append(hosts, host)
+	}
+	stableWeight := 100 - weight
+	if stableWeight < 0 {
+		stableWeight = 0
+	}
+	return child(app, "gateway.networking.k8s.io/v1", "HTTPRoute", map[string]any{
+		"parentRefs": []any{parent}, "hostnames": hosts,
+		"rules": []any{map[string]any{"backendRefs": []any{
+			map[string]any{"name": childName(app), "port": int64(s.servicePort()), "weight": int64(stableWeight)},
+			map[string]any{"name": candidateName(app), "port": int64(s.servicePort()), "weight": int64(weight)},
+		}}},
+	})
+}
+
+func rolloutStatusMap(app *unstructured.Unstructured) map[string]any {
+	m, _, _ := unstructured.NestedMap(app.Object, "status", "rollout")
+	if m == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func rolloutInt(m map[string]any, key string) int {
+	switch v := m[key].(type) {
+	case int64:
+		return int(v)
+	case int:
+		return v
+	case float64:
+		return int(v)
+	}
+	return 0
+}
+
+func rolloutString(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+func deploymentImage(obj *unstructured.Unstructured) string {
+	cs, _, _ := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
+	if len(cs) == 0 {
+		return ""
+	}
+	c, _ := cs[0].(map[string]any)
+	img, _ := c["image"].(string)
+	return img
+}
+
+func routeObjReady(obj *unstructured.Unstructured, r *Route) bool {
+	if obj == nil || r == nil {
+		return true
+	}
+	return routeReady(obj, r)
+}
+
+func (c *Controller) removeCandidateChild(ctx context.Context, resource string, app *unstructured.Unstructured) error {
+	var gvr = deploymentGVR
+	if resource == "service" {
+		gvr = serviceGVR
+	}
+	r := c.resource(gvr)
+	name := candidateName(app)
+	obj, err := r.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil
+	}
+	if !ownedBy(obj, app) {
+		return nil
+	}
+	uid, rv := obj.GetUID(), obj.GetResourceVersion()
+	return r.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+}
+
+// reconcileRollout drives optional progressive delivery from the Application
+// rollout intent and observed status. Ordinary Applications keep Kubernetes
+// Deployment rolling updates and never enter this path.
 func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Unstructured) (state, error) {
 	spec, err := decodeSpec(app, c.routes)
 	if err != nil {
 		return state{}, err
 	}
-	dep, err := c.resource(deploymentGVR).Get(ctx, childName(app), metav1.GetOptions{})
+	if spec.ReleaseRef != nil {
+		image, failure, resolveErr := c.resolveRelease(ctx, *spec.ReleaseRef)
+		if image == "" {
+			return failure, resolveErr
+		}
+		spec.Image = image
+	}
+	if spec.Rollout == nil || spec.Kind != "web" {
+		return c.reconcileChildren(ctx, app, spec)
+	}
+	ro := rolloutStatusMap(app)
+	strategy := spec.Rollout.Strategy
+	steps := spec.Rollout.Steps
+	if len(steps) == 0 {
+		return state{}, fmt.Errorf("rollout steps are required")
+	}
+	now := time.Now().UTC()
+	nowText := now.Format(time.RFC3339)
+	var stableDep *unstructured.Unstructured
+	if existing, e := c.resource(deploymentGVR).Get(ctx, childName(app), metav1.GetOptions{}); e == nil {
+		stableDep = existing
+	}
+	if len(ro) == 0 || rolloutString(ro, "candidateImage") != spec.Image || rolloutString(ro, "strategy") != strategy {
+		stableImage := spec.Image
+		if stableDep != nil {
+			if img := deploymentImage(stableDep); img != "" {
+				stableImage = img
+			}
+		}
+		ro = map[string]any{
+			"strategy": strategy, "step": int64(0), "weight": int64(steps[0]),
+			"phase": "Progressing", "stableImage": stableImage, "candidateImage": spec.Image,
+			"startedAt": nowText, "updatedAt": nowText,
+		}
+	}
+	if _, ok := ro["stableImage"]; !ok || rolloutString(ro, "stableImage") == "" {
+		ro["stableImage"] = spec.Image
+	}
+	if _, ok := ro["candidateImage"]; !ok || rolloutString(ro, "candidateImage") == "" {
+		ro["candidateImage"] = spec.Image
+	}
+	stableImage := rolloutString(ro, "stableImage")
+	candidateImage := rolloutString(ro, "candidateImage")
+	interval := time.Duration(spec.Rollout.IntervalSeconds) * time.Second
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	if strategy == "bluegreen" && spec.Rollout.KeepSeconds > 0 && spec.Rollout.IntervalSeconds == 0 {
+		interval = time.Duration(spec.Rollout.KeepSeconds) * time.Second
+	}
+	steps = spec.Rollout.Steps
+	step := rolloutInt(ro, "step")
+	if step < 0 {
+		step = 0
+	}
+	if step >= len(steps) {
+		step = len(steps) - 1
+	}
+	weight := steps[step]
+	if len(steps) == 0 {
+		weight = 100
+	}
+	ro["step"] = int64(step)
+	ro["weight"] = int64(weight)
+	decision := rolloutString(ro, "decision")
+	if spec.Rollout.Decision != "" {
+		decision = spec.Rollout.Decision
+	}
+	if ann := app.GetAnnotations()["luncur.dev/rollout-decision"]; ann != "" {
+		decision = ann
+	}
+	abort := func(reason string) (state, error) {
+		if c.routes && spec.Route != nil {
+			if _, e := c.apply(ctx, routeGVR, app, renderRoute(app, spec)); e != nil {
+				return state{}, e
+			}
+		}
+		_ = c.removeCandidateChild(ctx, "deployment", app)
+		_ = c.removeCandidateChild(ctx, "service", app)
+		ro["phase"] = "Aborted"
+		ro["decision"] = "abort"
+		ro["updatedAt"] = nowText
+		ro["message"] = reason
+		return state{phase: "Ready", reason: "RolloutAborted", message: reason, desired: spec.replicas(), ready: spec.replicas(), image: stableImage, rollout: ro}, nil
+	}
+	if decision == "abort" && rolloutString(ro, "phase") != "Done" && rolloutString(ro, "phase") != "Aborted" {
+		return abort("rollout aborted by request")
+	}
+
+	stableSpec := spec
+	stableSpec.Image = stableImage
+	stableSpec.Rollout = nil
+	stableDep, err = c.apply(ctx, deploymentGVR, app, renderDeployment(app, stableSpec))
 	if err != nil {
 		return state{}, err
 	}
-	return deploymentState(dep, spec), nil
+	ro["stableUID"] = string(stableDep.GetUID())
+	if spec.Scaling == nil {
+		if err := c.remove(ctx, hpaGVR, app); err != nil {
+			return state{}, err
+		}
+	}
+	if _, err := c.apply(ctx, serviceGVR, app, renderService(app, spec)); err != nil {
+		return state{}, err
+	}
+	// An interrupted promotion may already have changed the live stable
+	// Deployment. Detect that effect before deciding to roll back to old image.
+	promoting := rolloutString(ro, "decision") == "promote" || rolloutString(ro, "phase") == "Promoting" || deploymentImage(stableDep) == candidateImage
+	if decision == "promote" && !promoting {
+		promoting = true
+		ro["decision"] = "promote"
+	}
+	if promoting {
+		ro["phase"] = "Promoting"
+		if deploymentImage(stableDep) != candidateImage {
+			stableSpec.Image = candidateImage
+			stableDep, err = c.apply(ctx, deploymentGVR, app, renderDeployment(app, stableSpec))
+			if err != nil {
+				return state{}, err
+			}
+		}
+		st := deploymentState(stableDep, stableSpec)
+		if st.phase != "Ready" {
+			st.rollout = ro
+			ro["updatedAt"] = nowText
+			return st, nil
+		}
+		if c.routes && spec.Route != nil {
+			if _, err := c.apply(ctx, routeGVR, app, renderRoute(app, spec)); err != nil {
+				return state{}, err
+			}
+		}
+		_ = c.removeCandidateChild(ctx, "deployment", app)
+		_ = c.removeCandidateChild(ctx, "service", app)
+		ro["phase"] = "Done"
+		ro["stableImage"] = candidateImage
+		ro["weight"] = int64(100)
+		ro["updatedAt"] = nowText
+		return state{phase: "Ready", reason: "RolloutComplete", message: "Progressive rollout completed", desired: st.desired, ready: st.ready, image: candidateImage, rollout: ro}, nil
+	}
+
+	candidateSpec := spec
+	candidateSpec.Image = candidateImage
+	candidateSpec.Replicas = nil
+	candidateSpec.Scaling = nil
+	candidateSpec.Rollout = nil
+	candDep, err := c.apply(ctx, deploymentGVR, app, renderCandidateDeployment(app, candidateSpec))
+	if err != nil {
+		return state{}, err
+	}
+	ro["candidateUID"] = string(candDep.GetUID())
+	if _, err := c.apply(ctx, serviceGVR, app, renderCandidateService(app, candidateSpec)); err != nil {
+		return state{}, err
+	}
+	var routeObj *unstructured.Unstructured
+	if c.routes && spec.Route != nil {
+		routeObj, err = c.apply(ctx, routeGVR, app, renderWeightedRoute(app, spec, weight))
+		if err != nil {
+			return state{}, err
+		}
+	}
+	candState := deploymentState(candDep, candidateSpec)
+	if candState.phase == "Failed" {
+		return abort("candidate rollout failed")
+	}
+	routeOK := routeObjReady(routeObj, spec.Route)
+	if candState.phase != "Ready" || !routeOK {
+		ro["phase"] = "Progressing"
+		ro["updatedAt"] = nowText
+		msg := "Waiting for candidate rollout"
+		if !routeOK {
+			msg = "Waiting for weighted route"
+		}
+		return state{phase: "Progressing", reason: "RolloutProgressing", message: msg, desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
+	}
+	updatedAt := rolloutString(ro, "updatedAt")
+	last, _ := time.Parse(time.RFC3339, updatedAt)
+	if last.IsZero() || now.Sub(last) >= interval {
+		if step+1 < len(steps) {
+			step++
+			ro["step"] = int64(step)
+			ro["weight"] = int64(steps[step])
+			ro["updatedAt"] = nowText
+			if c.routes && spec.Route != nil {
+				if _, err := c.apply(ctx, routeGVR, app, renderWeightedRoute(app, spec, steps[step])); err != nil {
+					return state{}, err
+				}
+			}
+			return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", steps[step]), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
+		}
+		ro["decision"] = "promote"
+		ro["phase"] = "Promoting"
+		ro["updatedAt"] = nowText
+		stableDep, err = c.apply(ctx, deploymentGVR, app, renderDeployment(app, func() Spec {
+			sp := spec
+			sp.Image = candidateImage
+			sp.Rollout = nil
+			return sp
+		}()))
+		if err != nil {
+			return state{}, err
+		}
+		st := deploymentState(stableDep, func() Spec {
+			sp := spec
+			sp.Image = candidateImage
+			sp.Rollout = nil
+			return sp
+		}())
+		if st.phase != "Ready" {
+			st.rollout = ro
+			return st, nil
+		}
+		if c.routes && spec.Route != nil {
+			if _, err := c.apply(ctx, routeGVR, app, renderRoute(app, spec)); err != nil {
+				return state{}, err
+			}
+		}
+		_ = c.removeCandidateChild(ctx, "deployment", app)
+		_ = c.removeCandidateChild(ctx, "service", app)
+		ro["phase"] = "Done"
+		ro["stableImage"] = candidateImage
+		ro["weight"] = int64(100)
+		ro["updatedAt"] = nowText
+		return state{phase: "Ready", reason: "RolloutComplete", message: "Progressive rollout completed", desired: st.desired, ready: st.ready, image: candidateImage, rollout: ro}, nil
+	}
+	ro["phase"] = "Progressing"
+	return state{phase: "Progressing", reason: "RolloutProgressing", message: fmt.Sprintf("Canary at %d%%", weight), desired: spec.replicas(), ready: 0, image: stableImage, rollout: ro}, nil
 }

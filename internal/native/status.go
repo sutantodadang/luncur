@@ -14,6 +14,7 @@ type state struct {
 	desired, ready         int64
 	image                  string
 	release                *ReleaseRef
+	rollout                map[string]any
 }
 
 func (st state) resolved(s Spec) state {
@@ -132,6 +133,9 @@ func (c *Controller) setStatus(ctx context.Context, app *unstructured.Unstructur
 	}
 	if st.release != nil {
 		status["releaseRef"] = map[string]any{"name": st.release.Name, "uid": string(st.release.UID)}
+	}
+	if st.rollout != nil {
+		status["rollout"] = st.rollout
 	}
 	old, _, _ := unstructured.NestedMap(app.Object, "status")
 	if reflect.DeepEqual(old, status) {

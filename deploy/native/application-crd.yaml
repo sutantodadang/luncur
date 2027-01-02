@@ -90,6 +90,20 @@ spec:
                 securityProfile:
                   type: string
                   enum: [restricted, baseline]
+                rollout:
+                  type: object
+                  properties:
+                    strategy: {type: string, enum: [canary, bluegreen]}
+                    steps:
+                      type: array
+                      maxItems: 10
+                      items: {type: integer, minimum: 1, maximum: 100}
+                    intervalSeconds: {type: integer, minimum: 0, maximum: 86400}
+                    keepSeconds: {type: integer, minimum: 0, maximum: 86400}
+                    decision: {type: string, enum: [promote, abort]}
+                  x-kubernetes-validations:
+                    - rule: "has(self.strategy) && has(self.steps) && size(self.steps) >= 1 && size(self.steps) <= 10"
+                      message: rollout requires a strategy and 1-10 steps
                 gpuCount: {type: integer, minimum: 0, maximum: 64}
                 spread:
                   type: boolean
@@ -167,7 +181,7 @@ spec:
 
                 - rule: "!has(self.volumeMounts) || self.volumeMounts.all(v, has(v.readOnly) && v.readOnly) || (!has(self.scaling) && (!has(self.replicas) || self.replicas <= 1))"
                   message: writable PVC mounts require at most one replica and no autoscaling
-                - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route) && !has(self.servicePort) && !has(self.healthPath) && !has(self.preStopSleepSeconds)"
+                - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route) && !has(self.servicePort) && !has(self.healthPath) && !has(self.preStopSleepSeconds) && !has(self.rollout)"
                   message: web applications require a port; workers cannot have web-only fields
             status:
               type: object
@@ -193,6 +207,20 @@ spec:
                 availableReplicas:
                   type: integer
                   format: int64
+                rollout:
+                  type: object
+                  properties:
+                    strategy: {type: string, maxLength: 32}
+                    step: {type: integer, format: int64}
+                    weight: {type: integer, format: int64}
+                    phase: {type: string, maxLength: 32}
+                    decision: {type: string, maxLength: 32}
+                    stableUID: {type: string, maxLength: 128}
+                    candidateUID: {type: string, maxLength: 128}
+                    stableImage: {type: string, maxLength: 512}
+                    candidateImage: {type: string, maxLength: 512}
+                    startedAt: {type: string, format: date-time}
+                    updatedAt: {type: string, format: date-time}
                 conditions:
                   type: array
                   maxItems: 1

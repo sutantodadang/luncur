@@ -140,6 +140,18 @@ spec:
           ports:
             - name: metrics
               containerPort: 9090
+          startupProbe:
+            httpGet: {path: /metrics, port: 9090}
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /metrics, port: 9090}
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /metrics, port: 9090}
+            periodSeconds: 20
+            failureThreshold: 3
           resources:
             requests: {cpu: 50m, memory: 64Mi}
           securityContext:
