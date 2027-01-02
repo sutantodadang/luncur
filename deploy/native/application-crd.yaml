@@ -87,6 +87,9 @@ spec:
                   type: string
                   maxLength: 128
                   pattern: '^\S+$'
+                securityProfile:
+                  type: string
+                  enum: [restricted, baseline]
                 gpuCount: {type: integer, minimum: 0, maximum: 64}
                 spread:
                   type: boolean

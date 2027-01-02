@@ -35,7 +35,7 @@ func TestPrepareNativeAppMapsLegacyManifests(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := res.spec
-	if spec.Kind != "web" || spec.Port != 8080 || spec.ServicePort != 80 || spec.DeployStamp != "deploy-123" {
+	if spec.Kind != "web" || spec.Port != 8080 || spec.ServicePort != 80 || spec.DeployStamp != "deploy-123" || spec.SecurityProfile != "baseline" {
 		t.Fatalf("unexpected core spec: %+v", spec)
 	}
 	if len(spec.SecretRefs) != 1 || spec.SecretRefs[0] != "web-env" {

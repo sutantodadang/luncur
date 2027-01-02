@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -42,5 +43,21 @@ func TestDeployStampChangesPodTemplate(t *testing.T) {
 	bad.DeployStamp = "has space"
 	if _, err := validateSpec(bad, "demo", true, false); err == nil {
 		t.Fatal("whitespace deployStamp accepted")
+	}
+	bad = spec
+	bad.DeployStamp = "deploy-baseline"
+	bad.SecurityProfile = "baseline"
+	baseline, err := validateSpec(bad, "demo", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseDep := renderDeployment(app, baseline)
+	if _, found, _ := unstructured.NestedBool(baseDep.Object, "spec", "template", "spec", "securityContext", "runAsNonRoot"); found {
+		t.Fatal("baseline profile must allow root images")
+	}
+	containers, _, _ := unstructured.NestedSlice(baseDep.Object, "spec", "template", "spec", "containers")
+	c0 := containers[0].(map[string]any)
+	if _, found := c0["securityContext"].(map[string]any)["runAsNonRoot"]; found {
+		t.Fatal("baseline container must allow root images")
 	}
 }

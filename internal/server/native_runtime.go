@@ -254,6 +254,7 @@ func prepareNativeApp(p store.Project, env store.Environment, a store.App, rende
 	container := pod.Spec.Containers[0]
 	out.spec.Image = container.Image
 	out.spec.DeployStamp = deployStamp
+	out.spec.SecurityProfile = "baseline"
 	if out.spec.Kind == "web" {
 		out.spec.HealthPath = a.HealthPath
 		if a.Port > 0 {

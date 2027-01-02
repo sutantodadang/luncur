@@ -85,6 +85,7 @@ type Spec struct {
 	HealthPath       string        `json:"healthPath,omitempty"`
 	PreStopSleep     int32         `json:"preStopSleepSeconds,omitempty"`
 	DeployStamp      string        `json:"deployStamp,omitempty"`
+	SecurityProfile  string        `json:"securityProfile,omitempty"`
 	GPUCount         int32         `json:"gpuCount,omitempty"`
 	Spread           bool          `json:"spread,omitempty"`
 	Replicas         *int32        `json:"replicas,omitempty"`
@@ -167,6 +168,9 @@ func validateSpec(s Spec, name string, hasImage, routes bool) (Spec, error) {
 	}
 	if s.DeployStamp != "" && (len(s.DeployStamp) > 128 || strings.ContainsAny(s.DeployStamp, " \t\r\n")) {
 		return s, fmt.Errorf("deployStamp must be a non-whitespace token up to 128 characters")
+	}
+	if s.SecurityProfile != "" && s.SecurityProfile != "restricted" && s.SecurityProfile != "baseline" {
+		return s, fmt.Errorf("securityProfile must be restricted or baseline")
 	}
 	if s.Kind == "web" && (s.Port < 1 || s.Port > 65535) {
 		return s, fmt.Errorf("web applications require port 1–65535")
@@ -326,7 +330,13 @@ func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 		}
 		res["limits"].(map[string]any)[GPUResource] = fmt.Sprint(s.GPUCount)
 	}
-	container := map[string]any{"name": "app", "image": s.Image, "resources": res, "securityContext": map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}}
+	containerSecurity := map[string]any{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "capabilities": map[string]any{"drop": []any{"ALL"}}}
+	podSecurity := map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}
+	if s.SecurityProfile == "baseline" {
+		containerSecurity = map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"NET_RAW"}}}
+		podSecurity = map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}}
+	}
+	container := map[string]any{"name": "app", "image": s.Image, "resources": res, "securityContext": containerSecurity}
 	if s.Kind == "web" {
 		container["ports"] = []any{map[string]any{"name": "http", "containerPort": int64(s.Port)}}
 		container["readinessProbe"] = map[string]any{"tcpSocket": map[string]any{"port": "http"}, "periodSeconds": int64(5), "failureThreshold": int64(3)}
@@ -352,7 +362,7 @@ func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 	if len(env) > 0 {
 		container["envFrom"] = env
 	}
-	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": map[string]any{"runAsNonRoot": true, "seccompProfile": map[string]any{"type": "RuntimeDefault"}}, "containers": []any{container}}
+	pod := map[string]any{"automountServiceAccountToken": false, "securityContext": podSecurity, "containers": []any{container}}
 	if s.GPUCount > 0 {
 		pod["runtimeClassName"] = GPURuntimeClass
 		pod["nodeSelector"] = map[string]any{GPUNodeLabel: "true"}
