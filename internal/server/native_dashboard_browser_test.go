@@ -13,9 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-func TestNativeDashboardBrowser(t *testing.T) {
+func TestNativeCompatDashboardBrowser(t *testing.T) {
 	if os.Getenv("LUNCUR_BROWSER_TEST") != "1" {
-		t.Skip("set LUNCUR_BROWSER_TEST=1 to run Chromium native dashboard test")
+		t.Skip("set LUNCUR_BROWSER_TEST=1 to run Chromium native compatibility dashboard test")
 	}
 	f := newNativeTestFixture(t)
 	seedEligibleNative(t, f)

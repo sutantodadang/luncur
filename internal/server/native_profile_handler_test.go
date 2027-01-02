@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,13 +13,16 @@ import (
 	"time"
 
 	authservices "github.com/sutantodadang/luncur/internal/auth/services"
+	"github.com/sutantodadang/luncur/internal/kube"
 	"github.com/sutantodadang/luncur/internal/native"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	ktesting "k8s.io/client-go/testing"
 )
 
 type fakeProfileAccess struct {
@@ -241,5 +245,35 @@ func TestNativeProfileConditionalApplicationActions(t *testing.T) {
 	rec = doPost("/v1/native/tenant-a/applications/web/promote", `{"release":"v1","uid":"old-uid"}`, string(scaled.GetUID()), scaled.GetResourceVersion())
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("stale release promote = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestNativeProfileReadinessWaitsForInformerPermission(t *testing.T) {
+	client := profileFixtureClient(t)
+	client.PrependReactor("list", "applications", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(native.ApplicationGVR.GroupResource(), "", errors.New("forbidden"))
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handler, err := NewNativeHandler(NativeDeps{
+		Kube:    kube.NewForTest(client, nil),
+		Access:  fakeProfileAccess{client: client},
+		Scopes:  []NativeScope{{Namespace: "tenant-a"}},
+		Context: ctx,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/readyz", "/v1/health"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s with forbidden informer = %d %s, want 503", path, rec.Code, rec.Body.String())
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/livez = %d, want 200", rec.Code)
 	}
 }

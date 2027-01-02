@@ -31,15 +31,15 @@ spec:
               containerPort: 8080
           readinessProbe:
             httpGet:
-              path: /v1/health
+              path: /readyz
               port: 8080
           livenessProbe:
             httpGet:
-              path: /v1/health
+              path: /livez
               port: 8080
           startupProbe:
             httpGet:
-              path: /v1/health
+              path: /startupz
               port: 8080
             periodSeconds: 2
             failureThreshold: 30

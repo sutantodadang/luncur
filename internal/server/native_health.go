@@ -16,7 +16,7 @@ type NativeHealth struct {
 }
 
 func NewNativeHealth() *NativeHealth {
-	return &NativeHealth{started: true, synced: true}
+	return &NativeHealth{started: true, synced: false}
 }
 
 func (h *NativeHealth) SetStarted(v bool) {

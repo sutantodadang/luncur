@@ -233,8 +233,32 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 		decision = ann
 	}
 
+	candidateSpec := spec
+	candidateSpec.Image = candidateImage
+	candidateSpec.Replicas = nil
+	candidateSpec.Scaling = nil
+	candidateSpec.Rollout = nil
+	phase := rolloutString(ro, "phase")
+	terminal := phase == "Done" || phase == "Aborted"
+	wantAbort := decision == "abort" && !terminal
+	promoting := !terminal && !wantAbort && (phase == "Promoting" || rolloutString(ro, "decision") == "promote" ||
+		(stableDep != nil && deploymentImage(stableDep) == candidateImage))
+	if !terminal && !wantAbort && decision == "promote" && !promoting {
+		// A manual promotion is gated on the candidate still being owned and Ready.
+		cand, getErr := c.resource(deploymentGVR).Get(ctx, candidateName(app), metav1.GetOptions{})
+		if getErr == nil && ownedBy(cand, app) && deploymentState(cand, candidateSpec).phase == "Ready" {
+			promoting = true
+		} else if getErr != nil && !apierrors.IsNotFound(getErr) {
+			return state{}, getErr
+		}
+	}
 	stableSpec := spec
 	stableSpec.Image = stableImage
+	if promoting {
+		stableSpec.Image = candidateImage
+		ro["phase"] = "Promoting"
+		ro["decision"] = "promote"
+	}
 	stableSpec.Rollout = nil
 	stableDep, err = c.apply(ctx, deploymentGVR, app, renderDeployment(app, stableSpec))
 	if err != nil {
@@ -360,19 +384,10 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 		return state{phase: "Ready", reason: "RolloutComplete", message: "Progressive rollout completed", desired: st.desired, ready: st.ready, image: candidateImage, rollout: ro}, nil
 	}
 
-	promoting := decision == "promote" || rolloutString(ro, "decision") == "promote" || rolloutString(ro, "phase") == "Promoting" || deploymentImage(stableDep) == candidateImage
-	if decision == "promote" {
-		ro["decision"] = "promote"
-	}
 	if promoting {
 		return completePromotion()
 	}
 
-	candidateSpec := spec
-	candidateSpec.Image = candidateImage
-	candidateSpec.Replicas = nil
-	candidateSpec.Scaling = nil
-	candidateSpec.Rollout = nil
 	candDep, err := c.apply(ctx, deploymentGVR, app, renderCandidateDeployment(app, candidateSpec))
 	if err != nil {
 		return state{}, err

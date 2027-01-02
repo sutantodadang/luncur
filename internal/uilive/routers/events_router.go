@@ -97,6 +97,11 @@ func RegisterEventsRoutes(mux *http.ServeMux, deps EventsDependencies) {
 				if !ok {
 					return
 				}
+				if _, err := deps.Access.Authorize(ctx, r, authservices.Scope{
+					Namespace: ns, Group: "luncur.dev", Resource: "applications", Verb: "watch",
+				}); err != nil {
+					return
+				}
 				if !write(notice.Kind, notice.Sequence) {
 					return
 				}

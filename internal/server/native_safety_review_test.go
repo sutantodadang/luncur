@@ -18,7 +18,7 @@ func TestNativeRetirementRejectsRecreatedSource(t *testing.T) {
 	seedEligibleNative(t, f)
 	ns := f.env.Namespace
 	deps := f.cs.AppsV1().Deployments(ns)
-	if _, err := deps.Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: ns, UID: "original", ResourceVersion: "1"}}, metav1.CreateOptions{}); err != nil {
+	if _, err := deps.Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: ns, UID: "original", ResourceVersion: "1", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur"}}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	gets := 0
@@ -33,7 +33,7 @@ func TestNativeRetirementRejectsRecreatedSource(t *testing.T) {
 			if err := tr.Delete(g, ns, f.app.Name); err != nil {
 				return true, nil, err
 			}
-			if err := tr.Create(g, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: ns, UID: "replacement", ResourceVersion: "2"}}, ns); err != nil {
+			if err := tr.Create(g, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: ns, UID: "replacement", ResourceVersion: "2", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur"}}}, ns); err != nil {
 				return true, nil, err
 			}
 		}
@@ -68,7 +68,7 @@ func TestNativeRetirementRejectsUnreadyRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := f.cs.AppsV1().Deployments(ns)
-	if _, err := deps.Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: ns, UID: "original", ResourceVersion: "1"}}, metav1.CreateOptions{}); err != nil {
+	if _, err := deps.Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: ns, UID: "original", ResourceVersion: "1", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur"}}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.retireLegacyWorkload(ctx, f.env, f.app); err == nil {

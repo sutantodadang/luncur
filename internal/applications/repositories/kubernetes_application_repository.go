@@ -2,6 +2,7 @@ package repositories
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 )
 
@@ -96,6 +98,7 @@ func (r *KubernetesRepository) Change(ctx context.Context, req ChangeRequest) (*
 	if !found || spec == nil {
 		spec = map[string]any{}
 	}
+	specPatch := map[string]any{}
 	payloadSpec := req.Payload
 	if nested, ok := req.Payload["spec"].(map[string]any); ok {
 		payloadSpec = nested
@@ -160,6 +163,7 @@ func (r *KubernetesRepository) Change(ctx context.Context, req ChangeRequest) (*
 			return nil, apierrors.NewConflict(native.ApplicationGVR.GroupResource(), req.Scope.Name, fmt.Errorf("application uses a protected release"))
 		}
 		spec["image"] = image
+		specPatch["image"] = image
 	case "scale":
 		raw, ok := payloadSpec["replicas"]
 		if !ok {
@@ -191,6 +195,7 @@ func (r *KubernetesRepository) Change(ctx context.Context, req ChangeRequest) (*
 			}
 		}
 		spec["replicas"] = replicas
+		specPatch["replicas"] = replicas
 	case "references":
 		changed := false
 		for _, field := range []string{"configMapRefs", "secretRefs", "imagePullSecrets"} {
@@ -221,6 +226,7 @@ func (r *KubernetesRepository) Change(ctx context.Context, req ChangeRequest) (*
 				clean = append(clean, name)
 			}
 			spec[field] = clean
+			specPatch[field] = clean
 			changed = true
 		}
 		if !changed {
@@ -252,6 +258,8 @@ func (r *KubernetesRepository) Change(ctx context.Context, req ChangeRequest) (*
 		}
 		delete(spec, "image")
 		spec["releaseRef"] = map[string]any{"name": release.GetName(), "uid": string(release.GetUID())}
+		specPatch["image"] = nil
+		specPatch["releaseRef"] = spec["releaseRef"]
 	case "patch":
 		allowed := map[string]bool{"image": true, "replicas": true, "configMapRefs": true, "secretRefs": true, "imagePullSecrets": true}
 		for k, v := range payloadSpec {
@@ -259,13 +267,20 @@ func (r *KubernetesRepository) Change(ctx context.Context, req ChangeRequest) (*
 				return nil, fmt.Errorf("%w: unsupported patch field %q", apierrors.NewBadRequest("unsupported field"), k)
 			}
 			spec[k] = v
+			specPatch[k] = v
 		}
 	default:
 		return nil, fmt.Errorf("%w: unsupported operation %q", apierrors.NewBadRequest("unsupported operation"), req.Operation)
 	}
-	updated := obj.DeepCopy()
-	updated.Object["spec"] = spec
-	return res.Update(ctx, updated, metav1.UpdateOptions{FieldManager: "luncur"})
+	patchDoc := map[string]any{
+		"metadata": map[string]any{"uid": string(obj.GetUID()), "resourceVersion": obj.GetResourceVersion()},
+		"spec":     specPatch,
+	}
+	raw, err := json.Marshal(patchDoc)
+	if err != nil {
+		return nil, err
+	}
+	return res.Patch(ctx, req.Scope.Name, types.MergePatchType, raw, metav1.PatchOptions{FieldManager: "luncur"})
 }
 
 func releaseSelection(payload map[string]any) (string, string, error) {

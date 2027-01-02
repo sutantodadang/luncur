@@ -5,7 +5,10 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 
 	applicationsrepositories "github.com/sutantodadang/luncur/internal/applications/repositories"
 	applicationsrouters "github.com/sutantodadang/luncur/internal/applications/routers"
@@ -108,6 +111,7 @@ type nativeUIApp struct {
 	Kind               string
 	Phase              string
 	Desired            int64
+	Replicas           int64
 	Available          int64
 	Stale              bool
 	Conditions         string
@@ -132,11 +136,12 @@ var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!d
 <link rel="stylesheet" href="/ui/static/responsive.css?v={{.AssetHash}}">
 </head>
 <body class="bg-bg text-ink min-h-screen antialiased font-sans">
-<main id="page-content" class="mx-auto max-w-6xl p-4 md:p-8">
+<main id="native-dashboard" class="mx-auto max-w-6xl p-4 md:p-8">
   <header class="mb-6 flex flex-wrap items-baseline justify-between gap-2">
     <h1 class="text-2xl font-semibold text-inkhi">luncur<span class="text-signal">_</span> <span class="text-base font-normal text-muted">native dashboard</span></h1>
-    <p class="font-mono text-xs text-muted">stateless profile · Kubernetes authoritative</p>
+    <p class="font-mono text-xs text-muted">stateless profile / Kubernetes authoritative</p>
   </header>
+  {{if .Notice}}<p id="native-error" role="alert" class="mb-4 rounded border border-fail bg-panel p-3 text-sm text-fail">{{.Notice}}</p>{{end}}
   {{range .Scopes}}
   <section class="mb-6 rounded border border-line bg-panel p-4" data-scope="{{.Namespace}}">
     <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
@@ -144,18 +149,35 @@ var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!d
       <span class="font-mono text-xs text-muted">{{.Namespace}}</span>
     </div>
     {{if .Error}}<p class="rounded border border-warn/40 bg-warn/10 p-3 text-sm text-warn">{{.Error}}</p>{{else if .Apps}}
+    {{$scope := .}}
     <div class="table-scroll overflow-x-auto">
     <table class="w-full text-left text-sm">
-      <thead><tr class="border-b border-line text-xs uppercase text-muted"><th class="p-2">Application</th><th class="p-2">Phase</th><th class="p-2">Ready</th><th class="p-2">Generation</th><th class="p-2">Image</th><th class="p-2">UID</th></tr></thead>
+      <thead><tr class="border-b border-line text-xs uppercase text-muted"><th class="p-2">Application</th><th class="p-2">Phase</th><th class="p-2">Ready</th><th class="p-2">Generation</th><th class="p-2">Image</th><th class="p-2">UID</th><th class="p-2">Actions</th></tr></thead>
       <tbody>
       {{range .Apps}}
-      <tr class="border-b border-line/60" data-app="{{.Name}}">
-        <td class="p-2 font-medium text-inkhi">{{.Name}}</td>
+      <tr class="border-b border-line/60" id="app-{{$scope.Namespace}}-{{.Name}}" data-app="{{.Name}}">
+        <td class="p-2 font-medium text-inkhi"><a class="underline decoration-line hover:text-signal" href="#app-{{$scope.Namespace}}-{{.Name}}">{{.Name}}</a><br><a class="font-mono text-[11px] text-muted hover:text-inkhi" href="/v1/native/{{$scope.Namespace}}/applications/{{.Name}}">API view</a></td>
         <td class="p-2"><span class="status-pill status-{{if eq .Phase "Ready"}}live{{else if eq .Phase "Failed"}}failed{{else}}deploying{{end}}">{{if .Phase}}{{.Phase}}{{else}}Unknown{{end}}</span>{{if .Stale}} <span class="text-xs text-warn">stale</span>{{end}}</td>
         <td class="p-2 font-mono">{{.Available}}/{{.Desired}}</td>
         <td class="p-2 font-mono">{{.ObservedGeneration}}/{{.Generation}}</td>
         <td class="p-2 font-mono break-all">{{.Image}}</td>
         <td class="p-2 font-mono text-xs text-muted break-all">{{.UID}}</td>
+        <td class="p-2 align-top">
+          <form method="post" action="/ui/namespaces/{{$scope.Namespace}}/apps/{{.Name}}/deploy" class="mb-2 flex flex-wrap items-center gap-1" data-action="deploy">
+            <input type="hidden" name="uid" value="{{.UID}}">
+            <input type="hidden" name="rv" value="{{.ResourceVersion}}">
+            <label class="sr-only" for="image-{{$scope.Namespace}}-{{.Name}}">Image</label>
+            <input id="image-{{$scope.Namespace}}-{{.Name}}" name="image" value="{{.Image}}" required class="rounded border border-line bg-bg px-1 py-0.5 font-mono text-xs text-ink" style="max-width:10rem">
+            <button type="submit" class="rounded border border-line px-2 py-0.5 text-xs text-inkhi hover:border-signal">Deploy</button>
+          </form>
+          <form method="post" action="/ui/namespaces/{{$scope.Namespace}}/apps/{{.Name}}/scale" class="flex flex-wrap items-center gap-1" data-action="scale">
+            <input type="hidden" name="uid" value="{{.UID}}">
+            <input type="hidden" name="rv" value="{{.ResourceVersion}}">
+            <label class="sr-only" for="replicas-{{$scope.Namespace}}-{{.Name}}">Replicas</label>
+            <input id="replicas-{{$scope.Namespace}}-{{.Name}}" name="replicas" type="number" min="0" max="1000" value="{{.Replicas}}" class="w-20 rounded border border-line bg-bg px-1 py-0.5 font-mono text-xs text-ink">
+            <button type="submit" class="rounded border border-line px-2 py-0.5 text-xs text-inkhi hover:border-signal">Scale</button>
+          </form>
+        </td>
       </tr>
       {{end}}
       </tbody>
@@ -168,6 +190,42 @@ var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!d
   {{end}}
   <footer class="mt-8 font-mono text-xs text-muted">Legacy-only extensions require compatibility mode. Write actions use scoped conditional Kubernetes requests.</footer>
 </main>
+<script>
+(function(){
+  const connections = window.__nativeSSE || (window.__nativeSSE = new Map());
+  let pending = false;
+  async function refresh(){
+    if (pending) return;
+    pending = true;
+    try {
+      const response = await fetch(location.pathname, {credentials: "same-origin", cache: "no-store"});
+      if (!response.ok) return;
+      const doc = new DOMParser().parseFromString(await response.text(), "text/html");
+      const next = doc.getElementById("native-dashboard");
+      const current = document.getElementById("native-dashboard");
+      if (next && current) {
+        current.replaceWith(next);
+        connect();
+      }
+    } catch (_) {
+    } finally {
+      pending = false;
+    }
+  }
+  function connect(){
+    document.querySelectorAll("[data-scope]").forEach(section => {
+      const ns = section.getAttribute("data-scope");
+      if (!ns || connections.has(ns)) return;
+      const events = new EventSource("/v1/native/" + encodeURIComponent(ns) + "/events");
+      connections.set(ns, events);
+      const reload = () => refresh();
+      events.addEventListener("invalidate", reload);
+      events.addEventListener("reset", reload);
+    });
+  }
+  connect();
+})();
+</script>
 </body>
 </html>
 `))
@@ -250,39 +308,62 @@ func NewNativeHandler(d NativeDeps) (http.Handler, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if publish != nil && d.Kube != nil {
-		if _, dyn := d.Kube.Clients(); dyn != nil {
-			for ns := range allowed {
-				ns := ns
-				go func() {
-					defer func() { _ = recover() }()
-					factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, ns, nil)
-					inf := factory.ForResource(native.ApplicationGVR).Informer()
-					handler := func(any) { publish.Publish(ns, "invalidate") }
-					_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
-						AddFunc: func(obj any) { handler(obj) },
-						UpdateFunc: func(old, new any) {
-							oldU, ok1 := old.(metav1.Object)
-							newU, ok2 := new.(metav1.Object)
-							if !ok1 || !ok2 || oldU.GetResourceVersion() != newU.GetResourceVersion() {
-								handler(new)
-							}
-						},
-						DeleteFunc: func(obj any) { handler(obj) },
-					})
-					factory.Start(ctx.Done())
-					if cache.WaitForCacheSync(ctx.Done(), inf.HasSynced) {
-						health.SetCacheSynced(true)
-					} else {
-						health.SetCacheSynced(false)
+	var dyn dynamic.Interface
+	if d.Kube != nil {
+		_, dyn = d.Kube.Clients()
+	}
+	if publish != nil && dyn != nil && len(allowed) > 0 {
+		health.SetCacheSynced(false)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		failed := false
+		for ns := range allowed {
+			ns := ns
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						mu.Lock()
+						failed = true
+						mu.Unlock()
 					}
 				}()
-			}
-			go func() {
-				<-ctx.Done()
-				health.BeginDrain()
+				factory := dynamicinformer.NewFilteredDynamicSharedInformerFactory(dyn, 0, ns, nil)
+				inf := factory.ForResource(native.ApplicationGVR).Informer()
+				handler := func(any) { publish.Publish(ns, "invalidate") }
+				_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
+					AddFunc: func(obj any) { handler(obj) },
+					UpdateFunc: func(old, new any) {
+						oldU, ok1 := old.(metav1.Object)
+						newU, ok2 := new.(metav1.Object)
+						if !ok1 || !ok2 || oldU.GetResourceVersion() != newU.GetResourceVersion() {
+							handler(new)
+						}
+					},
+					DeleteFunc: func(obj any) { handler(obj) },
+				})
+				factory.Start(ctx.Done())
+				if !cache.WaitForCacheSync(ctx.Done(), inf.HasSynced) {
+					mu.Lock()
+					failed = true
+					mu.Unlock()
+				}
 			}()
 		}
+		go func() {
+			wg.Wait()
+			mu.Lock()
+			ok := !failed
+			mu.Unlock()
+			health.SetCacheSynced(ok)
+		}()
+		go func() {
+			<-ctx.Done()
+			health.BeginDrain()
+		}()
+	} else {
+		health.SetCacheSynced(true)
 	}
 
 	mux := http.NewServeMux()
@@ -291,6 +372,11 @@ func NewNativeHandler(d NativeDeps) (http.Handler, error) {
 	mux.Handle("GET /startupz", health.Handler())
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		if _, ready, reason := health.status(); !ready {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"` + reason + `","profile":"native"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"status":"ok","profile":"native"}`))
 	})
 	mux.Handle("GET /metrics", reg.Handler())
@@ -367,7 +453,7 @@ func NewNativeHandler(d NativeDeps) (http.Handler, error) {
 					Name: a.Name, UID: a.UID, ResourceVersion: a.ResourceVersion,
 					Generation: a.Generation, ObservedGeneration: a.ObservedGeneration,
 					Image: a.Image, Kind: a.Kind, Phase: a.Phase,
-					Desired: a.DesiredReplicas, Available: a.AvailableReplicas,
+					Desired: a.DesiredReplicas, Replicas: a.Replicas, Available: a.AvailableReplicas,
 					Stale: a.Stale, Conditions: strings.Join(cond, "; "),
 				})
 			}
@@ -383,9 +469,55 @@ func NewNativeHandler(d NativeDeps) (http.Handler, error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = nativeUITemplate.Execute(w, struct {
 			Scopes    []nativeUIScope
+			Notice    string
 			AssetHash string
-		}{Scopes: viewScopes, AssetHash: staticHash()})
+		}{Scopes: viewScopes, Notice: r.URL.Query().Get("error"), AssetHash: staticHash()})
 	})
+	uiAction := func(action string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			ns, name := r.PathValue("namespace"), r.PathValue("name")
+			if _, err := access.Authorize(r.Context(), r, authservices.Scope{
+				Namespace: ns, Group: native.Group, Resource: "applications", Verb: "patch", Name: name,
+			}); err != nil {
+				writeNativeAuthError(w, err)
+				return
+			}
+			if err := r.ParseForm(); err != nil {
+				http.Error(w, "invalid form", http.StatusBadRequest)
+				return
+			}
+			payload := map[string]any{}
+			operation := action
+			switch action {
+			case "deploy":
+				payload["image"] = strings.TrimSpace(r.FormValue("image"))
+			case "scale":
+				replicas, err := strconv.Atoi(strings.TrimSpace(r.FormValue("replicas")))
+				if err != nil {
+					http.Redirect(w, r, "/ui/?error="+url.QueryEscape("replicas must be an integer"), http.StatusSeeOther)
+					return
+				}
+				payload["replicas"] = replicas
+			default:
+				http.NotFound(w, r)
+				return
+			}
+			_, err := appService.Change(r.Context(), applicationsservices.Change{
+				Scope:           authservices.Scope{Namespace: ns, Group: native.Group, Resource: "applications", Verb: "patch", Name: name},
+				UID:             r.FormValue("uid"),
+				ResourceVersion: r.FormValue("rv"),
+				Operation:       operation,
+				Payload:         payload,
+			})
+			if err != nil {
+				http.Redirect(w, r, "/ui/?error="+url.QueryEscape(err.Error()), http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, "/ui/", http.StatusSeeOther)
+		}
+	}
+	mux.HandleFunc("POST /ui/namespaces/{namespace}/apps/{name}/deploy", uiAction("deploy"))
+	mux.HandleFunc("POST /ui/namespaces/{namespace}/apps/{name}/scale", uiAction("scale"))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 	})

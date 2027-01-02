@@ -34,19 +34,31 @@ func seedEligibleNative(t *testing.T, f *nativeTestFixture) {
 	}
 	if _, err := f.cs.CoreV1().Services(f.env.Namespace).Create(t.Context(), &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: f.env.Namespace, UID: "svc-uid", ResourceVersion: "1"},
-		Spec:       corev1.ServiceSpec{Selector: map[string]string{"luncur.dev/application-uid": uid}},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"luncur.dev/application-uid": uid}, Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
 	}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.cs.CoreV1().Pods(f.env.Namespace).Create(t.Context(), &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "native-web-1", Namespace: f.env.Namespace, Labels: map[string]string{"luncur.dev/application-uid": uid}},
+		ObjectMeta: metav1.ObjectMeta{Name: "native-web-1", Namespace: f.env.Namespace, UID: "pod-uid", Labels: map[string]string{"luncur.dev/application-uid": uid}},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cs.CoreV1().Endpoints(f.env.Namespace).Create(t.Context(), &corev1.Endpoints{ //nolint:staticcheck // legacy readiness fixture
+		ObjectMeta: metav1.ObjectMeta{Name: f.app.Name, Namespace: f.env.Namespace},
+		Subsets: []corev1.EndpointSubset{{ //nolint:staticcheck // legacy readiness fixture
+			Addresses: []corev1.EndpointAddress{{IP: "10.0.0.1", TargetRef: &corev1.ObjectReference{Kind: "Pod", Namespace: f.env.Namespace, Name: "native-web-1", UID: "pod-uid"}}},
+			Ports:     []corev1.EndpointPort{{Port: 8080}},
+		}},
 	}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	ing := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
-		"metadata": map[string]any{"name": f.app.Name, "namespace": f.env.Namespace},
+		"metadata": map[string]any{"name": f.app.Name, "namespace": f.env.Namespace, "uid": "ingress-uid", "generation": int64(1)},
+		"spec": map[string]any{"rules": []any{map[string]any{"host": "web.example.com", "http": map[string]any{"paths": []any{map[string]any{
+			"path": "/", "pathType": "Prefix", "backend": map[string]any{"service": map[string]any{"name": f.app.Name, "port": map[string]any{"number": int64(80)}}},
+		}}}}}},
 	}}
 	gvr := schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
 	if _, err := f.dyn.Resource(gvr).Namespace(f.env.Namespace).Create(t.Context(), ing, metav1.CreateOptions{}); err != nil {

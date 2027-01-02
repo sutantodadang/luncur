@@ -40,6 +40,11 @@ func viewOf(obj *unstructured.Unstructured) View {
 	v.ObservedGeneration = observed
 	desired, _, _ := unstructured.NestedInt64(obj.Object, "status", "desiredReplicas")
 	v.DesiredReplicas = desired
+	replicas, hasReplicas, _ := unstructured.NestedInt64(obj.Object, "spec", "replicas")
+	if !hasReplicas {
+		replicas = 1
+	}
+	v.Replicas = replicas
 	available, _, _ := unstructured.NestedInt64(obj.Object, "status", "availableReplicas")
 	v.AvailableReplicas = available
 	if items, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions"); len(items) > 0 {

@@ -66,15 +66,17 @@ func runNativeProfileServeWithMetrics(ctx context.Context, listen, kubeconfig, s
 	if cfg := kc.RestConfig(); cfg != nil {
 		metrics.InstrumentRestConfig(cfg, reg)
 	}
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	handler, err := server.NewNativeHandler(server.NativeDeps{
-		Kube: kc, Scopes: scopes, Registry: reg, Version: version, ExternalIP: externalIP,
+		Kube: kc, Scopes: scopes, Registry: reg, Context: sigCtx, Version: version, ExternalIP: externalIP,
 	})
 	if err != nil {
 		return err
 	}
 	if metricsAddr != "" {
 		go func() {
-			if err := metrics.Serve(ctx, metricsAddr, reg.Handler()); err != nil && ctx.Err() == nil {
+			if err := metrics.Serve(sigCtx, metricsAddr, reg.Handler()); err != nil && sigCtx.Err() == nil {
 				log.Printf("native panel metrics listener: %v", err)
 			}
 		}()
@@ -84,8 +86,6 @@ func runNativeProfileServeWithMetrics(ctx context.Context, listen, kubeconfig, s
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 0, IdleTimeout: 120 * time.Second,
 	}
-	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("luncur serve native profile listening on %s (no SQLite)", listen)

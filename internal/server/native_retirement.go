@@ -134,25 +134,25 @@ type retirementTarget struct {
 	rv   string
 }
 
-func (s *server) verifiedHTTPRoute(ctx context.Context, namespace, name, serviceName string, servicePort int32, serviceUID types.UID) error {
+func (s *server) verifiedHTTPRoute(ctx context.Context, namespace, name, serviceName string, servicePort int32, serviceUID types.UID) (bool, error) {
 	_, dyn := s.kube.Clients()
 	if dyn == nil {
-		return fmt.Errorf("dynamic kubernetes client unavailable")
+		return true, fmt.Errorf("dynamic kubernetes client unavailable")
 	}
 	routes := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
 	route, err := dyn.Resource(routes).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if route.GetUID() == "" || route.GetDeletionTimestamp() != nil || route.GetGeneration() <= 0 {
-		return fmt.Errorf("HTTPRoute is not persisted or is terminating")
+		return true, fmt.Errorf("HTTPRoute is not persisted or is terminating")
 	}
 	parents, _, _ := unstructured.NestedSlice(route.Object, "spec", "parentRefs")
 	if len(parents) == 0 {
-		return fmt.Errorf("HTTPRoute has no expected Gateway parent")
+		return true, fmt.Errorf("HTTPRoute has no expected Gateway parent")
 	}
 	statusParents, _, _ := unstructured.NestedSlice(route.Object, "status", "parents")
 	parentProof := func(ref map[string]any) bool {
@@ -204,51 +204,51 @@ func (s *server) verifiedHTTPRoute(ctx context.Context, namespace, name, service
 	for _, raw := range parents {
 		ref, _ := raw.(map[string]any)
 		if !parentProof(ref) {
-			return fmt.Errorf("HTTPRoute parent is not currently Accepted and ResolvedRefs")
+			return true, fmt.Errorf("HTTPRoute parent is not currently Accepted and ResolvedRefs")
 		}
 	}
 	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
 	if len(rules) == 0 {
-		return fmt.Errorf("HTTPRoute has no backend rule")
+		return true, fmt.Errorf("HTTPRoute has no backend rule")
 	}
 	targetFound := false
 	for _, raw := range rules {
 		rule, _ := raw.(map[string]any)
 		refs, _, _ := unstructured.NestedSlice(rule, "backendRefs")
 		if len(refs) == 0 {
-			return fmt.Errorf("HTTPRoute rule has no backend")
+			return true, fmt.Errorf("HTTPRoute rule has no backend")
 		}
 		for _, br := range refs {
 			ref, _ := br.(map[string]any)
 			if ref == nil || ref["name"] != serviceName {
-				return fmt.Errorf("HTTPRoute backend does not target the application Service")
+				return true, fmt.Errorf("HTTPRoute backend does not target the application Service")
 			}
 			if kind, _ := ref["kind"].(string); kind != "" && kind != "Service" {
-				return fmt.Errorf("HTTPRoute backend is not a Service")
+				return true, fmt.Errorf("HTTPRoute backend is not a Service")
 			}
 			if ns, _ := ref["namespace"].(string); ns != "" && ns != namespace {
-				return fmt.Errorf("HTTPRoute backend is outside the application namespace")
+				return true, fmt.Errorf("HTTPRoute backend is outside the application namespace")
 			}
 			if servicePort > 0 {
 				port, _, _ := unstructured.NestedInt64(ref, "port")
 				if port != int64(servicePort) {
-					return fmt.Errorf("HTTPRoute backend port does not match the application Service")
+					return true, fmt.Errorf("HTTPRoute backend port does not match the application Service")
 				}
 			}
 			targetFound = true
 		}
 	}
 	if !targetFound {
-		return fmt.Errorf("HTTPRoute does not target the application Service")
+		return true, fmt.Errorf("HTTPRoute does not target the application Service")
 	}
 	// EndpointSlice ownership and ready target proof must match the live Service UID.
 	slicesGVR := schema.GroupVersionResource{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices"}
 	slices, err := dyn.Resource(slicesGVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: "kubernetes.io/service-name=" + serviceName, Limit: 500})
 	if err != nil {
-		return fmt.Errorf("list EndpointSlices: %w", err)
+		return true, fmt.Errorf("list EndpointSlices: %w", err)
 	}
 	if slices.GetContinue() != "" || len(slices.Items) > 500 {
-		return fmt.Errorf("EndpointSlice inventory exceeds readiness limit")
+		return true, fmt.Errorf("EndpointSlice inventory exceeds readiness limit")
 	}
 	ready := 0
 	for i := range slices.Items {
@@ -264,7 +264,7 @@ func (s *server) verifiedHTTPRoute(ctx context.Context, namespace, name, service
 			}
 		}
 		if !ownerOK {
-			return fmt.Errorf("EndpointSlice has unexpected Service ownership")
+			return true, fmt.Errorf("EndpointSlice has unexpected Service ownership")
 		}
 		eps, _, _ := unstructured.NestedSlice(slice.Object, "endpoints")
 		for _, raw := range eps {
@@ -279,30 +279,138 @@ func (s *server) verifiedHTTPRoute(ctx context.Context, namespace, name, service
 		}
 	}
 	if ready == 0 {
-		return fmt.Errorf("HTTPRoute has no ready EndpointSlice target")
+		return true, fmt.Errorf("HTTPRoute has no ready EndpointSlice target")
 	}
-	return nil
+	return true, nil
 }
 
-func (s *server) hasVerifiedRoute(ctx context.Context, namespace, name string, servicePort int32, serviceUID types.UID) error {
+func (s *server) verifiedIngress(ctx context.Context, namespace, name, serviceName string, servicePort int32, servicePortName string) (bool, error) {
 	_, dyn := s.kube.Clients()
 	if dyn == nil {
-		return fmt.Errorf("dynamic kubernetes client unavailable")
-	}
-	if err := s.verifiedHTTPRoute(ctx, namespace, name, name, servicePort, serviceUID); err != nil {
-		return err
+		return false, fmt.Errorf("dynamic kubernetes client unavailable")
 	}
 	ingresses := schema.GroupVersionResource{Group: "networking.k8s.io", Version: "v1", Resource: "ingresses"}
-	_, ingErr := dyn.Resource(ingresses).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	hasIngress := ingErr == nil
-	if ingErr != nil && !apierrors.IsNotFound(ingErr) {
-		return ingErr
+	obj, err := dyn.Resource(ingresses).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
 	}
-	routes := schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
-	_, routeErr := dyn.Resource(routes).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	hasRoute := routeErr == nil
-	if routeErr != nil && !apierrors.IsNotFound(routeErr) {
-		return routeErr
+	if err != nil {
+		return false, err
+	}
+	if obj.GetUID() == "" || obj.GetDeletionTimestamp() != nil || obj.GetGeneration() <= 0 {
+		return true, fmt.Errorf("ingress is not persisted or is terminating")
+	}
+	validBackend := func(raw any) bool {
+		backend, _ := raw.(map[string]any)
+		svc, _ := backend["service"].(map[string]any)
+		if svc == nil || svc["name"] != serviceName {
+			return false
+		}
+		port, _ := svc["port"].(map[string]any)
+		if port == nil {
+			return false
+		}
+		if n, ok := port["number"]; ok {
+			switch v := n.(type) {
+			case int64:
+				return servicePort <= 0 || v == int64(servicePort)
+			case float64:
+				return servicePort <= 0 || int64(v) == int64(servicePort)
+			}
+		}
+		if pn, _ := port["name"].(string); pn != "" && servicePortName != "" {
+			return pn == servicePortName
+		}
+		return false
+	}
+	backendsChecked := 0
+	hasBackend := false
+	if raw, found, _ := unstructured.NestedFieldNoCopy(obj.Object, "spec", "defaultBackend"); found && raw != nil {
+		backendsChecked++
+		if !validBackend(raw) {
+			return true, fmt.Errorf("ingress default backend does not target the application Service")
+		}
+		hasBackend = true
+	}
+	rules, _, _ := unstructured.NestedSlice(obj.Object, "spec", "rules")
+	for _, raw := range rules {
+		rule, _ := raw.(map[string]any)
+		httpRule, _ := rule["http"].(map[string]any)
+		paths, _ := httpRule["paths"].([]any)
+		for _, p := range paths {
+			path, _ := p.(map[string]any)
+			rawBackend, ok := path["backend"]
+			if !ok {
+				return true, fmt.Errorf("ingress path has no backend")
+			}
+			backendsChecked++
+			if !validBackend(rawBackend) {
+				return true, fmt.Errorf("ingress backend does not target the application Service and port")
+			}
+			hasBackend = true
+		}
+	}
+	if backendsChecked == 0 || !hasBackend {
+		return true, fmt.Errorf("ingress has no verified backend")
+	}
+	return true, nil
+}
+
+func (s *server) readyTargetPodUIDs(ctx context.Context, cs kubernetes.Interface, namespace, targetUID string) (map[types.UID]bool, error) {
+	pods, err := cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: "luncur.dev/application-uid=" + targetUID})
+	if err != nil {
+		return nil, err
+	}
+	ready := map[types.UID]bool{}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.DeletionTimestamp != nil || pod.UID == "" {
+			continue
+		}
+		for _, c := range pod.Status.Conditions {
+			if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+				ready[pod.UID] = true
+				break
+			}
+		}
+	}
+	return ready, nil
+}
+
+func (s *server) verifyAliasEndpoints(ctx context.Context, cs kubernetes.Interface, namespace, serviceName, targetUID string) error {
+	readyUIDs, err := s.readyTargetPodUIDs(ctx, cs, namespace, targetUID)
+	if err != nil {
+		return err
+	}
+	if len(readyUIDs) == 0 {
+		return fmt.Errorf("alias Service has no ready target pod")
+	}
+	eps, err := cs.CoreV1().Endpoints(namespace).Get(ctx, serviceName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("alias Service endpoints missing: %w", err)
+	}
+	for _, subset := range eps.Subsets {
+		for _, addr := range subset.Addresses {
+			if addr.IP == "" || addr.TargetRef == nil || addr.TargetRef.Kind != "Pod" ||
+				addr.TargetRef.Namespace != namespace || addr.TargetRef.UID == "" {
+				continue
+			}
+			if readyUIDs[addr.TargetRef.UID] {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("alias Service endpoints do not target a ready native pod")
+}
+
+func (s *server) hasVerifiedRoute(ctx context.Context, namespace, name, serviceName string, servicePort int32, servicePortName string, serviceUID types.UID) error {
+	hasIngress, err := s.verifiedIngress(ctx, namespace, name, serviceName, servicePort, servicePortName)
+	if err != nil {
+		return err
+	}
+	hasRoute, err := s.verifiedHTTPRoute(ctx, namespace, name, serviceName, servicePort, serviceUID)
+	if err != nil {
+		return err
 	}
 	if !hasIngress && !hasRoute {
 		return fmt.Errorf("public route is not verified")
@@ -354,13 +462,20 @@ func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a 
 	hasDeployment := false
 	if dep, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
 		hasDeployment = true
-		proof = append(proof, retirementTarget{kind: "Deployment", name: dep.Name, uid: dep.UID, rv: dep.ResourceVersion})
+		if dep.Labels["app.kubernetes.io/managed-by"] == "luncur" || dep.Labels["app.kubernetes.io/managed-by"] == "luncur-native-migration" {
+			proof = append(proof, retirementTarget{kind: "Deployment", name: dep.Name, uid: dep.UID, rv: dep.ResourceVersion})
+		} else {
+			return nil, fmt.Errorf("legacy Deployment ownership is not verified")
+		}
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 	hasCron := false
 	if cj, err := cs.BatchV1().CronJobs(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
 		hasCron = true
+		if cj.Labels["app.kubernetes.io/managed-by"] != "luncur" {
+			return nil, fmt.Errorf("legacy CronJob ownership is not verified")
+		}
 		proof = append(proof, retirementTarget{kind: "CronJob", name: cj.Name, uid: cj.UID, rv: cj.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
@@ -404,43 +519,41 @@ func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a 
 			return nil, fmt.Errorf("alias Service selector still points elsewhere")
 		}
 		port := int32(0)
+		portName := ""
 		if len(svc.Spec.Ports) > 0 {
 			port = svc.Spec.Ports[0].Port
+			portName = svc.Spec.Ports[0].Name
 		}
-		ready := false
-		eps, err := cs.CoreV1().Endpoints(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{})
-		if err == nil {
-			for _, subset := range eps.Subsets {
-				if len(subset.Addresses) > 0 {
-					ready = true
-					break
-				}
-			}
-		}
-		if !ready {
-			ready = s.nativePodsReady(ctx, env.Namespace, st.UID)
-		}
-		if !ready {
-			return nil, fmt.Errorf("alias Service has no ready endpoint")
+		if err := s.verifyAliasEndpoints(ctx, cs, env.Namespace, a.Name, st.UID); err != nil {
+			return nil, err
 		}
 		if !a.Internal {
-			if err := s.hasVerifiedRoute(ctx, env.Namespace, a.Name, port, svc.UID); err != nil {
+			if err := s.hasVerifiedRoute(ctx, env.Namespace, a.Name, a.Name, port, portName, svc.UID); err != nil {
 				return nil, fmt.Errorf("public route is not verified: %w", err)
 			}
 		}
 	}
 	// Capture optional children and source tracks once, before cutover effects.
 	if dep, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, canaryName(a.Name), metav1.GetOptions{}); err == nil {
+		if dep.Labels["app.kubernetes.io/managed-by"] != "luncur" || dep.Labels["app.kubernetes.io/name"] != canaryName(a.Name) {
+			return nil, fmt.Errorf("canary Deployment ownership is not verified")
+		}
 		proof = append(proof, retirementTarget{kind: "Deployment", name: dep.Name, uid: dep.UID, rv: dep.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 	if hpa, err := cs.AutoscalingV2().HorizontalPodAutoscalers(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
+		if hpa.Labels["app.kubernetes.io/managed-by"] != "luncur" {
+			return nil, fmt.Errorf("legacy HorizontalPodAutoscaler ownership is not verified")
+		}
 		proof = append(proof, retirementTarget{kind: "HorizontalPodAutoscaler", name: hpa.Name, uid: hpa.UID, rv: hpa.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 	if pdb, err := cs.PolicyV1().PodDisruptionBudgets(env.Namespace).Get(ctx, a.Name, metav1.GetOptions{}); err == nil {
+		if pdb.Labels["app.kubernetes.io/managed-by"] != "luncur" {
+			return nil, fmt.Errorf("legacy PodDisruptionBudget ownership is not verified")
+		}
 		proof = append(proof, retirementTarget{kind: "PodDisruptionBudget", name: pdb.Name, uid: pdb.UID, rv: pdb.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
@@ -460,6 +573,9 @@ func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a 
 			}
 			if err != nil {
 				return nil, err
+			}
+			if obj.GetLabels()["app.kubernetes.io/managed-by"] != "luncur" || obj.GetLabels()["app.kubernetes.io/name"] != a.Name {
+				return nil, fmt.Errorf("%s ownership is not verified", item.kind)
 			}
 			proof = append(proof, retirementTarget{kind: item.kind, name: item.name, uid: obj.GetUID(), rv: obj.GetResourceVersion()})
 		}

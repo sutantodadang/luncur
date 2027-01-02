@@ -221,6 +221,7 @@ spec:
                     candidateImage: {type: string, maxLength: 512}
                     startedAt: {type: string, format: date-time}
                     updatedAt: {type: string, format: date-time}
+                    message: {type: string, maxLength: 2048}
                 conditions:
                   type: array
                   maxItems: 1

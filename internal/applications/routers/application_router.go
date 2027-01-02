@@ -31,6 +31,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, authservices.ErrUnavailable):
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
+	case apierrors.IsUnauthorized(err):
+		http.Error(w, "authentication required", http.StatusUnauthorized)
+	case apierrors.IsForbidden(err):
+		http.Error(w, "forbidden", http.StatusForbidden)
 	case errors.Is(err, applicationservices.ErrConflict), apierrors.IsConflict(err):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, applicationservices.ErrInvalid), apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
@@ -44,18 +48,22 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 }
 
-func authorize(w http.ResponseWriter, r *http.Request, d Dependencies, ns, verb, name string) bool {
+func authorizeResource(w http.ResponseWriter, r *http.Request, d Dependencies, ns, resource, verb, name string) bool {
 	if d.Access == nil {
 		http.Error(w, "authorization unavailable", http.StatusServiceUnavailable)
 		return false
 	}
 	if _, err := d.Access.Authorize(r.Context(), r, authservices.Scope{
-		Namespace: ns, Group: "luncur.dev", Resource: "applications", Verb: verb, Name: name,
+		Namespace: ns, Group: "luncur.dev", Resource: resource, Verb: verb, Name: name,
 	}); err != nil {
 		writeErr(w, err)
 		return false
 	}
 	return true
+}
+
+func authorize(w http.ResponseWriter, r *http.Request, d Dependencies, ns, verb, name string) bool {
+	return authorizeResource(w, r, d, ns, "applications", verb, name)
 }
 
 func RegisterRoutes(mux *http.ServeMux, deps Dependencies) {

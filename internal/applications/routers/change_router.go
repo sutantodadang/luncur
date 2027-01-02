@@ -31,7 +31,16 @@ func RegisterChangeRoutes(mux *http.ServeMux, deps Dependencies) {
 		op := operation
 		mux.HandleFunc("POST /v1/native/{namespace}/applications/{name}/"+op, func(w http.ResponseWriter, r *http.Request) {
 			ns, name := r.PathValue("namespace"), r.PathValue("name")
-			if !authorize(w, r, deps, ns, "patch", name) {
+			scopeVerb := "patch"
+			if op == "build" {
+				scopeVerb = "get"
+				if !authorizeResource(w, r, deps, ns, "applications", "get", name) {
+					return
+				}
+				if !authorizeResource(w, r, deps, ns, "builds", "create", "") {
+					return
+				}
+			} else if !authorize(w, r, deps, ns, "patch", name) {
 				return
 			}
 			var payload map[string]any
@@ -40,7 +49,7 @@ func RegisterChangeRoutes(mux *http.ServeMux, deps Dependencies) {
 				return
 			}
 			v, err := deps.Service.Change(r.Context(), applicationservices.Change{
-				Scope:           authservices.Scope{Namespace: ns, Group: "luncur.dev", Resource: "applications", Verb: "patch", Name: name},
+				Scope:           authservices.Scope{Namespace: ns, Group: "luncur.dev", Resource: "applications", Verb: scopeVerb, Name: name},
 				UID:             r.Header.Get("X-Luncur-UID"),
 				ResourceVersion: r.Header.Get("X-Luncur-ResourceVersion"),
 				Operation:       op,

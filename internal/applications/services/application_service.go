@@ -19,6 +19,7 @@ type View struct {
 	ObservedGeneration int64  `json:"observedGeneration"`
 	Phase              string `json:"phase,omitempty"`
 	DesiredReplicas    int64  `json:"desiredReplicas"`
+	Replicas           int64  `json:"replicas"`
 	AvailableReplicas  int64  `json:"availableReplicas"`
 	Conditions         []any  `json:"conditions,omitempty"`
 	Stale              bool   `json:"stale,omitempty"`
