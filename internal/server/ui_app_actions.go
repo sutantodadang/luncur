@@ -354,6 +354,60 @@ func (s *server) handleUIDeploy(w http.ResponseWriter, r *http.Request, u store.
 	uiRedirect(w, r, p, a, tabShip)
 }
 
+// handleUIDeployImage deploys a prebuilt image for a non-ejected app from the
+// rendered Ship tab. The form disables duplicate submission client-side and
+// the server records a single deployment row; failures return to the same
+// screen with an actionable flash banner.
+func (s *server) handleUIDeployImage(w http.ResponseWriter, r *http.Request, u store.User) {
+	p, ok := s.uiProjectWrite(w, r, u)
+	if !ok {
+		return
+	}
+	a, ok := s.uiApp(w, r, p)
+	if !ok {
+		return
+	}
+	if a.Ejected {
+		flash(w, "err", "app is ejected from luncur management")
+		uiRedirect(w, r, p, a, tabShip)
+		return
+	}
+	if s.kube == nil {
+		http.Error(w, "kubernetes is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	env, ok := s.uiAppEnv(w, a)
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		flash(w, "err", "invalid form")
+		uiRedirect(w, r, p, a, tabShip)
+		return
+	}
+	image := strings.TrimSpace(r.PostFormValue("image"))
+	if image == "" || strings.ContainsAny(image, " \t\r\n") {
+		flash(w, "err", "enter a valid image reference")
+		uiRedirect(w, r, p, a, tabShip)
+		return
+	}
+	d, err := s.st.CreateDeployment(a.ID, "deploying", image, u.ID)
+	if err != nil {
+		log.Printf("ui deploy image: create deployment: %v", err)
+		flash(w, "err", "could not record deployment")
+		uiRedirect(w, r, p, a, tabShip)
+		return
+	}
+	if err := s.applyImageDeploy(r.Context(), p, env, a, d, image); err != nil {
+		log.Printf("ui deploy image %s: %v", image, err)
+		flash(w, "err", "deploy failed: "+err.Error())
+		uiRedirect(w, r, p, a, tabShip)
+		return
+	}
+	flash(w, "ok", "deploy started: "+image)
+	uiRedirect(w, r, p, a, tabShip)
+}
+
 // handleUIAppDestroy is handleDeleteApp's UI twin: same destroyApp core,
 // redirect back to the project page instead of a 204.
 func (s *server) handleUIAppDestroy(w http.ResponseWriter, r *http.Request, u store.User) {

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 
 	"github.com/sutantodadang/luncur/internal/native"
@@ -18,6 +19,30 @@ func TestNativeDashboardBrowser(t *testing.T) {
 	}
 	f := newNativeTestFixture(t)
 	seedEligibleNative(t, f)
+	if _, err := f.st.CreateDeployment(f.app.ID, "live", "nginx:1", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.CreateDeployment(f.app.ID, "live", "nginx:2", 0); err != nil {
+		t.Fatal(err)
+	}
+	var rolloutMu sync.Mutex
+	var activeDeploy string
+	startRollout := func(reset bool) error {
+		rolloutMu.Lock()
+		defer rolloutMu.Unlock()
+		if reset && activeDeploy != "" {
+			_ = f.st.SetRolloutPhase(activeDeploy, "aborted", "browser reset")
+		}
+		d, err := f.st.CreateDeployment(f.app.ID, "deploying", "nginx:3", 0)
+		if err != nil {
+			return err
+		}
+		if _, err := f.st.CreateRollout(d.ID, f.app.ID, "canary"); err != nil {
+			return err
+		}
+		activeDeploy = d.ID
+		return nil
+	}
 	user, err := f.st.CreateUser("native-browser@b.co", "password123", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +50,14 @@ func TestNativeDashboardBrowser(t *testing.T) {
 	ck := uiSessionCookie(t, f.st, user.ID)
 	handler := f.s.handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/__test/start-rollout" {
+			if err := startRollout(r.URL.Query().Get("reset") == "1"); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/__test/native-status" {
 			obj, err := f.dyn.Resource(native.ApplicationGVR).Namespace(f.env.Namespace).Get(r.Context(), f.app.Name, metav1.GetOptions{})
 			if err != nil {
