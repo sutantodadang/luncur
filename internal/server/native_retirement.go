@@ -535,8 +535,21 @@ func (s *server) verifyRetirement(ctx context.Context, env store.Environment, a 
 	}
 	// Capture optional children and source tracks once, before cutover effects.
 	if dep, err := cs.AppsV1().Deployments(env.Namespace).Get(ctx, canaryName(a.Name), metav1.GetOptions{}); err == nil {
-		if dep.Labels["app.kubernetes.io/managed-by"] != "luncur" || dep.Labels["app.kubernetes.io/name"] != canaryName(a.Name) {
+		if dep.Labels["app.kubernetes.io/managed-by"] != "luncur" ||
+			dep.Labels["app.kubernetes.io/name"] != canaryName(a.Name) ||
+			dep.Labels[canaryTrackLabel] != "canary" {
 			return nil, fmt.Errorf("canary Deployment ownership is not verified")
+		}
+		if s.st != nil {
+			siblings, listErr := s.st.ListAppsInEnv(env.ID)
+			if listErr != nil {
+				return nil, fmt.Errorf("cannot verify canary sibling ownership: %w", listErr)
+			}
+			for _, other := range siblings {
+				if other.ID != a.ID && other.Name == canaryName(a.Name) {
+					return nil, fmt.Errorf("canary name belongs to a separately registered application")
+				}
+			}
 		}
 		proof = append(proof, retirementTarget{kind: "Deployment", name: dep.Name, uid: dep.UID, rv: dep.ResourceVersion})
 	} else if !apierrors.IsNotFound(err) {

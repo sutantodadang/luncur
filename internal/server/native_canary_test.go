@@ -197,7 +197,7 @@ func TestRetireLegacyWorkloadDeletesOldResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.cs.AppsV1().Deployments(f.env.Namespace).Create(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web-canary", Namespace: f.env.Namespace, UID: "legacy-canary-uid", ResourceVersion: "1", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur", "app.kubernetes.io/name": "web-canary"}}}, metav1.CreateOptions{}); err != nil {
+	if _, err := f.cs.AppsV1().Deployments(f.env.Namespace).Create(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web-canary", Namespace: f.env.Namespace, UID: "legacy-canary-uid", ResourceVersion: "1", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur", "app.kubernetes.io/name": "web-canary", "luncur.dev/track": "canary"}}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.cs.BatchV1().CronJobs(f.env.Namespace).Create(t.Context(), &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace, UID: "legacy-uid", ResourceVersion: "1", Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur"}}}, metav1.CreateOptions{}); err != nil {

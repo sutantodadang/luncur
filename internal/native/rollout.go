@@ -238,6 +238,28 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	candidateSpec.Replicas = nil
 	candidateSpec.Scaling = nil
 	candidateSpec.Rollout = nil
+	candidateDesiredSpec := renderCandidateDeployment(app, candidateSpec).Object["spec"]
+	candidateRevisionReady := func(cand *unstructured.Unstructured) bool {
+		if cand == nil || !ownedBy(cand, app) || cand.GetDeletionTimestamp() != nil ||
+			deploymentImage(cand) != candidateImage {
+			return false
+		}
+		specMap, _ := cand.Object["spec"].(map[string]any)
+		desiredMap, _ := candidateDesiredSpec.(map[string]any)
+		if !containsDesired(specMap, desiredMap) {
+			return false
+		}
+		if deploymentState(cand, candidateSpec).phase != "Ready" {
+			return false
+		}
+		if c.routes && spec.Route != nil {
+			route, err := c.resource(routeGVR).Get(ctx, childName(app), metav1.GetOptions{})
+			if err != nil || !ownedBy(route, app) || !routeReady(route, spec.Route) {
+				return false
+			}
+		}
+		return true
+	}
 	phase := rolloutString(ro, "phase")
 	terminal := phase == "Done" || phase == "Aborted"
 	wantAbort := decision == "abort" && !terminal
@@ -246,7 +268,7 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	if !terminal && !wantAbort && decision == "promote" && !promoting {
 		// A manual promotion is gated on the candidate still being owned and Ready.
 		cand, getErr := c.resource(deploymentGVR).Get(ctx, candidateName(app), metav1.GetOptions{})
-		if getErr == nil && ownedBy(cand, app) && deploymentState(cand, candidateSpec).phase == "Ready" {
+		if getErr == nil && candidateRevisionReady(cand) {
 			promoting = true
 		} else if getErr != nil && !apierrors.IsNotFound(getErr) {
 			return state{}, getErr
@@ -408,6 +430,16 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 		}
 	}
 	candState := deploymentState(candDep, candidateSpec)
+	if deploymentImage(candDep) != candidateImage || !candidateRevisionReady(candDep) {
+		switch candState.phase {
+		case "Failed":
+			// fall through to abort below
+		case "Ready":
+			candState.phase = "Progressing"
+			candState.reason = "CandidateRevisionPending"
+			candState.message = "Waiting for the requested candidate revision"
+		}
+	}
 	if candState.phase == "Failed" {
 		if err := restoreStableRoute(); err != nil {
 			return state{}, err

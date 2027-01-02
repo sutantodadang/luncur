@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ktesting "k8s.io/client-go/testing"
 )
 
@@ -109,5 +110,31 @@ func TestNativeUpsertPreservesGitOpsFieldAndClearsExplicitEmpty(t *testing.T) {
 	refs, _, _ = unstructured.NestedStringSlice(cleared.Object, "spec", "configMapRefs")
 	if len(refs) != 0 {
 		t.Fatalf("explicit empty configMapRefs did not clear: %v", refs)
+	}
+}
+
+func TestNativeRetirementPreservesSeparatelyRegisteredCanarySibling(t *testing.T) {
+	f := newNativeTestFixture(t)
+	ctx := t.Context()
+	seedEligibleNative(t, f)
+	f.app.Internal = true
+	sibling, err := f.st.CreateAppInEnv(f.env.ID, canaryName(f.app.Name), 8080, "web", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := f.cs.AppsV1().Deployments(f.env.Namespace)
+	for _, name := range []string{f.app.Name, sibling.Name} {
+		if _, err := deps.Create(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: f.env.Namespace, UID: types.UID(name + "-uid"), ResourceVersion: "1",
+			Labels: map[string]string{"app.kubernetes.io/managed-by": "luncur", "app.kubernetes.io/name": name},
+		}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.s.retireLegacyWorkload(ctx, f.env, f.app); err == nil {
+		t.Fatal("expected ambiguous sibling canary cleanup to fail closed")
+	}
+	if _, err := deps.Get(ctx, sibling.Name, metav1.GetOptions{}); err != nil {
+		t.Fatalf("sibling application Deployment removed: %v", err)
 	}
 }

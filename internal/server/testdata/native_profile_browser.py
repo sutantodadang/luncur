@@ -63,6 +63,21 @@ def main():
         expect(page.locator('input[name="replicas"]')).to_have_value("2", timeout=10000)
         expect(page.locator("#native-error")).to_have_count(0)
 
+        # A remote scale refreshes the page but keeps a dirty local draft,
+        # original preconditions and keyboard focus.
+        image_form = page.locator('form[data-action="deploy"]')
+        old_rv = image_form.locator('input[name="rv"]').input_value()
+        image_input = image_form.locator('input[name="image"]')
+        image_input.fill("nginx:draft")
+        observer_form = observer_page.locator('form[data-action="scale"]')
+        observer_form.locator('input[name="replicas"]').fill("4")
+        observer_form.get_by_role("button", name="Scale").click()
+        expect(observer_page.locator('input[name="replicas"]')).to_have_value("4", timeout=10000)
+        expect(page.locator('input[name="replicas"]')).to_have_value("4", timeout=10000)
+        expect(page.locator('input[name="image"]')).to_have_value("nginx:draft", timeout=10000)
+        assert page.locator('form[data-action="deploy"] input[name="rv"]').input_value() == old_rv
+        assert page.evaluate("() => document.activeElement && document.activeElement.name") == "image"
+
         for width in (320, 390, 768, 1280):
             no_overflow(page, width)
             no_overflow(observer_page, width)

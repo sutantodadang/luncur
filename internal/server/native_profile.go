@@ -155,7 +155,7 @@ var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!d
       <thead><tr class="border-b border-line text-xs uppercase text-muted"><th class="p-2">Application</th><th class="p-2">Phase</th><th class="p-2">Ready</th><th class="p-2">Generation</th><th class="p-2">Image</th><th class="p-2">UID</th><th class="p-2">Actions</th></tr></thead>
       <tbody>
       {{range .Apps}}
-      <tr class="border-b border-line/60" id="app-{{$scope.Namespace}}-{{.Name}}" data-app="{{.Name}}">
+      <tr class="border-b border-line/60" id="app-{{$scope.Namespace}}-{{.Name}}" data-app="{{.Name}}" data-app-uid="{{.UID}}">
         <td class="p-2 font-medium text-inkhi"><a class="underline decoration-line hover:text-signal" href="#app-{{$scope.Namespace}}-{{.Name}}">{{.Name}}</a><br><a class="font-mono text-[11px] text-muted hover:text-inkhi" href="/v1/native/{{$scope.Namespace}}/applications/{{.Name}}">API view</a></td>
         <td class="p-2"><span class="status-pill status-{{if eq .Phase "Ready"}}live{{else if eq .Phase "Failed"}}failed{{else}}deploying{{end}}">{{if .Phase}}{{.Phase}}{{else}}Unknown{{end}}</span>{{if .Stale}} <span class="text-xs text-warn">stale</span>{{end}}</td>
         <td class="p-2 font-mono">{{.Available}}/{{.Desired}}</td>
@@ -193,10 +193,81 @@ var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!d
 <script>
 (function(){
   const connections = window.__nativeSSE || (window.__nativeSSE = new Map());
-  let pending = false;
+  let refreshing = false;
+  let refreshAgain = false;
+  function captureState(root) {
+    const fields = [];
+    const forms = [];
+    const active = document.activeElement;
+    let focus = null;
+    if (active && root.contains(active) && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) {
+      const row = active.closest("[data-app-uid]");
+      focus = {
+        uid: row ? row.getAttribute("data-app-uid") : "",
+        name: active.getAttribute("name") || "",
+        type: active.getAttribute("type") || "",
+        start: typeof active.selectionStart === "number" ? active.selectionStart : null,
+        end: typeof active.selectionEnd === "number" ? active.selectionEnd : null
+      };
+    }
+    root.querySelectorAll("[data-app-uid]").forEach(row => {
+      const uid = row.getAttribute("data-app-uid") || "";
+      row.querySelectorAll("input, textarea, select").forEach(el => {
+        if (el.type === "hidden" || el.disabled || el.readOnly) return;
+        if (el.value !== el.defaultValue) {
+          fields.push({uid, name: el.getAttribute("name") || "", value: el.value});
+        }
+      });
+      row.querySelectorAll("form").forEach(form => {
+        const dirty = Array.from(form.querySelectorAll("input, textarea, select")).some(el =>
+          el.type !== "hidden" && !el.disabled && !el.readOnly && el.value !== el.defaultValue);
+        if (!dirty) return;
+        const hidden = {};
+        form.querySelectorAll('input[type="hidden"]').forEach(el => {
+          hidden[el.getAttribute("name") || ""] = el.value;
+        });
+        forms.push({uid, action: form.getAttribute("action") || "", hidden});
+      });
+    });
+    return {fields, forms, focus};
+  }
+  function restoreState(root, state) {
+    const fieldMap = new Map(state.fields.map(f => [f.uid + "\u0000" + f.name, f]));
+    const rowByUID = new Map(Array.from(root.querySelectorAll("[data-app-uid]")).map(row => [row.getAttribute("data-app-uid") || "", row]));
+    rowByUID.forEach((row, uid) => {
+      row.querySelectorAll("input, textarea, select").forEach(el => {
+        const saved = fieldMap.get(uid + "\u0000" + (el.getAttribute("name") || ""));
+        if (saved) el.value = saved.value;
+      });
+    });
+    state.forms.forEach(saved => {
+      const row = rowByUID.get(saved.uid);
+      if (!row) return;
+      const form = Array.from(row.querySelectorAll("form")).find(f => (f.getAttribute("action") || "") === saved.action);
+      if (!form) return;
+      form.querySelectorAll('input[type="hidden"]').forEach(el => {
+        const name = el.getAttribute("name") || "";
+        if (Object.prototype.hasOwnProperty.call(saved.hidden, name)) el.value = saved.hidden[name];
+      });
+    });
+    if (state.focus) {
+      const row = rowByUID.get(state.focus.uid);
+      const el = row && Array.from(row.querySelectorAll("input, textarea, select")).find(e =>
+        (e.getAttribute("name") || "") === state.focus.name && (e.getAttribute("type") || "") === state.focus.type);
+      if (el) {
+        el.focus();
+        if (state.focus.start !== null && typeof el.setSelectionRange === "function") {
+          try { el.setSelectionRange(state.focus.start, state.focus.end); } catch (_) {}
+        }
+      }
+    }
+  }
   async function refresh(){
-    if (pending) return;
-    pending = true;
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
+    refreshing = true;
     try {
       const response = await fetch(location.pathname, {credentials: "same-origin", cache: "no-store"});
       if (!response.ok) return;
@@ -204,12 +275,18 @@ var nativeUITemplate = template.Must(template.New("native-dashboard").Parse(`<!d
       const next = doc.getElementById("native-dashboard");
       const current = document.getElementById("native-dashboard");
       if (next && current) {
+        const state = captureState(current);
         current.replaceWith(next);
+        restoreState(next, state);
         connect();
       }
     } catch (_) {
     } finally {
-      pending = false;
+      refreshing = false;
+      if (refreshAgain) {
+        refreshAgain = false;
+        refresh();
+      }
     }
   }
   function connect(){
