@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
 	"testing"
@@ -16,6 +17,14 @@ func TestApplicationCRDEmbeddedMatchesDeployManifest(t *testing.T) {
 	}
 	if string(deployed) != string(CRD()) {
 		t.Fatal("embedded Application CRD drifted from deploy/native/application-crd.yaml")
+	}
+	raw, err := CRDJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj["kind"] != "CustomResourceDefinition" {
+		t.Fatalf("CRDJSON invalid: %v %v", obj["kind"], err)
 	}
 }
 
