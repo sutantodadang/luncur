@@ -1,11 +1,15 @@
 # Legacy to native migration (experimental)
 
 The CLI remains a manual, reviewable workflow for one supported Deployment or
-CronJob at a time and for offline inventory. Normal server deploys now use the
+CronJob at a time and for offline inventory. Normal server deploys use the
 native runtime for web, worker and cron apps when the Application CRD is
-available, and the server automatically migrates live legacy workloads on
-startup with failure rollback. Model and job workloads remain on the legacy
-renderer because the native Application schema does not represent them.
+available. The server migrates live legacy workloads automatically on startup
+and on a periodic background sweep, with failure rollback; successful
+migrations delete the retired legacy Deployment/CronJob and roll back through
+deployment history updating the native Application. Native web apps support
+canary/blue-green policies when weighted traffic splitting is available
+(Gateway API/Seimbang or Traefik CRDs). Model and job workloads remain on the
+legacy renderer because the native Application schema does not represent them.
 The legacy dashboard no longer exposes migration planning/action UI.
 
 ## Compatibility audit
@@ -544,8 +548,11 @@ latest-release lookup continues to select a stable release.
 
 Server startup installs the Application CRD when needed, starts native
 controllers for managed namespaces and migrates live legacy web/worker/cron
-workloads automatically. Per-app migration validates the native Application
-and restores the legacy replica count if native readiness fails. Use the
+workloads automatically; a periodic sweep catches legacy workloads that appear
+later. Per-app migration validates the native Application and restores the
+legacy replica count if native readiness fails. Successful migration removes
+the retired legacy Deployment/CronJob; rollback uses deploy history and native
+Application updates. Use the
 offline `luncur migrate native inventory` command with a consistent SQLite
 backup for metadata review. Migrated and native apps show native phase/replica
 status, logs, pods and resource usage in the legacy app list, sidebar tree and

@@ -89,15 +89,22 @@ func (s *server) deployStrategy(a store.App, d store.Deployment) string {
 // blue-green deploys start their rollout, everything else applies the app
 // and hands it to the rollout gate.
 func (s *server) applyAndGate(ctx context.Context, p store.Project, env store.Environment, a store.App, d store.Deployment, image string) error {
-	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+	native := s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind)
+	if strategy := s.deployStrategy(a, d); strategy != "rolling" {
+		if native {
+			if s.canaryWeighted(ctx) {
+				return s.startNativeCanary(ctx, p, env, a, d, strategy)
+			}
+		} else {
+			return s.startCanary(ctx, p, env, a, d, strategy)
+		}
+	}
+	if native {
 		if err := s.applyNativeApp(ctx, p, env, a, d, image); err != nil {
 			return err
 		}
 		s.afterApply(ctx, p, env, a, d)
 		return nil
-	}
-	if strategy := s.deployStrategy(a, d); strategy != "rolling" {
-		return s.startCanary(ctx, p, env, a, d, strategy)
 	}
 	rendered, err := s.renderApp(p, env, a, image, true)
 	if err != nil {
@@ -165,7 +172,11 @@ func (s *server) canaryWeighted(ctx context.Context) bool {
 // canary/(stable+canary).
 func (s *server) canaryReplicas(ctx context.Context, env store.Environment, a store.App, strategy string, w int, weighted bool) int32 {
 	stable := int32(a.Replicas)
-	if r, err := s.kube.RolloutStatus(ctx, env.Namespace, a.Name); err == nil && r.Want > 0 {
+	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+		if st, err := s.nativeApplicationState(ctx, env.Namespace, a.Name); err == nil && st.exists && st.desired > 0 {
+			stable = int32(st.desired)
+		}
+	} else if r, err := s.kube.RolloutStatus(ctx, env.Namespace, a.Name); err == nil && r.Want > 0 {
 		stable = r.Want
 	}
 	if stable < 1 {
@@ -489,6 +500,39 @@ func (s *server) canaryProbe(ctx context.Context, env store.Environment, a store
 
 // canaryUnhealthy reports a restarting or crashing canary pod ("" = fine).
 func (s *server) canaryUnhealthy(ctx context.Context, env store.Environment, a store.App) string {
+	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+		st, err := s.nativeApplicationState(ctx, env.Namespace, canaryName(a.Name))
+		if err != nil {
+			return ""
+		}
+		if !st.exists {
+			return "the canary Application disappeared"
+		}
+		if st.phase == "Failed" {
+			reason := st.reason
+			if reason == "" {
+				reason = "native rollout failed"
+			}
+			if st.message != "" {
+				reason += ": " + st.message
+			}
+			return "canary " + reason
+		}
+		if st.uid != "" {
+			if pods, err := s.kube.PodInfos(ctx, env.Namespace, "luncur.dev/application-uid="+st.uid); err == nil {
+				for _, pod := range pods {
+					if pod.Restarts > 0 {
+						why := pod.ExitReason
+						if why == "" {
+							why = "restarted"
+						}
+						return fmt.Sprintf("canary pod %s restarted (%s)", pod.Name, why)
+					}
+				}
+			}
+		}
+		return ""
+	}
 	r, err := s.kube.RolloutStatus(ctx, env.Namespace, canaryName(a.Name))
 	if err != nil {
 		if errors.Is(err, kube.ErrNoDeployment) {
@@ -514,6 +558,14 @@ func (s *server) promoteCanary(ctx context.Context, p store.Project, env store.E
 	if err := s.st.SetRolloutPhase(d.ID, "promoting", ""); err != nil {
 		return err
 	}
+	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+		if err := s.promoteNativeMain(ctx, p, env, a, d); err != nil {
+			return err
+		}
+		s.buildLogf(d, "canary healthy - promoting: rolling the native stable track to the new image")
+		go s.watchNativeRollout(p, env, a, d)
+		return nil
+	}
 	rendered, err := s.renderApp(p, env, a, d.ImageRef, true)
 	if err != nil {
 		return err
@@ -521,7 +573,7 @@ func (s *server) promoteCanary(ctx context.Context, p store.Project, env store.E
 	if err := s.applyGatewayObjects(ctx, env.Namespace, rendered.Objects); err != nil {
 		return err
 	}
-	s.buildLogf(d, "canary healthy — promoting: rolling the stable track to the new image")
+	s.buildLogf(d, "canary healthy - promoting: rolling the stable track to the new image")
 	go s.watchRollout(p, env, a, d)
 	return nil
 }
@@ -566,6 +618,9 @@ func (s *server) previousLiveImage(appID int64, deploymentID string) string {
 // cleanupCanary deletes the split routing first (traffic returns to the
 // app's Ingress → stable), then the canary track.
 func (s *server) cleanupCanary(ctx context.Context, p store.Project, env store.Environment, a store.App, stableImage string) {
+	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+		s.deleteNativeApplication(ctx, env.Namespace, canaryName(a.Name))
+	}
 	if s.usesSeimbangGateway() {
 		if stableImage == "" {
 			log.Printf("canary cleanup %s: stable deployment image is unavailable; retaining route and canary Service", a.Name)

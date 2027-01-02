@@ -228,9 +228,10 @@ type server struct {
 
 	certs *certManager
 
-	nativeMu          sync.Mutex
-	nativeCtx         context.Context
-	nativeControllers map[string]bool
+	nativeMu              sync.Mutex
+	nativeCtx             context.Context
+	nativeControllers     map[string]bool
+	nativeMigrateAttempts map[string]time.Time
 
 	// sweepMu serializes the sweep loop's tick/reconcile with stopSweep, and
 	// pipelineMu every pipeline tick (loop, cron, manual/webhook trigger)
