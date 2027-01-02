@@ -61,7 +61,7 @@ sudo k3s kubectl -n luncur-trial-apps logs deployment/native-hello
 ```
 
 The separate standalone native dashboard was removed; the legacy dashboard's
-native migration and app views are the operator UI for migrated workloads.
+app views are the operator UI for native workloads.
 
 ## Build from source instead
 

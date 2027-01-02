@@ -355,6 +355,9 @@ func (s *server) syncApp(ctx context.Context, p store.Project, env store.Environ
 		}
 	}
 
+	if s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind) {
+		return s.applyNativeApp(ctx, p, env, a, d, d.ImageRef)
+	}
 	rendered, err := s.renderApp(p, env, a, d.ImageRef, true)
 	if err != nil {
 		return err

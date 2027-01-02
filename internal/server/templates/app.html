@@ -16,9 +16,6 @@
 <div class="mb-1 flex flex-wrap items-center gap-3">
   {{template "app-state" .}}
   <div class="ml-auto flex flex-wrap gap-2 app-actions">
-  {{if .Native}}
-  <a class="btn-ghost" href="/ui/settings/native-migration">native migration</a>
-  {{else}}
   {{if and .IsGit (not .App.Ejected)}}
   {{template "deployFromGitButton" .}}
   {{end}}
@@ -32,15 +29,13 @@
     <input type="hidden" name="_csrf" value="{{.CSRF}}">
     <button type="submit" class="btn-danger" hx-confirm="Destroy app {{.App.Name}}? Deployments, domains and volumes are deleted. This cannot be undone.">destroy app</button>
   </form>
-  {{end}}
   </div>
 </div>
 {{if .Native}}<div class="card mb-4">
   <p class="text-sm text-ink">Running in the native runtime: <code>{{.Native.Namespace}}/{{.Native.Name}}</code> <span class="status-{{.Native.StatusClass}}">{{.Native.Phase}}</span> · {{.Native.Replicas}} replica{{if ne .Native.Replicas 1}}s{{end}}</p>
-  <p class="mt-1 text-xs text-mut">The legacy Deployment is kept scaled down for rollback; legacy controls are hidden here. <a class="hover:text-signal" href="/ui/settings/native-migration">open native migration</a></p>
 </div>{{end}}
 {{if eq .App.Kind "cron"}}<p class="mb-2 text-sm text-mut">schedule: <code>{{.App.Schedule}}</code></p>{{end}}
-{{if and .IsGit (not .App.Ejected) (not .Native)}}<div class="cli-echo text-right mb-2">$ <b>luncur deploy {{.App.Name}}</b></div>{{end}}
+{{if and .IsGit (not .App.Ejected)}}<div class="cli-echo text-right mb-2">$ <b>luncur deploy {{.App.Name}}</b></div>{{end}}
 {{if .Warning}}<p class="err">{{.Warning}}</p>{{end}}
 
 <nav class="mb-6 flex flex-wrap gap-1 border-b border-line">

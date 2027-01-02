@@ -84,6 +84,7 @@ type Spec struct {
 	ServicePort      int32         `json:"servicePort,omitempty"`
 	HealthPath       string        `json:"healthPath,omitempty"`
 	PreStopSleep     int32         `json:"preStopSleepSeconds,omitempty"`
+	DeployStamp      string        `json:"deployStamp,omitempty"`
 	GPUCount         int32         `json:"gpuCount,omitempty"`
 	Spread           bool          `json:"spread,omitempty"`
 	Replicas         *int32        `json:"replicas,omitempty"`
@@ -163,6 +164,9 @@ func validateSpec(s Spec, name string, hasImage, routes bool) (Spec, error) {
 	}
 	if s.ReleaseRef != nil && !s.ReleaseRef.valid() {
 		return s, fmt.Errorf("releaseRef requires a valid name and UID")
+	}
+	if s.DeployStamp != "" && (len(s.DeployStamp) > 128 || strings.ContainsAny(s.DeployStamp, " \t\r\n")) {
+		return s, fmt.Errorf("deployStamp must be a non-whitespace token up to 128 characters")
 	}
 	if s.Kind == "web" && (s.Port < 1 || s.Port > 65535) {
 		return s, fmt.Errorf("web applications require port 1–65535")
@@ -381,7 +385,11 @@ func renderPodSpec(s Spec, workloadLabels map[string]any) map[string]any {
 
 func renderDeployment(app *unstructured.Unstructured, s Spec) *unstructured.Unstructured {
 	pod := renderPodSpec(s, labels(app))
-	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": map[string]any{"labels": labels(app)}, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
+	templateMeta := map[string]any{"labels": labels(app)}
+	if s.DeployStamp != "" {
+		templateMeta["annotations"] = map[string]any{"luncur.dev/deploy": s.DeployStamp}
+	}
+	spec := map[string]any{"selector": map[string]any{"matchLabels": labels(app)}, "template": map[string]any{"metadata": templateMeta, "spec": pod}, "revisionHistoryLimit": int64(5), "progressDeadlineSeconds": int64(600), "strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": int64(0), "maxSurge": int64(1)}}}
 	if len(s.VolumeMounts) > 0 {
 		spec["strategy"] = map[string]any{"type": "Recreate"}
 	}

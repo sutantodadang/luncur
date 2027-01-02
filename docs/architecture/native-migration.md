@@ -1,11 +1,12 @@
 # Legacy to native migration (experimental)
 
-This is an additive, opt-in workflow for one supported Deployment or CronJob at a time.
-It is not an in-place database conversion, a general-purpose Kubernetes
-migration tool, or a replacement for the existing installer. No commands here
-change the legacy workload, SQLite database, namespace, data or routing.
-Do not switch the default runtime or advertise seamless upgrade until the
-remaining feature gaps and production acceptance checks are closed.
+The CLI remains a manual, reviewable workflow for one supported Deployment or
+CronJob at a time and for offline inventory. Normal server deploys now use the
+native runtime for web, worker and cron apps when the Application CRD is
+available, and the server automatically migrates live legacy workloads on
+startup with failure rollback. Model and job workloads remain on the legacy
+renderer because the native Application schema does not represent them.
+The legacy dashboard no longer exposes migration planning/action UI.
 
 ## Compatibility audit
 
@@ -158,12 +159,12 @@ or run the legacy upgrade command with an experimental build.
    commit, so the bundle's standalone CLI and local operator image match the
    candidate server installed through Settings → Update. Confirm `COMMIT`
    against the reviewed tag commit before using it; the matching bundle still
-   does not authorize cutover or change the default runtime.
+   does not authorize cutover.
 4. Run the bundled binary directly (`./luncur migrate native ...`), using
    explicit source/target namespace and context, first for an audited low-risk
-   application. The existing panel and its data are not overwritten. Use the
-   legacy dashboard's migration views and app page for native status, logs,
-   pods, resource usage and guarded migration actions.
+   application. The existing panel and its data are not overwritten. The
+   legacy dashboard app page shows native status, logs, pods and resource
+   usage; it has no migration action page.
 
 Only proceed to the following cutover steps after documentation, the live plan,
 dependency connectivity, data restoration and actual target capacity have been
@@ -531,45 +532,22 @@ luncur migrate native route web -n acme-native --context=prod \
   test scope and raw evidence privately. A compiled/skipped opt-in test or
   successful schema check is **not** a passing infrastructure drill.
 - [ ] Legacy installer/database remains supported through the transition;
-  native mode is not made default by this change.
+  model/job workloads and addons still use the legacy renderer.
 
 ### Legacy dashboard upgrade readiness
 
-A compatibility server version can be installed through the existing **Settings
-→ Update** form by entering its published image tag. This only rolls the legacy
-Deployment; it does not change the runtime, create native CRDs, or migrate
-workloads. A release candidate (for example, `vX.Y.Z-rc.1`, with actual numeric
-version components) is an explicit opt-in: the release workflow publishes the
-versioned images and marks the GitHub release as a prerelease without updating
-any of the three stable `:latest` image aliases. The normal CLI latest-release
-lookup continues to select a stable release. A prerelease is not a production
-acceptance result.
+A compatibility server version can be installed through the existing settings
+update form by entering its published image tag. A release candidate (for
+example, `vX.Y.Z-rc.1`, with actual numeric version components) is published as
+a prerelease without updating the stable `:latest` aliases. The normal CLI
+latest-release lookup continues to select a stable release.
 
-After installing a compatible version, open **Settings → Native migration →
-Review migration readiness** as an install administrator. The report reads a
-consistent metadata transaction from the running legacy database (including
-committed WAL changes) and can be downloaded as redacted JSON. It contains
-project/environment mappings, application review flags, dependency counts and
-history counts but no raw environment values, tokens, credentials or log paths.
-The live page is capped at 1,000 records per section; use the offline inventory
-command with a consistent backup and a reviewed limit for larger installations.
-
-The report is not a backup, an admission check, or a live workload plan. It
-does not itself authorize staging, changes traffic, retires a legacy workload,
-or flips the default runtime. Continue with the separately reviewed bootstrap,
-per-app migration, data restoration, route acceptance and rollback procedures
-above. The same migration page can also run the guarded per-application
-actions (plan, stage preflight/apply, activate/deactivate preflight/apply,
-Gateway route attach/remove, verify drained and staging rollback) once the
-target tenant and native CRDs are prepared out of band. Each inventory
-application has a one-click plan button with an editable target namespace
-field, optional create-only configuration copy, and automatic verification of
-a tag-pinned source image from a running Pod's digest. The page can also create
-an HTTP Gateway in the target namespace. Migrated applications show their
-native phase/replica status in the legacy app list, sidebar tree and app
-overview instead of the intentionally scaled-down legacy Deployment. Reviewed plan files are stored under the
-server data directory and the buttons call the same `nativemigration`
-service and admission guards as the CLI; preparing tenants, restoring data,
-changing DNS/TLS and switching traffic remain explicit operator steps.
-Do not expose the legacy dashboard publicly before OIDC/TLS and RBAC are
-configured and verified.
+Server startup installs the Application CRD when needed, starts native
+controllers for managed namespaces and migrates live legacy web/worker/cron
+workloads automatically. Per-app migration validates the native Application
+and restores the legacy replica count if native readiness fails. Use the
+offline `luncur migrate native inventory` command with a consistent SQLite
+backup for metadata review. Migrated and native apps show native phase/replica
+status, logs, pods and resource usage in the legacy app list, sidebar tree and
+app page. Do not expose the legacy dashboard publicly before OIDC/TLS and RBAC
+are configured and verified.

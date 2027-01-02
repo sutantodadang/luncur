@@ -1,0 +1,207 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: applications.luncur.dev
+spec:
+  group: luncur.dev
+  scope: Namespaced
+  names:
+    plural: applications
+    singular: application
+    kind: Application
+    shortNames: [lapp]
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Desired
+          type: integer
+          jsonPath: .status.desiredReplicas
+        - name: Ready
+          type: integer
+          jsonPath: .status.availableReplicas
+        - name: Image
+          type: string
+          jsonPath: .status.resolvedImage
+        - name: Release
+          type: string
+          jsonPath: .spec.releaseRef.name
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              properties:
+                image:
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  pattern: '^\S+$'
+                releaseRef:
+                  type: object
+                  required: [name, uid]
+                  properties:
+                    name: {type: string, minLength: 1, maxLength: 253}
+                    uid: {type: string, minLength: 1, maxLength: 128, pattern: '^\S+$'}
+                kind:
+                  type: string
+                  enum: [web, worker, cron]
+                  default: web
+                cron:
+                  type: object
+                  required: [schedule]
+                  properties:
+                    schedule: {type: string, minLength: 1, maxLength: 128}
+                    timeZone: {type: string, minLength: 1, maxLength: 64}
+                    suspended: {type: boolean}
+                    startingDeadlineSeconds: {type: integer, minimum: 10, maximum: 86400}
+                port:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                servicePort:
+                  type: integer
+                  minimum: 1
+                  maximum: 65535
+                healthPath:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  pattern: '^/[^\s]*$'
+                preStopSleepSeconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 25
+                deployStamp:
+                  type: string
+                  maxLength: 128
+                  pattern: '^\S+$'
+                gpuCount: {type: integer, minimum: 0, maximum: 64}
+                spread:
+                  type: boolean
+                replicas:
+                  type: integer
+                  default: 1
+                  minimum: 0
+                  maximum: 1000
+                resources:
+                  type: object
+                  properties:
+                    requests:
+                      type: object
+                      properties:
+                        cpu: {type: string, minLength: 1, maxLength: 32}
+                        memory: {type: string, minLength: 1, maxLength: 32}
+                    limits:
+                      type: object
+                      properties:
+                        cpu: {type: string, minLength: 1, maxLength: 32}
+                        memory: {type: string, minLength: 1, maxLength: 32}
+                scaling:
+                  type: object
+                  required: [minReplicas, maxReplicas, targetCPU]
+                  properties:
+                    minReplicas: {type: integer, minimum: 1, maximum: 1000}
+                    maxReplicas: {type: integer, minimum: 1, maximum: 1000}
+                    targetCPU: {type: integer, minimum: 1, maximum: 100}
+                  x-kubernetes-validations:
+                    - rule: self.maxReplicas >= self.minReplicas
+                      message: maxReplicas must be at least minReplicas
+                route:
+                  type: object
+                  required: [gatewayName, hostnames]
+                  properties:
+                    gatewayName: {type: string, minLength: 1, maxLength: 253}
+                    gatewayNamespace: {type: string, minLength: 1, maxLength: 63}
+                    hostnames:
+                      type: array
+                      minItems: 1
+                      maxItems: 16
+                      items: {type: string, minLength: 1, maxLength: 253}
+                configMapRefs:
+                  type: array
+                  maxItems: 32
+                  items: {type: string, minLength: 1, maxLength: 253}
+                secretRefs:
+                  type: array
+                  maxItems: 32
+                  items: {type: string, minLength: 1, maxLength: 253}
+                volumeMounts:
+                  type: array
+                  maxItems: 16
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, claimName, mountPath]
+                    properties:
+                      name: {type: string, minLength: 1, maxLength: 63}
+                      claimName: {type: string, minLength: 1, maxLength: 253}
+                      mountPath: {type: string, minLength: 2, maxLength: 256, pattern: '^/[^\s]+$'}
+                      readOnly: {type: boolean}
+                imagePullSecrets:
+                  type: array
+                  maxItems: 32
+                  items: {type: string, minLength: 1, maxLength: 253}
+              x-kubernetes-validations:
+                - rule: has(self.image) != has(self.releaseRef)
+                  message: exactly one of image or releaseRef is required
+                - rule: "self.kind == 'cron' ? has(self.cron) && !has(self.scaling) && (!has(self.replicas) || self.replicas == 1) && (!has(self.volumeMounts) || size(self.volumeMounts) == 0) && (!has(self.spread) || !self.spread) : !has(self.cron)"
+                  message: cron requires schedule and cannot use scaling, spread or PVC mounts
+                - rule: "self.kind == oldSelf.kind || (self.kind != 'cron' && oldSelf.kind != 'cron')"
+                  message: cron kind cannot be converted to or from a Deployment
+
+                - rule: "!has(self.volumeMounts) || self.volumeMounts.all(v, has(v.readOnly) && v.readOnly) || (!has(self.scaling) && (!has(self.replicas) || self.replicas <= 1))"
+                  message: writable PVC mounts require at most one replica and no autoscaling
+                - rule: "self.kind == 'web' ? has(self.port) : !has(self.port) && !has(self.route) && !has(self.servicePort) && !has(self.healthPath) && !has(self.preStopSleepSeconds)"
+                  message: web applications require a port; workers cannot have web-only fields
+            status:
+              type: object
+              properties:
+                resolvedImage:
+                  type: string
+                  maxLength: 512
+                releaseRef:
+                  type: object
+                  required: [name, uid]
+                  properties:
+                    name: {type: string, maxLength: 253}
+                    uid: {type: string, maxLength: 128}
+                phase:
+                  type: string
+                  enum: [Ready, Progressing, Failed, Suspended]
+                observedGeneration:
+                  type: integer
+                  format: int64
+                desiredReplicas:
+                  type: integer
+                  format: int64
+                availableReplicas:
+                  type: integer
+                  format: int64
+                conditions:
+                  type: array
+                  maxItems: 1
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [type]
+                  items:
+                    type: object
+                    required: [type, status, reason, message, lastTransitionTime, observedGeneration]
+                    properties:
+                      type: {type: string, enum: [Ready]}
+                      status: {type: string, enum: ['True', 'False', Unknown]}
+                      reason: {type: string, maxLength: 128}
+                      message: {type: string, maxLength: 2048}
+                      lastTransitionTime: {type: string, format: date-time}
+                      observedGeneration: {type: integer, format: int64}
