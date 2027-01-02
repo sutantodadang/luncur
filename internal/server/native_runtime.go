@@ -89,7 +89,11 @@ func (s *server) ensureNativeCRD(ctx context.Context) error {
 	if s.nativeCRDCurrent(ctx) {
 		return nil
 	}
-	return s.kube.Apply(ctx, "", []render.Object{{Kind: "CustomResourceDefinition", JSON: native.CRD()}})
+	raw, err := native.CRDJSON()
+	if err != nil {
+		return err
+	}
+	return s.kube.Apply(ctx, "", []render.Object{{Kind: "CustomResourceDefinition", JSON: raw}})
 }
 
 func (s *server) ensureNativeController(namespace string) {
