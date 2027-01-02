@@ -749,6 +749,9 @@ func (s *server) autoMigrateLegacyApps(ctx context.Context) {
 				}
 				source := env.Namespace + "/" + a.Name
 				if sources[source] {
+					if st, ok := statuses[source]; ok && (st.Phase == "Ready" || st.Phase == "Suspended") {
+						s.retireLegacyWorkload(ctx, env, a)
+					}
 					continue
 				}
 				d, ok := s.liveDeploymentFor(a)
