@@ -204,9 +204,6 @@ func (c *Controller) reconcileRollout(ctx context.Context, app *unstructured.Uns
 	stableImage := rolloutString(ro, "stableImage")
 	candidateImage := rolloutString(ro, "candidateImage")
 	interval := time.Duration(spec.Rollout.IntervalSeconds) * time.Second
-	if interval <= 0 {
-		interval = 10 * time.Second
-	}
 	if strategy == "bluegreen" && spec.Rollout.KeepSeconds > 0 && spec.Rollout.IntervalSeconds == 0 {
 		interval = time.Duration(spec.Rollout.KeepSeconds) * time.Second
 	}

@@ -1,4 +1,5 @@
 """Browser journey for the merged native dashboard."""
+import os
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -13,7 +14,7 @@ def no_overflow(page, width):
 def main():
     base, cookie_name, cookie_value = sys.argv[1:]
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=None)
+        browser = playwright.chromium.launch(executable_path=os.environ.get("LUNCUR_CHROMIUM") or None)
         editor = browser.new_context(viewport={"width": 390, "height": 800})
         observer = browser.new_context(viewport={"width": 1280, "height": 800})
         for context in (editor, observer):
@@ -32,11 +33,11 @@ def main():
         observer_page.goto(f"{base}/ui/projects/native-shop/apps/web")
         expect(observer_page.get_by_text("Running in the native runtime")).to_be_visible()
         assert observer_page.request.post(f"{base}/__test/native-status?status=Progressing").status == 204
-        expect(page.locator('[data-live="app-state"] .status-deploying')).to_be_visible(timeout=10000)
+        expect(page.locator('[data-live="app-state"] .status-deploying').first).to_be_visible(timeout=10000)
         assert key.input_value() == "DRAFT_KEY"
         assert value.input_value() == "draft-preserved"
         assert observer_page.request.post(f"{base}/__test/native-status?status=Failed").status == 204
-        expect(page.locator('[data-live="app-state"] .status-failed')).to_be_visible(timeout=10000)
+        expect(page.locator('[data-live="app-state"] .status-failed').first).to_be_visible(timeout=10000)
         assert key.input_value() == "DRAFT_KEY"
         assert value.input_value() == "draft-preserved"
         for width in (320, 390, 768, 1280):
