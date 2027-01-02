@@ -231,6 +231,7 @@ type server struct {
 	nativeMu              sync.Mutex
 	nativeCtx             context.Context
 	nativeControllers     map[string]bool
+	nativeSupervisors     map[string]*nativeSupervisorState
 	nativeMigrateAttempts map[string]time.Time
 
 	// sweepMu serializes the sweep loop's tick/reconcile with stopSweep, and

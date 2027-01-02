@@ -89,7 +89,11 @@ func (s *server) deployStrategy(a store.App, d store.Deployment) string {
 // blue-green deploys start their rollout, everything else applies the app
 // and hands it to the rollout gate.
 func (s *server) applyAndGate(ctx context.Context, p store.Project, env store.Environment, a store.App, d store.Deployment, image string) error {
-	native := s.nativeRuntimeAvailable(ctx) && nativeKindSupported(a.Kind)
+	enabled, err := s.nativeRuntimeState(ctx)
+	if err != nil {
+		return err
+	}
+	native := enabled && nativeKindSupported(a.Kind)
 	if strategy := s.deployStrategy(a, d); strategy != "rolling" {
 		if native {
 			if s.canaryWeighted(ctx) {
@@ -106,9 +110,9 @@ func (s *server) applyAndGate(ctx context.Context, p store.Project, env store.En
 		s.afterApply(ctx, p, env, a, d)
 		return nil
 	}
-	rendered, err := s.renderApp(p, env, a, image, true)
-	if err != nil {
-		return err
+	rendered, err2 := s.renderApp(p, env, a, image, true)
+	if err2 != nil {
+		return err2
 	}
 	if err := s.ensureEnvNamespace(ctx, env); err != nil {
 		return err

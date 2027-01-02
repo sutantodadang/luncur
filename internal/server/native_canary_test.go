@@ -80,6 +80,17 @@ func newNativeTestFixture(t *testing.T) *nativeTestFixture {
 	if _, err := dyn.Resource(nativeCRDGVR).Create(t.Context(), &unstructured.Unstructured{Object: crdMap}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	rraw, err := native.ReleaseCRDJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rcrdMap map[string]any
+	if err := json.Unmarshal(rraw, &rcrdMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dyn.Resource(nativeCRDGVR).Create(t.Context(), &unstructured.Unstructured{Object: rcrdMap}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	f := &nativeTestFixture{st: st, p: p, env: env, app: a, dyn: dyn, patches: map[string]string{}}
 	dyn.PrependReactor("patch", "*", func(a ktesting.Action) (bool, runtime.Object, error) {
 		pa := a.(ktesting.PatchAction)
@@ -139,6 +150,7 @@ func TestPromoteNativeMainPreservesRouteAndUpdatesImage(t *testing.T) {
 		"apiVersion": native.APIVersion, "kind": native.Kind,
 		"metadata": map[string]any{
 			"name": "web", "namespace": f.env.Namespace, "uid": "main-uid",
+			"labels":      map[string]any{"app.kubernetes.io/managed-by": "luncur"},
 			"annotations": map[string]any{nativeSourceAnnotation: f.env.Namespace + "/web"},
 		},
 		"spec": map[string]any{
@@ -181,7 +193,7 @@ func TestRetireLegacyWorkloadDeletesOldResources(t *testing.T) {
 	t.Parallel()
 	f := newNativeTestFixture(t)
 	one := int32(1)
-	_, err := f.cs.AppsV1().Deployments(f.env.Namespace).Create(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one}}, metav1.CreateOptions{})
+	_, err := f.cs.AppsV1().Deployments(f.env.Namespace).Create(t.Context(), &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace, UID: "legacy-uid", ResourceVersion: "1"}, Spec: appsv1.DeploymentSpec{Replicas: &one}}, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,6 +209,7 @@ func TestRetireLegacyWorkloadDeletesOldResources(t *testing.T) {
 	if _, err := f.cs.PolicyV1().PodDisruptionBudgets(f.env.Namespace).Create(t.Context(), &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: f.env.Namespace}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	seedEligibleNative(t, f)
 	f.s.retireLegacyWorkload(t.Context(), f.env, f.app)
 	for _, name := range []string{"web", "web-canary"} {
 		if _, err := f.cs.AppsV1().Deployments(f.env.Namespace).Get(t.Context(), name, metav1.GetOptions{}); !kube.IsNotFound(err) {

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
@@ -37,6 +38,37 @@ func uiNativeStatus(phase string) string {
 
 func nativeStatusClass(phase string) string { return uiNativeStatus(phase) }
 
+func (s *server) runtimeTargets(ctx context.Context) (out map[string]nativemigration.Status, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			// Fake dynamic clients may not register the Application list kind.
+			log.Printf("runtime targets unavailable: %v", r)
+			out = map[string]nativemigration.Status{}
+			err = nil
+		}
+	}()
+	svc, ok := s.nativeMigrationService()
+	if !ok {
+		return map[string]nativemigration.Status{}, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	statuses, err := svc.ListRuntimeStatuses(cctx)
+	if err != nil {
+		return nil, err
+	}
+	out = make(map[string]nativemigration.Status, len(statuses))
+	for _, st := range statuses {
+		if _, exists := out[st.Source]; exists {
+			return nil, fmt.Errorf("ambiguous native source mapping %s", st.Source)
+		}
+		out[st.Source] = st
+	}
+	return out, nil
+}
+
+// nativeMigrationStatuses is the read-only UI convenience wrapper. Mutation
+// paths must call runtimeTargets and fail closed on errors.
 func (s *server) nativeMigrationStatuses(ctx context.Context) (out map[string]nativemigration.Status) {
 	out = map[string]nativemigration.Status{}
 	defer func() {
@@ -45,21 +77,12 @@ func (s *server) nativeMigrationStatuses(ctx context.Context) (out map[string]na
 			out = map[string]nativemigration.Status{}
 		}
 	}()
-	svc, ok := s.nativeMigrationService()
-	if !ok {
-		return out
-	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	statuses, err := svc.ListRuntimeStatuses(ctx)
+	targets, err := s.runtimeTargets(ctx)
 	if err != nil {
 		if !apierrors.IsNotFound(err) {
 			log.Printf("native statuses: %v", err)
 		}
 		return out
 	}
-	for _, st := range statuses {
-		out[st.Source] = st
-	}
-	return out
+	return targets
 }

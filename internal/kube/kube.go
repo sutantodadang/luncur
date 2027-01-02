@@ -138,6 +138,14 @@ func NewForTest(dyn dynamic.Interface, cs kubernetes.Interface) *Client {
 	return &Client{dyn: dyn, cs: cs}
 }
 
+// RestConfig returns a copy of the Kubernetes REST configuration.
+func (c *Client) RestConfig() *rest.Config {
+	if c == nil || c.cfg == nil {
+		return nil
+	}
+	return rest.CopyConfig(c.cfg)
+}
+
 // Clients exposes the typed and dynamic Kubernetes clients for domains that
 // compose their own service (the native migration dashboard actions).
 func (c *Client) Clients() (kubernetes.Interface, dynamic.Interface) {
@@ -517,9 +525,23 @@ func (c *Client) DeleteAppObjects(ctx context.Context, namespace, app string) er
 		{"TraefikService", app + "-split"},
 	}
 	for _, t := range targets {
-		err := c.dyn.Resource(gvrByKind[t.kind]).Namespace(namespace).Delete(
-			ctx, t.name, metav1.DeleteOptions{},
-		)
+		r := c.dyn.Resource(gvrByKind[t.kind]).Namespace(namespace)
+		obj, err := r.Get(ctx, t.name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect %s/%s: %w", t.kind, t.name, err)
+		}
+		opts := metav1.DeleteOptions{}
+		if obj != nil {
+			uid, rv := obj.GetUID(), obj.GetResourceVersion()
+			if uid == "" || rv == "" {
+				return fmt.Errorf("refusing conditional delete of %s/%s without identity", t.kind, t.name)
+			}
+			opts.Preconditions = &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}
+		}
+		err = r.Delete(ctx, t.name, opts)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete %s/%s: %w", t.kind, t.name, err)
 		}

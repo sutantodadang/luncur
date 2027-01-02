@@ -55,6 +55,7 @@ func runStartupKubeOperation(timeout time.Duration, operation func(context.Conte
 
 func serveCmd() *cobra.Command {
 	var dbPath, listen, bootstrap, kubeconfig, secretKeyFile, externalIP string
+	var profile, scopeConfig string
 	var auditExportURL string
 	var dataDir, builderImage, registryHost string
 	var sshListen, sshHostKeyFile string
@@ -64,6 +65,15 @@ func serveCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Run the luncur API server",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if profile == "" {
+				profile = "compat"
+			}
+			if profile != "compat" && profile != "native" {
+				return fmt.Errorf("--profile must be compat or native")
+			}
+			if profile == "native" {
+				return runNativeProfileServe(cmd.Context(), listen, kubeconfig, scopeConfig, version, externalIP)
+			}
 			var auditExporter auditservices.AuditExporter
 			if auditExportURL != "" {
 				exporter, err := auditexporters.NewHTTPAuditExporter(auditExportURL, nil)
@@ -259,6 +269,8 @@ func serveCmd() *cobra.Command {
 			}
 		},
 	}
+	cmd.Flags().StringVar(&profile, "profile", "compat", "server profile: compat (SQLite dashboard) or native (stateless native dashboard)")
+	cmd.Flags().StringVar(&scopeConfig, "scope-config", "", "native profile scope mapping YAML/JSON file")
 	cmd.Flags().StringVar(&dbPath, "db", "luncur.db", "path to SQLite database")
 	cmd.Flags().StringVar(&listen, "listen", ":8080", "listen address")
 	cmd.Flags().StringVar(&bootstrap, "bootstrap-admin", "",

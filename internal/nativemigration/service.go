@@ -382,26 +382,31 @@ func (s Service) Apply(ctx context.Context, req Request, expected string, dryRun
 }
 
 type Status struct {
-	Namespace         string `json:"namespace"`
-	Name              string `json:"name"`
-	UID               string `json:"uid"`
-	PlanID            string `json:"planID"`
-	Source            string `json:"source"`
-	Generation        int64  `json:"generation"`
-	Replicas          int64  `json:"replicas"`
-	Phase             string `json:"phase,omitempty"`
-	Staged            bool   `json:"staged"`
-	DryRun            bool   `json:"dryRun,omitempty"`
-	Deactivated       bool   `json:"deactivated,omitempty"`
-	Drained           bool   `json:"drained,omitempty"`
-	Scheduled         bool   `json:"scheduled,omitempty"`
-	ScheduleSuspended bool   `json:"scheduleSuspended,omitempty"`
+	Namespace          string `json:"namespace"`
+	Name               string `json:"name"`
+	UID                string `json:"uid"`
+	PlanID             string `json:"planID"`
+	Source             string `json:"source"`
+	Generation         int64  `json:"generation"`
+	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	Replicas           int64  `json:"replicas"`
+	Phase              string `json:"phase,omitempty"`
+	Staged             bool   `json:"staged"`
+	DryRun             bool   `json:"dryRun,omitempty"`
+	Deactivated        bool   `json:"deactivated,omitempty"`
+	Drained            bool   `json:"drained,omitempty"`
+	Scheduled          bool   `json:"scheduled,omitempty"`
+	ScheduleSuspended  bool   `json:"scheduleSuspended,omitempty"`
+	Deleting           bool   `json:"deleting,omitempty"`
+	Manager            string `json:"manager,omitempty"`
 }
 
 func status(a *unstructured.Unstructured) Status {
 	an := a.GetAnnotations()
 	replicas, hasReplicas, replicaErr := unstructured.NestedInt64(a.Object, "spec", "replicas")
 	phase, _, _ := unstructured.NestedString(a.Object, "status", "phase")
+	observed, _, _ := unstructured.NestedInt64(a.Object, "status", "observedGeneration")
+	manager := a.GetLabels()["app.kubernetes.io/managed-by"]
 	_, scaling, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "scaling")
 	_, route, _ := unstructured.NestedFieldNoCopy(a.Object, "spec", "route")
 	spec, _, _ := unstructured.NestedMap(a.Object, "spec")
@@ -415,7 +420,7 @@ func status(a *unstructured.Unstructured) Status {
 		an["luncur.dev/migration-staged-spec"] == digest(raw) && inactive && !scaling && !route
 	staged := reviewedInactive && an["luncur.dev/migration-staged"] == "true" && a.GetGeneration() == 1
 	deactivated := reviewedInactive && an["luncur.dev/migration-staged"] == "false" && an[annotationDeactivated] == "true"
-	return Status{Deactivated: deactivated, Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), Replicas: replicas, Phase: phase, Staged: staged, Scheduled: scheduled, ScheduleSuspended: suspended}
+	return Status{Deactivated: deactivated, Namespace: a.GetNamespace(), Name: a.GetName(), UID: string(a.GetUID()), PlanID: an[annotationPlan], Source: an[annotationSource], Generation: a.GetGeneration(), ObservedGeneration: observed, Replicas: replicas, Phase: phase, Staged: staged, Scheduled: scheduled, ScheduleSuspended: suspended, Deleting: a.GetDeletionTimestamp() != nil, Manager: manager}
 }
 
 func (s Service) Status(ctx context.Context, namespace, name string) (Status, error) {
@@ -432,19 +437,73 @@ func (s Service) Status(ctx context.Context, namespace, name string) (Status, er
 	return status(a), nil
 }
 
+const runtimeListPageSize = 500
+
+// listAllApplications walks every page. It restarts once on an expired
+// continue token, rejects non-advancing cursors and inconsistent snapshots.
+func (s Service) listAllApplications(ctx context.Context) ([]unstructured.Unstructured, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		var out []unstructured.Unstructured
+		cursor := ""
+		seen := map[string]bool{}
+		rv := ""
+		expired := false
+		for {
+			opts := metav1.ListOptions{Limit: runtimeListPageSize}
+			if cursor != "" {
+				opts.Continue = cursor
+			}
+			list, err := s.Dynamic.Resource(native.ApplicationGVR).List(ctx, opts)
+			if apierrors.IsResourceExpired(err) || apierrors.IsGone(err) {
+				expired = true
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("list Applications: %w", err)
+			}
+			if list == nil {
+				return nil, fmt.Errorf("list Applications returned no page")
+			}
+			pageRV := list.GetResourceVersion()
+			if rv == "" && pageRV != "" {
+				rv = pageRV
+			} else if rv != "" && pageRV != "" && pageRV != rv {
+				return nil, fmt.Errorf("Application list snapshot changed across pages")
+			}
+			out = append(out, list.Items...)
+			next := list.GetContinue()
+			if next == "" {
+				return out, nil
+			}
+			if next == cursor || seen[next] {
+				return nil, fmt.Errorf("Application list cursor did not advance")
+			}
+			seen[next] = true
+			cursor = next
+		}
+		if expired && attempt == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if expired {
+			return nil, fmt.Errorf("Application list cursor expired")
+		}
+	}
+	return nil, fmt.Errorf("Application list could not be read")
+}
+
 // ListStatuses lists migration-managed Applications across namespaces for a
 // read-only dashboard view. It never adopts or changes unrelated Applications.
 func (s Service) ListStatuses(ctx context.Context) ([]Status, error) {
-	list, err := s.Dynamic.Resource(native.ApplicationGVR).List(ctx, metav1.ListOptions{Limit: 500})
+	items, err := s.listAllApplications(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if list.GetContinue() != "" {
-		return nil, fmt.Errorf("too many Applications to list; narrow the review")
-	}
-	out := make([]Status, 0, len(list.Items))
-	for i := range list.Items {
-		a := &list.Items[i]
+	out := make([]Status, 0, len(items))
+	for i := range items {
+		a := &items[i]
 		if a.GetAnnotations()[annotationPlan] == "" || a.GetLabels()["app.kubernetes.io/managed-by"] != migrationManager {
 			continue
 		}
@@ -460,23 +519,26 @@ func (s Service) ListStatuses(ctx context.Context) ([]Status, error) {
 }
 
 // ListRuntimeStatuses lists every Application carrying a legacy source
-// annotation, regardless of which controller manages it. The operator
-// dashboard uses it for migrated and native-native-default workloads.
+// annotation, regardless of which controller manages it. Duplicate sources
+// are rejected as ambiguous so callers never guess a target.
 func (s Service) ListRuntimeStatuses(ctx context.Context) ([]Status, error) {
-	list, err := s.Dynamic.Resource(native.ApplicationGVR).List(ctx, metav1.ListOptions{Limit: 500})
+	items, err := s.listAllApplications(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if list.GetContinue() != "" {
-		return nil, fmt.Errorf("too many Applications to list; narrow the review")
-	}
-	out := make([]Status, 0, len(list.Items))
-	for i := range list.Items {
-		a := &list.Items[i]
+	out := make([]Status, 0, len(items))
+	seen := map[string]bool{}
+	for i := range items {
+		a := &items[i]
 		if a.GetAnnotations()[annotationSource] == "" {
 			continue
 		}
-		out = append(out, status(a))
+		st := status(a)
+		if seen[st.Source] {
+			return nil, fmt.Errorf("ambiguous native source mapping %s", st.Source)
+		}
+		seen[st.Source] = true
+		out = append(out, st)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Namespace != out[j].Namespace {

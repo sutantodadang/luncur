@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/sutantodadang/luncur/internal/native"
 	"github.com/sutantodadang/luncur/internal/render"
 )
 
@@ -148,6 +149,13 @@ func LuncurObjects(p Params) ([]render.Object, error) {
 	}
 
 	labels := luncurLabels()
+	for _, raw := range []func() ([]byte, error){native.CRDJSON, native.ReleaseCRDJSON} {
+		body, err := raw()
+		if err != nil {
+			return nil, err
+		}
+		objs = append(objs, render.Object{Kind: "CustomResourceDefinition", JSON: body})
+	}
 
 	sa := &corev1.ServiceAccount{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"},

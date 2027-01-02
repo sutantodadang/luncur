@@ -123,7 +123,21 @@ func TestNativeCRDReadyRequiresMatchingSchema(t *testing.T) {
 	if _, err := dyn.Resource(nativeCRDGVR).Create(t.Context(), crd, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	if s.nativeRuntimeAvailable(t.Context()) {
+		t.Fatal("missing Release CRD should keep native runtime disabled")
+	}
+	rraw, err := native.ReleaseCRDJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rmap map[string]any
+	if err := json.Unmarshal(rraw, &rmap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dyn.Resource(nativeCRDGVR).Create(t.Context(), &unstructured.Unstructured{Object: rmap}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if !s.nativeRuntimeAvailable(t.Context()) {
-		t.Fatal("matching CRD should enable native runtime")
+		t.Fatal("matching CRDs should enable native runtime")
 	}
 }

@@ -26,6 +26,21 @@ func TestApplicationCRDEmbeddedMatchesDeployManifest(t *testing.T) {
 	if err := json.Unmarshal(raw, &obj); err != nil || obj["kind"] != "CustomResourceDefinition" {
 		t.Fatalf("CRDJSON invalid: %v %v", obj["kind"], err)
 	}
+	released, err := os.ReadFile("../../deploy/native/release-crd.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(released) != string(ReleaseCRD()) {
+		t.Fatal("embedded Release CRD drifted from deploy/native/release-crd.yaml")
+	}
+	rraw, err := ReleaseCRDJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var robj map[string]any
+	if err := json.Unmarshal(rraw, &robj); err != nil || robj["kind"] != "CustomResourceDefinition" {
+		t.Fatalf("ReleaseCRDJSON invalid: %v %v", robj["kind"], err)
+	}
 }
 
 func TestDeployStampChangesPodTemplate(t *testing.T) {
